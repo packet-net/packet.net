@@ -160,8 +160,8 @@ runs the modem's own starting values (T1 30 s, T2 1 s, T3 120 s, N2 10, K 1,
 N1 256, extended connect, no pre-connect XID), and the per-link settings follow
 what the modem reports about each link. A config reseed does not put configured
 timings back. Each setting that is set and ignored is named in the log, in the
-modem's words (`ofdm-fm vhf: frack ignored, set by the modem`), once per program
-run (a restart names them again) and a live edit names only what it adds; the
+modem's words (`ofdm-fm vhf: frack ignored, set by the modem`), once per port
+start (a restart names them again) and a live edit names only what it adds; the
 count is on the port's status as `ignoredSettingsCount`.
 
 The station transmits as the node callsign without its SSID, and identifies in
