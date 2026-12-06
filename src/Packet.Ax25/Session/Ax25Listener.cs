@@ -442,6 +442,14 @@ public sealed partial class Ax25Listener : IAsyncDisposable
     }
 
     /// <summary>
+    /// Test seam (<c>InternalsVisibleTo</c> <c>Packet.Ax25.Tests</c>): invoked by a dial after its
+    /// queue drain has found nothing decisive and before it parks on the wake-up, so a test can
+    /// place a signal in exactly that window and prove the wait was registered first. Null unless
+    /// a test sets it; a production dial pays one null check.
+    /// </summary>
+    internal Action? OnDialBetweenDrainAndWait { get; set; }
+
+    /// <summary>
     /// Initiate an outbound connect against this listener's
     /// <see cref="MyCall"/> + the given remote. Reuses the cached
     /// session for that peer if one exists (preserves SRT / T1V
@@ -461,14 +469,6 @@ public sealed partial class Ax25Listener : IAsyncDisposable
     /// (<see cref="Ax25ConnectFailure.NoAnswer"/>), or anything else
     /// (<see cref="Ax25ConnectFailure.LinkReset"/>).
     /// </returns>
-    /// <summary>
-    /// Test seam (<c>InternalsVisibleTo</c> <c>Packet.Ax25.Tests</c>): invoked by a dial after its
-    /// queue drain has found nothing decisive and before it parks on the wake-up, so a test can
-    /// place a signal in exactly that window and prove the wait was registered first. Null unless
-    /// a test sets it; a production dial pays one null check.
-    /// </summary>
-    internal Action? OnDialBetweenDrainAndWait { get; set; }
-
     public Task<Ax25Session> ConnectAsync(Callsign remote, CancellationToken ct = default)
         => ConnectAsync(remote, MyCall, ct);
 

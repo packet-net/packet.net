@@ -1453,6 +1453,10 @@ Most recent first. Format:
 What changed, why, where to look for details.
 ```
 
+### 2026-12-06 - The public ConnectAsync overload keeps its documentation (plan-962, doc fix)
+
+The internal dial test seam `Ax25Listener.OnDialBetweenDrainAndWait` was declared between the `ConnectAsync(remote, ct)` summary block and the method, so the public overload had no documentation and the seam's docs sat on the wrong member. The seam is now declared above the summary block. No code changes, no public surface, no setting, no parity entry. `Packet.Ax25.Tests` 1242 passed on precision3660-wsl.
+
 ### 2026-12-06 - Ax25Listener dials on the listener's clock (plan-962 A1)
 
 `Ax25Listener.ConnectAsync` waited for DL-CONNECT-confirm by polling the session's signal queue with a real `Task.Delay(25)`, and the wait for a previous link to that peer to finish releasing (packet.net#844) polled the session's settled state the same way. Both now complete from the signal the session already offers: the dial takes a wake-up on the queue before draining it, so a confirm that lands between the drain and the wait cannot be missed, and the release wait wakes on the session's `TransitionFired` and then reads the settled state, which blocks until the release's dispatch is over. The two backstops stay: the connect's `(N2+1) x T1V` and the release's `(N2+1) x (2 x T1V + 125 x N2)`, both on the listener's `TimeProvider`, so a consumer's `FakeTimeProvider` can drive a whole dial. The pre-connect XID probe already waited on that clock and is unchanged.
