@@ -108,10 +108,14 @@ public sealed partial class NetRomService : INetRomRoutingView, IDisposable, IAs
     // from the modem's link-state thread.
     private readonly ConcurrentDictionary<NetRomCircuit, NeighbourKey> circuitHops = new();
 
-    // The port an inbound L4 datagram arrived on, for the moment the circuit manager raises
-    // IncomingCircuit inside DispatchL4. That raise is synchronous on the calling thread, and
-    // AsyncLocal keeps two ports' pumps from seeing each other's value.
-    private readonly AsyncLocal<string?> incomingCircuitPort = new();
+    // The port and the neighbour an inbound L4 datagram arrived from, for the moment the circuit
+    // manager raises IncomingCircuit inside DispatchL4. That raise is synchronous on the calling
+    // thread, and AsyncLocal keeps two ports' pumps from seeing each other's value. The neighbour
+    // is the adjacent station the datagram came from, which on a multi-hop circuit is NOT the far
+    // node in its L3 header - that is the circuit's remote end, not its first hop.
+    private readonly AsyncLocal<IncomingRoute?> incomingCircuitRoute = new();
+
+    private readonly record struct IncomingRoute(string PortId, Callsign From);
 
     // Interlink sessions to neighbours, keyed by the ADJACENCY - (port, callsign). A station
     // audible on two ports gets two interlinks, each carrying the routes learned on its own port,
@@ -405,7 +409,7 @@ public sealed partial class NetRomService : INetRomRoutingView, IDisposable, IAs
             if (InterlinksEnabled)
             {
                 circuits = new CircuitManager(default, circuitOptions, this.timeProvider, tickInterval: TimeSpan.FromSeconds(1));
-                circuits.SendPacket = SendNetRomPacket;
+                circuits.SendPacket = packet => SendNetRomPacket(null, packet);
                 circuits.IncomingCircuit += OnIncomingCircuit;
 
                 // INP3 rides on the connected-mode interlink machinery (the L3RTT / RIF
@@ -1225,13 +1229,13 @@ public sealed partial class NetRomService : INetRomRoutingView, IDisposable, IAs
         }
         if (nodeCallSet && packet.Network.Destination.Equals(nodeCall))
         {
-            DispatchToCircuits(packet, portId);
+            DispatchToCircuits(packet, portId, receivedFrom);
         }
         else if (IsLocalAppCall(packet))
         {
             // Addressed to one of our applications' callsigns (BPQ's APPLCALL): it ends here,
             // and OnIncomingCircuit hands a new circuit to the app, or refuses it.
-            DispatchToCircuits(packet, portId);
+            DispatchToCircuits(packet, portId, receivedFrom);
         }
         else if (ForwardEnabled)
         {
@@ -1239,20 +1243,20 @@ public sealed partial class NetRomService : INetRomRoutingView, IDisposable, IAs
         }
     }
 
-    // Hand a datagram addressed to us to the circuit layer with the arrival port visible to
-    // OnIncomingCircuit: the manager raises IncomingCircuit synchronously, on this thread, for a
-    // Connect Request. AsyncLocal, not a field, because two ports' pumps run at once.
-    private void DispatchToCircuits(NetRomPacket packet, string portId)
+    // Hand a datagram addressed to us to the circuit layer with the arrival port and neighbour
+    // visible to OnIncomingCircuit: the manager raises IncomingCircuit synchronously, on this
+    // thread, for a Connect Request. AsyncLocal, not a field, because two ports' pumps run at once.
+    private void DispatchToCircuits(NetRomPacket packet, string portId, Callsign receivedFrom)
     {
-        string? previous = incomingCircuitPort.Value;
-        incomingCircuitPort.Value = portId;
+        IncomingRoute? previous = incomingCircuitRoute.Value;
+        incomingCircuitRoute.Value = new IncomingRoute(portId, receivedFrom);
         try
         {
             circuits!.OnPacket(packet);
         }
         finally
         {
-            incomingCircuitPort.Value = previous;
+            incomingCircuitRoute.Value = previous;
         }
     }
 
@@ -1474,12 +1478,13 @@ public sealed partial class NetRomService : INetRomRoutingView, IDisposable, IAs
 
     private void OnIncomingCircuit(object? sender, IncomingCircuitEventArgs e)
     {
-        // The first hop is the neighbour that opened it, on the port the Connect Request
-        // arrived on. Note it before anything can send, so the circuit's level 4 timer is set
-        // from that link's T1 (plan-962 A7).
-        if (incomingCircuitPort.Value is { } arrival)
+        // The first hop is the neighbour the Connect Request arrived from, on the port it
+        // arrived on - not e.RemoteNode, which is the far node the circuit ends at and can be
+        // several hops away. Note it before anything can send, so the circuit's level 4 timer is
+        // set from that link's T1 (plan-962 A7).
+        if (incomingCircuitRoute.Value is { } arrival)
         {
-            NoteCircuitHop(e.Circuit, new NeighbourKey(arrival, e.RemoteNode));
+            NoteCircuitHop(e.Circuit, new NeighbourKey(arrival.PortId, arrival.From));
         }
 
         // A remote opened a circuit to us. If a console hook is wired, bridge it to a
@@ -1787,7 +1792,7 @@ public sealed partial class NetRomService : INetRomRoutingView, IDisposable, IAs
 
     // The circuit manager's SendPacket sink: route a datagram to its destination
     // node's best neighbour over that neighbour's interlink.
-    private void SendNetRomPacket(NetRomPacket packet)
+    private void SendNetRomPacket(NetRomCircuit? circuit, NetRomPacket packet)
     {
         try
         {
@@ -1827,6 +1832,15 @@ public sealed partial class NetRomService : INetRomRoutingView, IDisposable, IAs
                 return;
             }
 
+            // The hop this datagram actually leaves by is the circuit's first hop now: a route
+            // change moves the level 4 timer with it, so a reroute onto a slow link cannot leave
+            // the short timer of the fast one (plan-962 A7).
+            if (circuit is not null)
+            {
+                circuitHops[circuit] = neighbour.Value;
+                ApplyCircuitTimeout(circuit, neighbour.Value);
+            }
+
             // The same send seam INP3 uses (and the one the deterministic tests capture): an
             // interlink that is not up is logged and dropped, never blocked on - the outbound
             // connect path has already raised it before the first datagram.
@@ -1855,6 +1869,10 @@ public sealed partial class NetRomService : INetRomRoutingView, IDisposable, IAs
         if (circuitHops.TryAdd(circuit, hop))
         {
             circuit.Closed += reason => circuitHops.TryRemove(circuit, out NeighbourKey _);
+
+            // The circuit's own sink, so the hop it uses for each datagram is the one its timer
+            // follows (the manager's default sink passes no circuit).
+            circuit.SendPacket = packet => SendNetRomPacket(circuit, packet);
         }
 
         ApplyCircuitTimeout(circuit, hop);

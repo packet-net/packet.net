@@ -161,8 +161,8 @@ N1 256, extended connect, no pre-connect XID), and the per-link settings follow
 what the modem reports about each link. A config reseed does not put configured
 timings back. Each setting that is set and ignored is named in the log, in the
 modem's words (`ofdm-fm vhf: frack ignored, set by the modem`), once per program
-run and again when a live edit adds one; the count is on the port's status as
-`ignoredSettingsCount`.
+run (a restart names them again) and a live edit names only what it adds; the
+count is on the port's status as `ignoredSettingsCount`.
 
 The station transmits as the node callsign without its SSID, and identifies in
 band every fifteen minutes of activity. The node does not send audible Morse. The

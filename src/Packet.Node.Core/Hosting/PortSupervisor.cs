@@ -101,10 +101,12 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
     // The value is the owning connection's token, so an owner clears only its own entry: a late
     // clean-up from a previous owner must not remove the entry a restarted link's new owner holds.
     private readonly ConcurrentDictionary<Ax25Session, object> consoleSessions = new();
-    // Each ofdm-fm ignored setting already named in the log, keyed by (port, line), so a setting
-    // is said once per program run and a live edit that adds one is named then, not again
-    // (plan-962 A6). The port id is in the key, so a rename names the new port's settings afresh.
-    private readonly ConcurrentDictionary<(string Port, string Line), byte> saidIgnoredSettings = new();
+    // The ofdm-fm ignored settings already named in the log, per port, for the life of the
+    // current port start: a setting is said once per start, a live edit names only what it adds,
+    // and a setting removed then added back is named again (plan-962 A6). Guarded by its own
+    // lock; the dictionary holds one set per configured port id.
+    private readonly object ignoredSettingsGate = new();
+    private readonly Dictionary<string, HashSet<string>> saidIgnoredSettings = new(StringComparer.Ordinal);
     // Links a connect-OUT is dialling right now, keyed by (PORT, local, remote) with a refcount
     // (two console sessions could dial the same call on the same port). SessionAccepted for a
     // claimed key is the outbound session we are opening - one session per (local, remote) - NOT
@@ -1695,9 +1697,9 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
 
         // An ofdm-fm port ignores the operator's ax25:, kiss:, profile:, compat: and link:
         // blocks: the station owns the link (plan-962 A6, story 2.7). Name each ignored setting
-        // in the daemon's words, once per program run, here rather than at the top of bring-up so
+        // in the daemon's words, once per port start, here rather than at the top of bring-up so
         // a port that keeps failing to open does not repeat itself on every retry.
-        LogIgnoredSettings(port);
+        LogIgnoredSettings(port, started: true);
 
         LogPortUp(port.Id, callText, endpointText);
 
@@ -1889,24 +1891,48 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
         }
     }
 
-    // Says each of an ofdm-fm port's ignored settings once per program run, in the daemon's
-    // words (plan-962 A6). Called as the port comes up and after every live reseed that could
-    // have added one, so an edit that adds a setting is named when it arrives and the ones
-    // already said stay quiet. A port that is not ofdm-fm has nothing to say.
-    private void LogIgnoredSettings(PortConfig port)
+    // Says an ofdm-fm port's ignored settings in the daemon's words (plan-962 A6): all of them on
+    // a start, and after a live reseed only the ones the edit added. A setting removed and later
+    // added back is named again, and a restart names the whole set. A port that is not ofdm-fm
+    // has nothing to say.
+    private void LogIgnoredSettings(PortConfig port, bool started = false)
     {
         if (port.Transport is not OfdmFmTransportConfig)
         {
             return;
         }
 
-        ILogger ofdmLogger = loggerFactory.CreateLogger($"ofdm-fm.{port.Id}");
-        foreach (string line in NodeConfigWarnings.IgnoredOnOfdmFm(port))
+        IReadOnlyList<string> lines = NodeConfigWarnings.IgnoredOnOfdmFm(port);
+        List<string> toSay = [];
+        lock (ignoredSettingsGate)
         {
-            if (saidIgnoredSettings.TryAdd((port.Id, line), 0))
+            if (started || !saidIgnoredSettings.TryGetValue(port.Id, out HashSet<string>? said))
             {
-                LogOfdmFmLine(ofdmLogger, line);
+                said = new HashSet<string>(StringComparer.Ordinal);
+                saidIgnoredSettings[port.Id] = said;
             }
+
+            foreach (string line in lines)
+            {
+                if (said.Add(line))
+                {
+                    toSay.Add(line);
+                }
+            }
+
+            // Forget the ones no longer set, so one removed and added back is named again.
+            said.IntersectWith(lines);
+        }
+
+        if (toSay.Count == 0)
+        {
+            return;
+        }
+
+        ILogger ofdmLogger = loggerFactory.CreateLogger($"ofdm-fm.{port.Id}");
+        foreach (string line in toSay)
+        {
+            LogOfdmFmLine(ofdmLogger, line);
         }
     }
 
