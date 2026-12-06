@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using M0LTE.Radio.Audio;
@@ -5,6 +6,7 @@ using Packet.Ax25;
 using Packet.Ax25.Session;
 using Packet.Ax25.Transport;
 using Packet.Core;
+using Packet.Node.Core.Api;
 using Packet.Node.Core.Configuration;
 using Packet.Node.Core.Hosting;
 using Packet.Node.Core.Transports;
@@ -193,6 +195,10 @@ public sealed class OfdmFmSupervisorTests
         status.OfdmFmLinks.Should().ContainSingle("the status projection carries the port's links");
         status.OfdmFmLinks![0].Local.Should().Be("NODE-1");
         status.OfdmFmLinks[0].Remote.Should().Be("G4ABC-2");
+        status.IgnoredSettingsCount.Should().Be(2,
+            "this port's link block sets dial and preConnectXid, and the station ignores both");
+        status.AudioLostCount.Should().Be(0, "the serving station has lost no audio");
+        status.BurstsDropped.Should().Be(0, "the serving station has dropped no bursts");
         await stop.CancelAsync();
         try
         {
@@ -206,6 +212,63 @@ public sealed class OfdmFmSupervisorTests
             // No identity: the station refuses the dial's frame; the session was built and
             // attached all the same, which is what this test is about.
         }
+    }
+
+    [Fact]
+    public async Task Ignored_settings_are_logged_once_per_start_and_not_again_on_a_reseed()
+    {
+        PortConfig before = Port(
+            ax25: new Ax25PortParams { T1Ms = 1000, WindowSize = 4 },
+            kiss: new KissParams { TxDelay = 30, T1FromTxComplete = true }) with
+        {
+            Profile = "slow-afsk1200",
+            Link = new PortLinkConfig { Dial = LinkDialPreference.V20, PreConnectXid = LinkPreConnectXid.On },
+        };
+        var config = new TestConfigProvider(Config("NODE-1", before));
+        var log = new CapturingLoggerFactory();
+        var transports = new FakeTransportFactory()
+            .Provide(Endpoint, new ManagedModem(new SharedRadioBus().Attach()));
+
+        await using var supervisor = new PortSupervisor(
+            config, transports, TimeProvider.System, log);
+        await supervisor.StartAsync();
+        await Wait.ForAsync(() => supervisor.RunningPortIds.Count == 1, "the ofdm-fm port is up");
+
+        var lines = log.Messages.Where(m => m.Category == "ofdm-fm.ofdm").ToList();
+        lines.Select(l => l.Text).Should().Equal(
+            "ofdm-fm ofdm: frack ignored, set by the modem",
+            "ofdm-fm ofdm: maxframe ignored, set by the modem",
+            "ofdm-fm ofdm: txdelay ignored, set by the modem",
+            "ofdm-fm ofdm: profile ignored, set by the modem",
+            "ofdm-fm ofdm: dial ignored, set by the modem",
+            "ofdm-fm ofdm: preconnectxid ignored, set by the modem");
+        lines.Should().OnlyContain(l => l.Level == LogLevel.Warning);
+        // t1FromTxComplete is honoured by this kind (T1 starts at Transmitted), so it is not named.
+
+        // A reconcile that reseeds the port live - an ax25: edit, not a restart - says nothing
+        // more: the lines belong to the port's start, and this is not one.
+        PortConfig after = before with { Ax25 = new Ax25PortParams { T1Ms = 2000, WindowSize = 8 } };
+        NodeConfig afterConfig = Config("NODE-1", after);
+        (await supervisor.ApplyAsync(ReconcilePlanner.Plan(config.Current, afterConfig), afterConfig))
+            .WasRefused.Should().BeFalse();
+        supervisor.GetPort("ofdm").Should().NotBeNull("the port was reseeded, not restarted");
+        log.Messages.Count(m => m.Category == "ofdm-fm.ofdm").Should().Be(lines.Count);
+    }
+
+    [Fact]
+    public async Task The_status_counts_the_ignored_settings_while_the_port_is_down()
+    {
+        PortConfig port = Port(ax25: new Ax25PortParams { T1Ms = 1000, N1 = 80 }) with { Enabled = false };
+        var config = new TestConfigProvider(Config("NODE-1", port));
+        await using var supervisor = new PortSupervisor(
+            config, new FakeTransportFactory(), TimeProvider.System, NullLoggerFactory.Instance);
+        await supervisor.StartAsync();
+
+        PortStatus status = PortStatusProjector.Project(supervisor, config.Current.Ports[0], telemetry: null);
+
+        status.IgnoredSettingsCount.Should().Be(2, "frack and paclen are set and cannot reach the stack");
+        status.AudioLostCount.Should().BeNull("there is no station to have lost audio");
+        status.BurstsDropped.Should().BeNull("there is no station to have dropped bursts");
     }
 
     private static void Fixed(Ax25SessionParameters p)

@@ -63,6 +63,13 @@ function linkRate(bitsPerSecond: number | null): string {
     : `${Math.round(bitsPerSecond)} bit/s`;
 }
 
+// A link's rate line: one figure each way, or "rate unknown" once when the modem has measured
+// neither direction yet, rather than saying it twice.
+export function linkRateText(outBitsPerSecond: number | null, backBitsPerSecond: number | null): string {
+  if (outBitsPerSecond == null && backBitsPerSecond == null) return "rate unknown";
+  return `${linkRate(outBitsPerSecond)} out, ${linkRate(backBitsPerSecond)} back`;
+}
+
 // ---- the editor draft: a PortConfig plus the operator-facing setup choices ----
 export interface PortDraft {
   id: string;
@@ -597,7 +604,7 @@ export function Ports() {
                     <div key={`${link.local}>${link.remote}`} className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                       <span className="font-mono font-medium">{link.local} to {link.remote}</span>
                       <span className="text-muted-foreground">
-                        {linkRate(link.rateOutBitsPerSecond)} out, {linkRate(link.rateBackBitsPerSecond)} back
+                        {linkRateText(link.rateOutBitsPerSecond, link.rateBackBitsPerSecond)}
                       </span>
                       {link.window != null && <span className="text-muted-foreground">window {link.window}</span>}
                       {link.t1Seconds != null && <span className="text-muted-foreground">T1 {link.t1Seconds.toFixed(1)} s</span>}
@@ -606,6 +613,22 @@ export function Ports() {
                       </span>
                     </div>
                   ))}
+                </div>
+              )}
+
+              {/* An ofdm-fm port's own figures (plan-962 A6): what the operator's ax25:,
+                  kiss:, profile: and link: blocks cannot change, and the two loss counters the
+                  bench watches. The count is known while the port is down; the counters only
+                  while it serves. */}
+              {p.transport.kind === "ofdm-fm" && (
+                st?.ignoredSettingsCount != null || st?.audioLostCount != null || st?.burstsDropped != null
+              ) && (
+                <div className="mt-2 flex flex-wrap gap-x-3 text-xs text-muted-foreground" data-testid={`port-ofdm-health-${p.id}`}>
+                  {st?.ignoredSettingsCount != null && (
+                    <span>{st.ignoredSettingsCount} setting{st.ignoredSettingsCount === 1 ? "" : "s"} ignored</span>
+                  )}
+                  {st?.audioLostCount != null && <span>audio lost {st.audioLostCount}</span>}
+                  {st?.burstsDropped != null && <span>bursts dropped {st.burstsDropped}</span>}
                 </div>
               )}
 

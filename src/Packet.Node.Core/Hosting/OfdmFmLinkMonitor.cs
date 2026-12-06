@@ -30,6 +30,7 @@ internal sealed partial class OfdmFmLinkMonitor : IDisposable
 {
     private readonly string _portId;
     private readonly OfdmFmLinkTuning _tuning;
+    private readonly OfdmFmStationHost? _station;
     private readonly ILogger _logger;
     private readonly ConcurrentDictionary<LinkKey, Ax25Session> _links = new();
     private bool _disposed;
@@ -37,19 +38,36 @@ internal sealed partial class OfdmFmLinkMonitor : IDisposable
     /// <param name="portId">The configured port id, for the log line and the status row.</param>
     /// <param name="tuning">The port transport's tuner. Not owned here: the transport disposes it.</param>
     /// <param name="logger">The port's logger, a category of its own per port.</param>
-    public OfdmFmLinkMonitor(string portId, OfdmFmLinkTuning tuning, ILogger logger)
+    /// <param name="station">The station the tuner follows, for the loss counters the status shows.
+    /// Null in a test that has no station: the counters then read null, not zero.</param>
+    public OfdmFmLinkMonitor(
+        string portId, OfdmFmLinkTuning tuning, ILogger logger, OfdmFmStationHost? station = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(portId);
         ArgumentNullException.ThrowIfNull(tuning);
         ArgumentNullException.ThrowIfNull(logger);
         _portId = portId;
         _tuning = tuning;
+        _station = station;
         _logger = logger;
         _tuning.Applied += OnApplied;
     }
 
     /// <summary>The tuner, for the supervisor's test that the session hook reaches it.</summary>
     internal OfdmFmLinkTuning Tuning => _tuning;
+
+    /// <summary>
+    /// How many times the audio device reported lost audio, or null when this monitor has no
+    /// station. The station's own counter, read without its lock: the status projector calls it
+    /// on the API thread, never from inside a station event.
+    /// </summary>
+    public long? AudioLostCount => _station?.AudioLostCount;
+
+    /// <summary>
+    /// Bursts the station dropped because its decode queue was behind the audio, or null when this
+    /// monitor has no station. Same read rule as <see cref="AudioLostCount"/>.
+    /// </summary>
+    public long? BurstsDropped => _station?.BurstsDropped;
 
     /// <summary>
     /// The listener's <c>ConfigureSession</c> hook: attaches a freshly built session and watches
@@ -144,13 +162,8 @@ internal sealed partial class OfdmFmLinkMonitor : IDisposable
 
     private void OnTransition(Ax25Session session)
     {
-        if (session.CurrentTrigger is T1Expiry)
+        if (session.CurrentTrigger is T1Expiry && _logger.IsEnabled(LogLevel.Information))
         {
-            if (!_logger.IsEnabled(LogLevel.Information))
-            {
-                return;
-            }
-
             // The facts come from the tuner's own copy: the session's retry count and limit and
             // the modem's path state at this moment. No call into the station (plan-962, the
             // T1 expiry line for #1009).
@@ -159,12 +172,12 @@ internal sealed partial class OfdmFmLinkMonitor : IDisposable
             string remote = session.Context.Remote.ToString();
             string path = PathText(facts.PathState);
             LogExpiry(_logger, _portId, local, remote, facts.Retry, facts.Retries, path);
-            return;
         }
 
         if (string.Equals(session.CurrentState, "Disconnected", StringComparison.Ordinal))
         {
-            // A dial that failed or a link that timed out never raises a disconnect signal.
+            // A dial that failed, a link that timed out or a DM can end a link with no disconnect
+            // signal to catch: the state is the one ending every path has, T1 expiry included.
             Forget(session);
         }
     }

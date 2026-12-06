@@ -142,7 +142,10 @@ public sealed class ClientContractFixtureTests
                 [
                     new OfdmFmLinkStatus("M0LTE-1", "GB7WIN", 29_000, 21_000, 8, 6.4, "up"),
                     new OfdmFmLinkStatus("M0LTE-2", "G4ABC-3", 1_200, 900, 1, 30.0, "unknown"),
-                ]),
+                ],
+                IgnoredSettingsCount: 3,
+                AudioLostCount: 0,
+                BurstsDropped: 1),
             new PortStatus("uhf-2", true, PortStates.Faulted, 0, "serial: /dev/ttyUSB1 not present", 0, 0, [], At, ChannelBusy: null),
             new PortStatus("link-dn", false, PortStates.Disabled, 0, null, 0, 0, [], At, ChannelBusy: true),
             // A serving port with a piece missing - the state the API could not express at all

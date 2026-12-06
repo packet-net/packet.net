@@ -3,9 +3,10 @@ namespace Packet.Node.Core.Configuration;
 /// <summary>
 /// Non-fatal config quirk detection: things that parse + validate but deserve the operator's
 /// attention on the boot log. Consumed by the providers' <c>WarnOnConfigQuirks</c> at load/apply -
-/// the same channel the NET/ROM routing back-compat resolver warns through. Deliberately NOT
-/// validator rules: each is a legal configuration that may be intentional, so it must never block
-/// an apply.
+/// the same channel the NET/ROM routing back-compat resolver warns through - except
+/// <see cref="IgnoredOnOfdmFm"/>, which the supervisor logs once per port per start. Deliberately
+/// NOT validator rules: each is a legal configuration that may be intentional, so it must never
+/// block an apply.
 /// </summary>
 public static class NodeConfigWarnings
 {
@@ -116,6 +117,81 @@ public static class NodeConfigWarnings
                 "only takes effect on mod-128 (SABME) links; mod-8 (SABM) sessions on this port " +
                 "clamp to 7 outstanding I-frames.")
             .ToArray();
+    }
+
+    /// <summary>
+    /// The settings an <c>ofdm-fm</c> port ignores, one warning line each, in the modem daemon's
+    /// words (plan-962 A6, story 2.7): <c>ofdm-fm vhf: frack ignored, set by the modem</c>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// On this kind the station owns the link - its format, rate, burst length, window and channel
+    /// access - so the port runs the fixed starting set (<c>OfdmFmLinkSettings</c>) and the
+    /// per-link tuner, and the operator's <c>ax25:</c>, <c>kiss:</c>, <c>profile:</c> and
+    /// <c>link:</c> blocks cannot reach the stack. Every value that is set and would have done
+    /// something on another kind is named once, with the word the daemon uses for it: the BPQ names
+    /// the modem's design uses (<c>frack</c>, <c>resptime</c>, <c>t3</c>, <c>maxframe</c>,
+    /// <c>paclen</c>, <c>retries</c>), the KISS names the daemon already prints (<c>txdelay</c>,
+    /// <c>persistence</c>, <c>slottime</c>, <c>txtail</c>), and the block's own name for
+    /// <c>profile</c> and the two <c>link:</c> choices. The cache cap is named too: the fixed
+    /// parameter record carries the engine's own.
+    /// </para>
+    /// <para>
+    /// The supervisor logs these once per port per start, as the port comes up, and the status
+    /// projection counts them. A value set twice - an explicit timer and a profile that would also
+    /// set it, say - is one line. The line names the setting and nothing more, as the daemon does
+    /// for a KISS parameter it ignores.
+    /// </para>
+    /// </remarks>
+    public static IReadOnlyList<string> IgnoredOnOfdmFm(PortConfig port)
+    {
+        ArgumentNullException.ThrowIfNull(port);
+        if (port.Transport is not OfdmFmTransportConfig)
+        {
+            return [];
+        }
+
+        var settings = new List<string>(12);
+        void Add(string setting, bool set)
+        {
+            if (set && !settings.Contains(setting, StringComparer.Ordinal))
+            {
+                settings.Add(setting);
+            }
+        }
+
+        if (port.Ax25 is { } ax25)
+        {
+            Add("frack", ax25.T1Ms.HasValue);
+            Add("resptime", ax25.T2Ms.HasValue);
+            Add("t3", ax25.T3Ms.HasValue);
+            Add("maxframe", ax25.WindowSize.HasValue);
+            Add("paclen", ax25.N1.HasValue);
+            Add("retries", ax25.N2.HasValue);
+            Add("maxcachedpeers", ax25.MaxCachedPeers.HasValue);
+        }
+
+        if (port.Kiss is { } kiss)
+        {
+            Add("txdelay", kiss.TxDelay.HasValue);
+            Add("persistence", kiss.Persistence.HasValue);
+            Add("slottime", kiss.SlotTime.HasValue);
+            Add("txtail", kiss.TxTail.HasValue);
+            // Pacing is a construction-time wrapper no ofdm-fm transport takes: the station's own
+            // transmitter is the queue. t1FromTxComplete is not listed - the port already starts T1
+            // at Transmitted, which is what the switch asks for, so a true value is honoured.
+            Add("ackmode", kiss.AckMode);
+        }
+
+        Add("profile", !string.IsNullOrWhiteSpace(port.Profile));
+
+        if (port.Link is { } link)
+        {
+            Add("dial", link.Dial != LinkDialPreference.Auto);
+            Add("preconnectxid", link.PreConnectXid != LinkPreConnectXid.Auto);
+        }
+
+        return [.. settings.Select(setting => $"ofdm-fm {port.Id}: {setting} ignored, set by the modem")];
     }
 
     /// <summary>

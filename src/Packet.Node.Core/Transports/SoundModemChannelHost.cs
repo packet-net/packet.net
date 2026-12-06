@@ -127,7 +127,8 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
         }
 
         if (SoundModemFlexDevice.IsFlex(device))
-        {            FlexRuntime? runtime = null;
+        {
+            FlexRuntime? runtime = null;
             try
             {
                 runtime = await SoundModemFlexDevice

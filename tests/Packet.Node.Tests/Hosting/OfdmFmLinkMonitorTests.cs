@@ -158,6 +158,92 @@ public sealed class OfdmFmLinkMonitorTests
         line.Should().Contain(" of 10, path up");
     }
 
+    [Fact]
+    public async Task A_link_that_runs_out_of_retries_is_detached()
+    {
+        var clock = new FakeTimeProvider();
+        await using var rig = new Rig(clock);
+        await rig.StartAsync();
+        Ax25Session session = await rig.CallInAsync(Node);
+
+        // An I-frame goes and nothing answers: T1 runs out N2 times and the session gives up.
+        int sentBefore = rig.NodeWire.Sent;
+        session.PostEvent(new DlDataRequest("hello"u8.ToArray()));
+        await Wait.ForAsync(() => rig.NodeWire.Sent > sentBefore, "the frame is sent");
+
+        await ExhaustAsync(rig, clock, session, "the timed-out link is detached");
+
+        rig.Monitor.Links().Should().BeEmpty("a link that exhausted its retries is detached");
+        rig.Tuning.TuningFor(Node.ToString(), Peer.ToString()).Should().BeNull("the tuner forgot it too");
+    }
+
+    [Fact]
+    public async Task A_dial_refused_with_a_DM_is_detached()
+    {
+        var clock = new FakeTimeProvider();
+        await using var rig = new Rig(clock);
+        await rig.StartAsync();
+        using var stop = new CancellationTokenSource();
+        Task<Ax25Session> dial = rig.DialAsync(Peer, stop.Token);
+        await Wait.ForAsync(() => rig.Monitor.Links().Count == 1, "the dialling link is attached");
+        await Wait.ForAsync(() => rig.NodeWire.Sent > 0, "the call has gone");
+
+        // The first DM to the SABME makes the dial retry v2.0 (Ax25Spec48); the DM to that SABM
+        // is the refusal that ends the dial.
+        await rig.PeerWire.SendAsync(Ax25Frame.Dm(Node, Peer, finalBit: true).ToBytes());
+        await Wait.ForAsync(() => rig.NodeWire.Sent >= 2, "the dial retries v2.0 after the first DM");
+        await rig.PeerWire.SendAsync(Ax25Frame.Dm(Node, Peer, finalBit: true).ToBytes());
+
+        await Wait.ForAsync(() => rig.Monitor.Links().Count == 0, "the refused link is detached");
+        rig.Tuning.TuningFor(Node.ToString(), Peer.ToString()).Should().BeNull("the tuner forgot it too");
+        var refusedDial = async () => await dial;
+        Ax25ConnectFailedException refused = (await refusedDial.Should().ThrowAsync<Ax25ConnectFailedException>()).Which;
+        refused.Failure.Should().Be(Ax25ConnectFailure.Refused);
+    }
+
+    [Fact]
+    public async Task A_dial_that_gets_no_answer_is_detached_when_it_gives_up()
+    {
+        // A one-second T1 and a single retry: the session's own N2 give-up lands inside the
+        // listener's (N2 + 1) x T1 dial budget, so the failure is NoAnswer rather than a budget
+        // timeout.
+        var clock = new FakeTimeProvider();
+        await using var rig = new Rig(clock, n2: 1, t1: TimeSpan.FromSeconds(1));
+        await rig.StartAsync();
+        using var stop = new CancellationTokenSource();
+        Task<Ax25Session> dial = rig.DialAsync(Peer, stop.Token);
+        await Wait.ForAsync(() => rig.Monitor.Links().Count == 1, "the dialling link is attached");
+        Ax25Session dialling = rig.SessionFor(Node)!;
+
+        await ExhaustAsync(rig, clock, dialling, "the failed dial is detached");
+
+        rig.Monitor.Links().Should().BeEmpty("a dial that got no answer is detached");
+        var failedDial = async () => await dial;
+        Ax25ConnectFailedException failed = (await failedDial.Should().ThrowAsync<Ax25ConnectFailedException>()).Which;
+        failed.Failure.Should().Be(Ax25ConnectFailure.NoAnswer);
+    }
+
+    /// <summary>
+    /// Advance the fake clock one timer at a time until the link leaves the monitor, waiting for
+    /// each T1 expiry to be handled before the next advance so the retry's own timer is armed.
+    /// </summary>
+    private static async Task ExhaustAsync(Rig rig, FakeTimeProvider clock, Ax25Session session, string because)
+    {
+        for (int i = 0; i < 15 && rig.Monitor.Links().Count > 0; i++)
+        {
+            int expiries = Expiries(rig);
+            // Exactly the timer the session last armed (Select_T1_Value rewrites it each retry),
+            // plus a whisker: one expiry per advance, so the retry is armed before the next one.
+            clock.Advance(session.Context.T1V + TimeSpan.FromMilliseconds(100));
+            await Wait.ForAsync(
+                () => rig.Monitor.Links().Count == 0 || Expiries(rig) > expiries,
+                because);
+        }
+    }
+
+    private static int Expiries(Rig rig) =>
+        rig.Lines.Count(line => line.Contains("T1 expiry", StringComparison.Ordinal));
+
     private static LinkStateEvent State(
         int burstRoom,
         double outRate = 1200,
@@ -186,7 +272,7 @@ public sealed class OfdmFmLinkMonitorTests
         private readonly Ax25Listener _listener;
         private Task? _started;
 
-        public Rig(FakeTimeProvider clock)
+        public Rig(FakeTimeProvider clock, int n2 = 10, TimeSpan? t1 = null)
         {
             Clock = clock;
             Channel = new SoundModemChannel(48_000, clock);
@@ -202,10 +288,10 @@ public sealed class OfdmFmLinkMonitorTests
             _listener = new Ax25Listener(NodeWire, new Ax25ListenerOptions
             {
                 MyCall = Node,
-                T1V = LinkTuner.FirstContactT1,
+                T1V = t1 ?? LinkTuner.FirstContactT1,
                 T2 = TimeSpan.FromSeconds(1),
                 T3 = TimeSpan.FromSeconds(120),
-                N2 = 10,
+                N2 = n2,
                 K = 1,
                 PreferExtendedConnect = true,
                 PreConnectXidNegotiatesSrej = false,
@@ -234,6 +320,15 @@ public sealed class OfdmFmLinkMonitorTests
         public IReadOnlyList<string> Lines => _log.Lines;
 
         public Task StartAsync() => _started ??= StartCoreAsync();
+
+        /// <summary>Dial <paramref name="remote"/> as the node's own call, through the listener's
+        /// ConfigureSession hook, so the dialling link is attached before it ends.</summary>
+        public Task<Ax25Session> DialAsync(Callsign remote, CancellationToken ct)
+            => _listener.ConnectAsync(remote, ct);
+
+        /// <summary>The session built for a local call, once the listener has built it.</summary>
+        public Ax25Session? SessionFor(Callsign local)
+            => _built.TryGetValue(local.ToString(), out Ax25Session? session) ? session : null;
 
         /// <summary>An inbound SABME to <paramref name="local"/> confirms at once and brings the
         /// session up, through the listener's ConfigureSession hook.</summary>

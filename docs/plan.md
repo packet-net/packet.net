@@ -1453,6 +1453,12 @@ Most recent first. Format:
 What changed, why, where to look for details.
 ```
 
+### 2026-12-06 - An OFDM-FM port names the settings it ignores and reports the station's loss counters (plan-962 A6)
+
+An `ofdm-fm` port now says, once per port per start, which of the operator's `ax25:`, `kiss:`, `profile:` and `link:` settings the station ignores: one warning line each in the daemon's words (`ofdm-fm vhf: frack ignored, set by the modem`), from the new `NodeConfigWarnings.IgnoredOnOfdmFm`. Values are named as the modem's design names them (`frack`, `resptime`, `t3`, `maxframe`, `paclen`, `retries`, the KISS `txdelay` / `persistence` / `slottime` / `txtail`, `ackmode`, `profile`, `dial`, `preconnectxid`); a value set twice is one line, and a live reseed says nothing more because the lines belong to the port's start. `PortStatus` gains `ignoredSettingsCount` (a fact about the config, so known while the port is down), `audioLostCount` and `burstsDropped` (the station's own counters, null unless it is serving), shown on the Ports screen and carried by the web contract.
+
+Two small A5 review items ride along: the Ports screen says "rate unknown" once for a link the modem has not measured either way rather than twice, and `SoundModemChannelHost`'s Flex arm is back on two lines. `OfdmFmLinkMonitor` now also detaches a link whose T1-expiry transition lands in `Disconnected`, and tests cover a link ended by retry exhaustion, a dial refused with DM (through the v2.0 retry) and a dial that never gets an answer, beside the DISC case.
+
 ### 2026-12-06 - An OFDM-FM port tunes and reports each link (plan-962 A5)
 
 The node now attaches every session on an `ofdm-fm` port to the transport's `OfdmFmLinkTuning` through the listener's `ConfigureSession` hook, retunes it at connect, and detaches it at either disconnect signal or the `Disconnected` state. K and T1V therefore follow `LinkTuner.Compute` per link on the modem's report, and a link-state update cannot shorten the timer of a burst that has just gone. `OfdmFmLinkMonitor` writes one line per tuning change (`ofdm-fm vhf: M0LTE-1 to GB7WIN: window 8, T1 6.4 s`) and one per T1 expiry with the session's retry count and the modem's path state, on the port's own logger category `ofdm-fm.<port>`. `PortStatus` gains `ofdmFmLinks`, one row per link with the rate each way, the applied window and T1 and the path state; `PortStatusProjector` fills it from the monitor, and the Ports screen and the web contract carry it.

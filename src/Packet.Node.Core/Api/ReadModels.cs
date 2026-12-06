@@ -53,6 +53,16 @@ public sealed record TrafficLogStatus(bool Enabled, long Dropped);
 /// listener's gate (radio hardware DCD, or a channel-sensing transport such as the
 /// in-process soundmodem): true = busy, false = clear, null = the port has no
 /// carrier-sense source (or is not serving).</param>
+/// <param name="IgnoredSettingsCount">How many settings in the port's <c>ax25:</c>,
+/// <c>kiss:</c>, <c>profile:</c> and <c>link:</c> blocks the station ignores, one per
+/// <c>NodeConfigWarnings.IgnoredOnOfdmFm</c> line (plan-962 A6). Null for every other kind.
+/// Read from config, so it is known while the port is down as well.</param>
+/// <param name="AudioLostCount">How many times the audio device reported lost audio to the
+/// station, or null when this port is not an <c>ofdm-fm</c> port or is not serving (plan-962
+/// A6). A rising figure means the station's clock slipped and its timers run late.</param>
+/// <param name="BurstsDropped">Bursts the station dropped because its decode queue was behind
+/// the audio, or null on the same terms as <paramref name="AudioLostCount"/>. Rising means
+/// loss.</param>
 public sealed record PortStatus(
     string Id,
     bool Enabled,
@@ -64,7 +74,10 @@ public sealed record PortStatus(
     IReadOnlyList<string> Degraded,
     DateTimeOffset Since,
     bool? ChannelBusy = null,
-    IReadOnlyList<OfdmFmLinkStatus>? OfdmFmLinks = null);
+    IReadOnlyList<OfdmFmLinkStatus>? OfdmFmLinks = null,
+    int? IgnoredSettingsCount = null,
+    long? AudioLostCount = null,
+    long? BurstsDropped = null);
 
 /// <summary>
 /// One link on an <c>ofdm-fm</c> port, as the modem describes it and the tuner applied it
