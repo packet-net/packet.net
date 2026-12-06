@@ -59,6 +59,9 @@ public sealed class TailscaleSidecarHostedServiceTests : IDisposable
         string? hupLog = null)
     {
         var path = Path.Combine(dir, name);
+        // A script that must OBSERVE SIGHUP is written to a sibling and run through a wrapper
+        // that first restores the signal's default disposition (see the hupLog block below).
+        var scriptPath = hupLog is null ? path : path + ".body";
         var lines = new List<string> { "#!/bin/sh" };
         if (argsLog is not null)
         {
@@ -69,6 +72,19 @@ public sealed class TailscaleSidecarHostedServiceTests : IDisposable
         {
             // Trap SIGHUP: record the reload (proving the supervisor signalled, not restarted) and
             // keep running. The trap fires the handler when sleep is interrupted by the signal.
+            // The trap is installed BEFORE the status lines below are echoed, so a test that waits
+            // for the child's "running" status knows the trap is in place (see
+            // WaitForChildEstablishedAsync). The argv line above is written before the trap, so it
+            // is not a readiness signal for a signal-driven test.
+            //
+            // A non-interactive POSIX shell cannot trap a signal that was IGNORED when it started
+            // (XCU 2.14), and an ignored disposition survives fork and exec. A suite started under
+            // nohup - or from any parent that ignores SIGHUP - therefore reaches this script with
+            // SIGHUP ignored: the trap would be silently a no-op, the supervisor's SIGHUP would be
+            // ignored too, and every live-reload test would time out with no HUP recorded. The
+            // wrapper below restores the default disposition before exec'ing this body, so the
+            // fake behaves like a real sidecar that installs its own handler however the suite was
+            // launched.
             lines.Add($"trap 'echo hup >> \"{hupLog}\"' HUP");
         }
         foreach (var s in statusLines)
@@ -82,8 +98,15 @@ public sealed class TailscaleSidecarHostedServiceTests : IDisposable
             // supervisor's graceful stop observes the exit. Short sleeps so a trapped HUP that
             // interrupts the sleep is handled promptly.
             : "while :; do sleep 0.1; done");
-        File.WriteAllText(path, string.Join('\n', lines) + "\n");
-        MakeExecutable(path);
+        File.WriteAllText(scriptPath, string.Join('\n', lines) + "\n");
+        MakeExecutable(scriptPath);
+        if (hupLog is not null)
+        {
+            File.WriteAllText(path,
+                "#!/bin/sh\n" +
+                $"exec env --default-signal=HUP /bin/sh \"{scriptPath}\" \"$@\"\n");
+            MakeExecutable(path);
+        }
         return path;
     }
 
@@ -114,6 +137,19 @@ public sealed class TailscaleSidecarHostedServiceTests : IDisposable
             backoffBase ?? TimeSpan.FromMilliseconds(25),
             stopGrace ?? TimeSpan.FromSeconds(2),
             packages);
+
+    /// <summary>Wait until the fake child is ready for a live reload: it has echoed its status line
+    /// (which <see cref="WriteFakeSidecar"/> writes only AFTER installing the SIGHUP trap) and the
+    /// supervisor has published the child's pid (it publishes before it starts the stdout pump that
+    /// makes this observation). Raising a forwards-only change any earlier is not a reload: a
+    /// reconcile with no published pid falls back to a restart by design, and a SIGHUP that arrives
+    /// before the child's trap kills it (SIGHUP's default disposition). Either way the child is
+    /// respawned and the reload assertions fail, so the live-reload tests wait for this rather than
+    /// for the launch line, which the child writes before either is true.</summary>
+    private static Task WaitForChildEstablishedAsync(TailscaleStatusHolder status) =>
+        Wait.ForAsync(
+            () => status.Current.State == "running",
+            "the fake sidecar to finish starting (status running: SIGHUP trap installed, pid published)");
 
     /// <summary>Write a package under <paramref name="root"/> declaring one tailnet forward, so a
     /// real <see cref="AppPackageCatalog"/> surfaces it. The state/package dirs live under the
@@ -487,8 +523,7 @@ public sealed class TailscaleSidecarHostedServiceTests : IDisposable
         await using var svc = NewService(config, status, bin, packages: catalog);
 
         await svc.StartAsync(CancellationToken.None);
-        await Wait.ForAsync(
-            () => File.Exists(argsLog) && File.ReadAllLines(argsLog).Length >= 1, "first launch");
+        await WaitForChildEstablishedAsync(status);
         File.ReadAllLines(argsLog)[0].Should().NotContain("--forwards-file");
 
         // Enable the forward-declaring app → forwards-only change: rewrite forwards.json + SIGHUP.
@@ -589,8 +624,7 @@ public sealed class TailscaleSidecarHostedServiceTests : IDisposable
         await using var svc = NewService(config, status, bin, packages: catalog);
 
         await svc.StartAsync(CancellationToken.None);
-        await Wait.ForAsync(
-            () => File.Exists(argsLog) && File.ReadAllLines(argsLog).Length >= 1, "first launch");
+        await WaitForChildEstablishedAsync(status);
         File.ReadAllLines(argsLog)[0].Should().Contain("--forwards-file");
 
         // Change the forward's target → still a forwards-only change → SIGHUP, no restart.
@@ -632,8 +666,9 @@ public sealed class TailscaleSidecarHostedServiceTests : IDisposable
         await using var svc = NewService(config, status, bin, packages: catalog);
 
         await svc.StartAsync(CancellationToken.None);
+        await WaitForChildEstablishedAsync(status);
         var forwardsFile = Path.Combine(stateDir, TailscaleSidecarHostedService.ForwardsFileName);
-        await Wait.ForAsync(() => File.Exists(forwardsFile), "forwards.json written on start");
+        File.Exists(forwardsFile).Should().BeTrue("forwards.json is written before the child starts");
 
         // Disable the only forward-declaring app → the collected set drops to zero. Still a
         // forwards-only change (node-level fingerprint unchanged) → SIGHUP, file removed, no restart.
