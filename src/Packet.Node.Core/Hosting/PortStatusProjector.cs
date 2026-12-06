@@ -57,6 +57,10 @@ public static class PortStatusProjector
         var running = health.IsServing ? supervisor?.GetPort(port.Id) : null;
         var (framesIn, framesOut) = telemetry?.PortFrames(port.Id) ?? (0L, 0L);
 
+        // An ofdm-fm port's links, from its tuning monitor: the rate each way, the window and
+        // timer last applied and the modem's path state (plan-962 A5). Null for every other kind.
+        IReadOnlyList<OfdmFmLinkStatus>? ofdmLinks = running is { IsAlive: true } ? running.OfdmFm?.Links() : null;
+
         return new PortStatus(
             Id: port.Id,
             Enabled: port.Enabled,
@@ -71,7 +75,8 @@ public static class PortStatusProjector
             FramesOut: framesOut,
             Degraded: health.Degraded,
             Since: health.Since,
-            ChannelBusy: running is { IsAlive: true } ? running.CarrierSense?.ChannelBusy : null);
+            ChannelBusy: running is { IsAlive: true } ? running.CarrierSense?.ChannelBusy : null,
+            OfdmFmLinks: ofdmLinks);
     }
 
     /// <summary>

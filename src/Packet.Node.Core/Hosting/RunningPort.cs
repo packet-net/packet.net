@@ -134,6 +134,15 @@ public sealed class RunningPort : IAsyncDisposable
     /// </summary>
     public Transports.ITransportLinkState? LinkState { get; init; }
 
+    /// <summary>
+    /// The ofdm-fm port's per-link tuning monitor: it attaches sessions to the transport's
+    /// tuner, logs each tuning change and T1 expiry, and is the status projection's source of
+    /// per-link rate, window, timer and path state (plan-962 A5). Null for every other kind.
+    /// Not owned elsewhere: this port disposes it, after the listener and before the transport
+    /// whose tuner it reads.
+    /// </summary>
+    internal OfdmFmLinkMonitor? OfdmFm { get; init; }
+
     /// <inheritdoc/>
     /// <remarks>Idempotent: the first call tears the port down, later ones are no-ops (the
     /// supervisor disposes exactly once, but a stale holder must not be able to double-dispose
@@ -151,6 +160,7 @@ public sealed class RunningPort : IAsyncDisposable
         // own, then the radio-status/health monitor, then the radio itself LAST - both the RSSI
         // sampler and the health monitor poll the radio, so the radio must outlive them.
         await Listener.DisposeAsync().ConfigureAwait(false);
+        OfdmFm?.Dispose();
         await Transport.DisposeAsync().ConfigureAwait(false);
         if (InnerTransport is not null)
         {

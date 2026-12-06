@@ -1,4 +1,5 @@
 using Packet.Ax25.Session;
+using Packet.Node.Core.Configuration;
 
 namespace Packet.Node.Core.Hosting;
 
@@ -41,6 +42,19 @@ internal static class OfdmFmLinkSettings
 
     /// <summary>The largest information field the stack is held to.</summary>
     public const int Paclen = 256;
+
+    /// <summary>
+    /// The port's link policy: the tool's dial, fixed. Extended connect (SABME first) and no
+    /// pre-connect XID. The all-auto policy can send a pre-connect XID, and a NET/ROM interlink
+    /// dialled on it can go mod-8; the modem's proven path does neither. Handed to every outbound
+    /// connector and to NET/ROM, and mirrored onto the listener's dial defaults by
+    /// <see cref="Sessions"/>.
+    /// </summary>
+    public static readonly PortLinkConfig Policy = new()
+    {
+        Dial = LinkDialPreference.V22,
+        PreConnectXid = LinkPreConnectXid.Off,
+    };
 
     /// <summary>The live-reseedable parameters, always these values.</summary>
     public static Ax25SessionParameters Sessions() => new()

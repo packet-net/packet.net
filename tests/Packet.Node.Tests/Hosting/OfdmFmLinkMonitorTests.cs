@@ -1,0 +1,291 @@
+using System.Collections.Concurrent;
+using System.Reflection;
+using Microsoft.Extensions.Time.Testing;
+using M0LTE.OfdmFm;
+using Packet.Ax25;
+using Packet.Ax25.Session;
+using Packet.Ax25.Transport;
+using Packet.Core;
+using Packet.Node.Core.Api;
+using Packet.Node.Core.Hosting;
+using Packet.Node.Tests.Support;
+using Packet.SoundModem.Channel;
+using Packet.SoundModem.Modems.OfdmFmStation;
+using FmTuning = Packet.SoundModem.Modems.OfdmFmStation.Tuning;
+
+namespace Packet.Node.Tests.Hosting;
+
+/// <summary>
+/// <see cref="OfdmFmLinkMonitor"/> against a real <see cref="Ax25Listener"/> on a fake clock: the
+/// node attaches every session to the port's tuner, retunes it from the modem's link state,
+/// detaches it when the link ends, writes one line per tuning change and one per T1 expiry, and
+/// answers the status projection with a row per link (plan-962 A5).
+/// </summary>
+/// <remarks>
+/// The modem's own events are faked at the tuner: <see cref="OfdmFmLinkTuning"/> raises
+/// <c>LinkState</c> and <c>Transmitted</c> from the station's threads and offers no public way to
+/// raise one, so this test invokes the tuner's private handlers, as pdn-soundmodem's own
+/// <c>OfdmFmLinkTuningTests</c> does for the Everyone-address guard. Everything on the node side -
+/// the listener, the sessions, the monitor, the timers - is real, and time is the fake clock.
+/// </remarks>
+[Trait("Category", "Node")]
+public sealed class OfdmFmLinkMonitorTests
+{
+    private const string Port = "vhf";
+
+    private static readonly Callsign Node = Callsign.Parse("M0LTE");
+    private static readonly Callsign Alias = Callsign.Parse("M0LTE-15");
+    private static readonly Callsign Peer = Callsign.Parse("G4ABC-2");
+
+    private static readonly MethodInfo OnLinkStateMethod = typeof(OfdmFmLinkTuning)
+        .GetMethod("OnLinkState", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+    private static readonly MethodInfo OnTransmittedMethod = typeof(OfdmFmLinkTuning)
+        .GetMethod("OnTransmitted", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+    [Fact]
+    public async Task A_link_state_sets_K_and_T1_and_a_burst_is_not_shortened_by_the_next_state()
+    {
+        var clock = new FakeTimeProvider();
+        await using var rig = new Rig(clock);
+        await rig.StartAsync();
+        Ax25Session session = await rig.CallInAsync(Node);
+
+        session.Context.K.Should().Be(1, "a fresh link starts at the fixed set's window");
+        session.Context.T1V.Should().Be(LinkTuner.FirstContactT1);
+
+        // The modem learns the peer: window and timer follow LinkTuner.Compute exactly.
+        LinkStateEvent known = State(burstRoom: 4000, outRate: 1200, backRate: 900, replyWait: 2.0);
+        RaiseLinkState(rig.Tuning, known);
+        FmTuning computed = LinkTuner.Compute(known);
+        computed.K.Should().BeGreaterThan(1, "the state is past first contact, so the test can tell the tunings apart");
+        session.Context.K.Should().Be(computed.K);
+        session.Context.T1V.Should().Be(computed.T1V);
+
+        // A burst goes: its own upper reply wait sets the timer for the turn.
+        RaiseTransmitted(rig.Tuning, Burst(replyWaitUpper: 6.0));
+        TimeSpan perBurst = LinkTuner.Timer(6.0, 900);
+        session.Context.T1V.Should().Be(perBurst);
+
+        // The next link state would be shorter on its own; it must not cut the timer of the
+        // burst that has just gone. The window does follow it.
+        LinkStateEvent narrow = State(burstRoom: 1000, outRate: 1200, backRate: 30_000, replyWait: 0.5, path: LinkPathState.BeingQueried);
+        LinkTuner.Compute(narrow).T1V.Should().BeLessThan(perBurst);
+        RaiseLinkState(rig.Tuning, narrow);
+        session.Context.K.Should().Be(LinkTuner.Compute(narrow).K);
+        session.Context.T1V.Should().Be(perBurst, "a link-state update never shortens a just-sent burst's T1");
+
+        // The next burst's own figure replaces it.
+        RaiseTransmitted(rig.Tuning, Burst(replyWaitUpper: 0.2));
+        session.Context.T1V.Should().Be(LinkTuner.Timer(0.2, 30_000));
+
+        // The status row carries the modem's figures and what the tuner last applied.
+        FmTuning applied = LinkTuner.Compute(narrow);
+        OfdmFmLinkStatus row = rig.Monitor.Links().Should().ContainSingle().Subject;
+        row.Local.Should().Be(Node.ToString());
+        row.Remote.Should().Be(Peer.ToString());
+        row.RateOutBitsPerSecond.Should().Be(1200);
+        row.RateBackBitsPerSecond.Should().Be(30_000);
+        row.Window.Should().Be(applied.K);
+        row.T1Seconds.Should().Be(perBurst.TotalSeconds, "the tuner keeps the burst's timer over the shorter state");
+        row.PathState.Should().Be("being queried");
+    }
+
+    [Fact]
+    public async Task Two_sessions_on_one_port_tune_independently_and_a_finished_link_is_detached()
+    {
+        var clock = new FakeTimeProvider();
+        await using var rig = new Rig(clock);
+        await rig.StartAsync();
+        Ax25Session first = await rig.CallInAsync(Node);
+        Ax25Session second = await rig.CallInAsync(Alias);
+        await Wait.ForAsync(() => rig.Monitor.Links().Count == 2, "both links are attached");
+
+        rig.Tuning.Apply(first, State(burstRoom: 1000));
+        rig.Tuning.Apply(second, State(burstRoom: 3000));
+        first.Context.K.Should().Be(LinkTuner.Compute(State(burstRoom: 1000)).K);
+        second.Context.K.Should().Be(LinkTuner.Compute(State(burstRoom: 3000)).K);
+        first.Context.K.Should().NotBe(second.Context.K);
+        rig.Tuning.TuningFor(Node.ToString(), Peer.ToString()).Should().NotBeNull();
+        rig.Tuning.TuningFor(Alias.ToString(), Peer.ToString()).Should().NotBeNull();
+
+        // One line per link per change, and none for a state that changes nothing.
+        int linesBefore = rig.Lines.Count;
+        LinkStateEvent shared = State(burstRoom: 2000);
+        RaiseLinkState(rig.Tuning, shared);
+        int afterChange = rig.Lines.Count;
+        afterChange.Should().Be(linesBefore + 2, "a link-state event retunes both local sessions to that peer");
+        rig.Lines.Skip(linesBefore).Should().OnlyContain(line => line.Contains("window", StringComparison.Ordinal));
+        RaiseLinkState(rig.Tuning, shared);
+        rig.Lines.Count.Should().Be(afterChange, "an unchanged tuning writes no line");
+
+        string line = rig.Lines[linesBefore];
+        line.Should().StartWith($"ofdm-fm {Port}: ");
+        line.Should().Contain(" to ").And.Contain(", T1 ").And.EndWith(" s");
+
+        // The peer disconnects one link: that session is detached, the other stays tuned.
+        await rig.PeerWire.SendAsync(Ax25Frame.Disc(Node, Peer).ToBytes());
+        await Wait.ForAsync(
+            () => rig.Tuning.TuningFor(Node.ToString(), Peer.ToString()) is null,
+            "the finished link is detached");
+        rig.Tuning.TuningFor(Alias.ToString(), Peer.ToString()).Should().NotBeNull("the other link is untouched");
+        rig.Monitor.Links().Should().ContainSingle().Which.Local.Should().Be(Alias.ToString());
+    }
+
+    [Fact]
+    public async Task A_T1_expiry_is_logged_with_the_retry_count_and_the_path_state()
+    {
+        var clock = new FakeTimeProvider();
+        await using var rig = new Rig(clock);
+        await rig.StartAsync();
+        Ax25Session session = await rig.CallInAsync(Node);
+
+        LinkStateEvent known = State(burstRoom: 2000, replyWait: 0.5);
+        RaiseLinkState(rig.Tuning, known);
+        session.Context.T1V.Should().Be(LinkTuner.Compute(known).T1V);
+
+        // An I-frame goes and nothing answers: T1 runs out on the fake clock.
+        int sentBefore = rig.NodeWire.Sent;
+        session.PostEvent(new DlDataRequest("hello"u8.ToArray()));
+        await Wait.ForAsync(() => rig.NodeWire.Sent > sentBefore, "the frame is sent");
+        clock.Advance(LinkTuner.Compute(known).T1V + TimeSpan.FromSeconds(1));
+
+        await Wait.ForAsync(
+            () => rig.Lines.Any(line => line.Contains("T1 expiry", StringComparison.Ordinal)),
+            "the expiry is logged");
+        string line = rig.Lines.First(l => l.Contains("T1 expiry", StringComparison.Ordinal));
+        line.Should().StartWith($"ofdm-fm {Port}: {Node} to {Peer}: T1 expiry, retry ");
+        line.Should().Contain(" of 10, path up");
+    }
+
+    private static LinkStateEvent State(
+        int burstRoom,
+        double outRate = 1200,
+        double backRate = 900,
+        double replyWait = 2.0,
+        LinkPathState path = LinkPathState.Up) =>
+        new(LinkAddress.FromAscii(Peer.ToString()), true, 3, outRate, backRate, 200,
+            LinkKnowledge.Report, 1.0, false, burstRoom, replyWait, replyWait, path);
+
+    private static TransmittedEvent Burst(double replyWaitUpper) =>
+        new(new HostTag(1), LinkAddress.FromAscii(Peer.ToString()), 1, 3, 1200, 1.7, 30, 1.6, replyWaitUpper);
+
+    private static void RaiseLinkState(OfdmFmLinkTuning tuning, LinkStateEvent state) =>
+        OnLinkStateMethod.Invoke(tuning, [state]);
+
+    private static void RaiseTransmitted(OfdmFmLinkTuning tuning, TransmittedEvent burst) =>
+        OnTransmittedMethod.Invoke(tuning, [burst]);
+
+    /// <summary>One station's tuner, its monitor and a listener on a two-endpoint bus, all on the
+    /// test's fake clock.</summary>
+    private sealed class Rig : IAsyncDisposable
+    {
+        private readonly CapturingLoggerFactory _log = new();
+        private readonly SharedRadioBus _bus = new();
+        private readonly ConcurrentDictionary<string, Ax25Session> _built = new();
+        private readonly Ax25Listener _listener;
+        private Task? _started;
+
+        public Rig(FakeTimeProvider clock)
+        {
+            Clock = clock;
+            Channel = new SoundModemChannel(48_000, clock);
+            Host = new OfdmFmStationHost(Channel, new Random(17), new OfdmFmStationHostOptions
+            {
+                RunJobsInline = true,
+                TimeProvider = clock,
+            });
+            Tuning = new OfdmFmLinkTuning(Host);
+            Monitor = new OfdmFmLinkMonitor(Port, Tuning, _log.CreateLogger($"ofdm-fm.{Port}"));
+            NodeWire = new RecordingTransport(_bus.Attach());
+            PeerWire = _bus.Attach();
+            _listener = new Ax25Listener(NodeWire, new Ax25ListenerOptions
+            {
+                MyCall = Node,
+                T1V = LinkTuner.FirstContactT1,
+                T2 = TimeSpan.FromSeconds(1),
+                T3 = TimeSpan.FromSeconds(120),
+                N2 = 10,
+                K = 1,
+                PreferExtendedConnect = true,
+                PreConnectXidNegotiatesSrej = false,
+                ConfigureSession = session =>
+                {
+                    _built[session.Context.Local.ToString()] = session;
+                    Monitor.ConfigureSession(session);
+                },
+            }, clock);
+        }
+
+        public FakeTimeProvider Clock { get; }
+
+        public SoundModemChannel Channel { get; }
+
+        public OfdmFmStationHost Host { get; }
+
+        public OfdmFmLinkTuning Tuning { get; }
+
+        public OfdmFmLinkMonitor Monitor { get; }
+
+        public RecordingTransport NodeWire { get; }
+
+        public IAx25Transport PeerWire { get; }
+
+        public IReadOnlyList<string> Lines => _log.Lines;
+
+        public Task StartAsync() => _started ??= StartCoreAsync();
+
+        /// <summary>An inbound SABME to <paramref name="local"/> confirms at once and brings the
+        /// session up, through the listener's ConfigureSession hook.</summary>
+        public async Task<Ax25Session> CallInAsync(Callsign local)
+        {
+            await StartAsync();
+            await PeerWire.SendAsync(Ax25Frame.Sabme(local, Peer).ToBytes());
+            Ax25Session? session = null;
+            await Wait.ForAsync(
+                () => _built.TryGetValue(local.ToString(), out session),
+                "the inbound link is built");
+            await Wait.ForAsync(
+                () => session!.CurrentState == "Connected",
+                "the link is connected");
+            await Wait.ForAsync(
+                () => Monitor.Links().Any(row => row.Local == local.ToString()),
+                "the link is attached to the tuner");
+            return session!;
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await _listener.DisposeAsync();
+            Monitor.Dispose();
+            Tuning.Dispose();
+            Host.Dispose();
+            await NodeWire.DisposeAsync();
+            await PeerWire.DisposeAsync();
+        }
+
+        private async Task StartCoreAsync()
+        {
+            _listener.AddLocalAlias(Alias);
+            await _listener.StartAsync();
+        }
+    }
+
+    private sealed class RecordingTransport(IAx25Transport inner) : IAx25Transport
+    {
+        private int sent;
+
+        public int Sent => Volatile.Read(ref sent);
+
+        public Task SendAsync(ReadOnlyMemory<byte> ax25, CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref sent);
+            return inner.SendAsync(ax25, cancellationToken);
+        }
+
+        public IAsyncEnumerable<Ax25InboundFrame> ReceiveAsync(CancellationToken cancellationToken = default)
+            => inner.ReceiveAsync(cancellationToken);
+
+        public ValueTask DisposeAsync() => inner.DisposeAsync();
+    }
+}

@@ -1453,6 +1453,12 @@ Most recent first. Format:
 What changed, why, where to look for details.
 ```
 
+### 2026-12-06 - An OFDM-FM port tunes and reports each link (plan-962 A5)
+
+The node now attaches every session on an `ofdm-fm` port to the transport's `OfdmFmLinkTuning` through the listener's `ConfigureSession` hook, retunes it at connect, and detaches it at either disconnect signal or the `Disconnected` state. K and T1V therefore follow `LinkTuner.Compute` per link on the modem's report, and a link-state update cannot shorten the timer of a burst that has just gone. `OfdmFmLinkMonitor` writes one line per tuning change (`ofdm-fm vhf: M0LTE-1 to GB7WIN: window 8, T1 6.4 s`) and one per T1 expiry with the session's retry count and the modem's path state, on the port's own logger category `ofdm-fm.<port>`. `PortStatus` gains `ofdmFmLinks`, one row per link with the rate each way, the applied window and T1 and the path state; `PortStatusProjector` fills it from the monitor, and the Ports screen and the web contract carry it.
+
+`LinkPolicyOf` now returns the fixed policy for `ofdm-fm` (`Dial = V22`, `PreConnectXid = Off`) instead of null, so the all-auto default can no longer send a pre-connect XID or dial a NET/ROM interlink mod-8; a test covers both settings and the resolved flags. A test of `SoundModemChannelHost.PrepareAsync` through an endpoint seam shows the prepare path leaves the host unstarted and that a second `Start` throws, so a revert to the open path fails it.
+
 ### 2026-12-06 - An OFDM-FM port is authorable, identified, and hosted by the supervisor (plan-962 A4)
 
 An `ofdm-fm` port is now a config an operator can write and the Ports screen can edit. `OfdmFmTransportConfig` (`Device`, `Ptt`, the optional `OccupiedBandwidthKhz`) gains its YAML and JSON arms, an `OfdmFmValidator` (the cap is refused below the station's narrowest burst, about 8.4 kHz), a template block and an editor form; the config round-trips through YAML, JSON and the SQLite store. `ofdm-fm` leaves the Ports screen's read-only kinds and the authorable-kind exclusion, and the setup wizard's exhaustive switch gains its default.

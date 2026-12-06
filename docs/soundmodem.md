@@ -168,6 +168,12 @@ directory (the directory `pdn.db` lives in, usually `/var/lib/packetnet`; one fi
 per callsign and device), so a node restarted inside the interval does not identify
 again. A callsign change restarts the port.
 
+Each link's window and acknowledgement timer follow what the modem reports for it,
+and the node logs one line per change (`ofdm-fm vhf: M0LTE-1 to GB7WIN: window 8,
+T1 6.4 s`) and one per T1 expiry with the retry count and path state. The port's
+status carries one row per link: the rate each way, the window, T1 and path state,
+shown on the Ports screen and in `GET /api/v1/ports` as `ofdmFmLinks`.
+
 ## Node-level services
 
 Both services run over their **own dedicated audio device** (independent of any

@@ -55,6 +55,14 @@ const READ_ONLY_KINDS = new Set<TransportKind>(["nino-tnc-tcp", "tait-transparen
 export const ENGINE_AX25_DEFAULTS: Record<string, number> = { t1Ms: 6000, t2Ms: 3000, t3Ms: 300000, n2: 10, windowSize: 4, n1: 256 };
 export const ENGINE_KISS_DEFAULTS: Record<string, string> = { txDelay: "modem default", slotTime: "modem default", persistence: "modem default", txTail: "0" };
 
+// An ofdm-fm link's rate for the status card: bit/s under 10 kbit/s, else kbit/s.
+function linkRate(bitsPerSecond: number | null): string {
+  if (bitsPerSecond == null) return "rate unknown";
+  return bitsPerSecond >= 10_000
+    ? `${(bitsPerSecond / 1000).toFixed(1)} kbit/s`
+    : `${Math.round(bitsPerSecond)} bit/s`;
+}
+
 // ---- the editor draft: a PortConfig plus the operator-facing setup choices ----
 export interface PortDraft {
   id: string;
@@ -578,6 +586,26 @@ export function Ports() {
                   <span className="text-muted-foreground">
                     channel {st.channelBusy ? "busy" : "clear"}
                   </span>
+                </div>
+              )}
+
+              {/* An ofdm-fm port's links: the modem's rate each way, the window and timer the
+                  tuner set, and the path state (plan-962 A5). */}
+              {st?.ofdmFmLinks && st.ofdmFmLinks.length > 0 && (
+                <div className="mt-3 space-y-1 border-t border-border pt-3 text-xs" data-testid={`port-links-${p.id}`}>
+                  {st.ofdmFmLinks.map((link) => (
+                    <div key={`${link.local}>${link.remote}`} className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <span className="font-mono font-medium">{link.local} to {link.remote}</span>
+                      <span className="text-muted-foreground">
+                        {linkRate(link.rateOutBitsPerSecond)} out, {linkRate(link.rateBackBitsPerSecond)} back
+                      </span>
+                      {link.window != null && <span className="text-muted-foreground">window {link.window}</span>}
+                      {link.t1Seconds != null && <span className="text-muted-foreground">T1 {link.t1Seconds.toFixed(1)} s</span>}
+                      <span className={cn("font-medium", link.pathState === "up" ? "text-success" : "text-warning")}>
+                        {link.pathState}
+                      </span>
+                    </div>
+                  ))}
                 </div>
               )}
 
