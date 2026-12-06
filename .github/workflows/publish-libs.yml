@@ -55,7 +55,7 @@ jobs:
       - id: parse
         run: |
           if [ "${{ github.event_name }}" = "push" ]; then
-            # github.ref is refs/tags/lib-v0.1.0 — strip prefix.
+            # github.ref is refs/tags/lib-v0.1.0: strip prefix.
             tag="${GITHUB_REF#refs/tags/}"
             version="${tag#lib-v}"
           else
@@ -72,6 +72,11 @@ jobs:
     name: pack + push ${{ matrix.project }}
     needs: resolve-version
     runs-on: [self-hosted, Linux, X64]
+    # Trusted publishing: the job asks GitHub for an OIDC token and nuget.org swaps it for a
+    # one-hour API key (policy on nuget.org: owner tomf84, packet-net/packet.net, publish-libs.yml).
+    permissions:
+      contents: read
+      id-token: write
     strategy:
       fail-fast: false
       matrix:
@@ -90,7 +95,6 @@ jobs:
           - Packet.Rhp2
           - Packet.Tune.Core
     env:
-      NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
       VERSION: ${{ needs.resolve-version.outputs.version }}
     steps:
       - uses: actions/checkout@v6
@@ -127,8 +131,16 @@ jobs:
       - name: list artifacts
         run: ls -la ./artifacts/
 
+      # Requested just before the push: the key lasts an hour and each token buys one key.
+      - name: nuget.org login (OIDC to a short-lived API key)
+        uses: NuGet/login@v1
+        id: nuget-login
+        with:
+          user: tomf84
+
       - name: push to nuget.org
-        if: env.NUGET_API_KEY != ''
+        env:
+          NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
         run: |
           dotnet nuget push "./artifacts/${{ matrix.project }}.${VERSION}.nupkg" \
             --source https://api.nuget.org/v3/index.json \
@@ -141,8 +153,3 @@ jobs:
               --skip-duplicate || \
               echo "::warning::snupkg push for ${{ matrix.project }} failed; main nupkg still uploaded."
           fi
-
-      - name: warn if NUGET_API_KEY missing
-        if: env.NUGET_API_KEY == ''
-        run: |
-          echo "::warning::NUGET_API_KEY secret is not set — nuget push for ${{ matrix.project }} was skipped."
