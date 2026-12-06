@@ -41,6 +41,7 @@ public sealed class TransportConfigJsonConverter : JsonConverter<TransportConfig
             TransportKinds.AxudpMultipoint => root.Deserialize<AxudpMultipointTransport>(options)!,
             TransportKinds.TaitTransparent => root.Deserialize<TaitTransparentTransportConfig>(options)!,
             TransportKinds.SoundModem => root.Deserialize<SoundModemTransportConfig>(options)!,
+            TransportKinds.OfdmFm => root.Deserialize<OfdmFmTransportConfig>(options)!,
             _ => throw new JsonException($"unknown transport kind '{kind}'."),
         };
     }

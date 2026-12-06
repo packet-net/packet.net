@@ -222,6 +222,23 @@ public static class NodeConfigTemplate
         #    #    mode: DIGU              # a data slice mode
         #    #    daxChannel: "1"         # pick one SmartSDR isn't using when sharing a box
 
+        #  - id: ofdm
+        #    enabled: false
+        #    transport:
+        #      kind: ofdm-fm       # the adaptive OFDM-FM station (pdn-soundmodem), in process
+        #                          # over ONE audio device at a fixed 48 kHz. The modem chooses
+        #                          # the format, rate, burst length and window for each link,
+        #                          # so this port takes only three settings and ignores any
+        #                          # `ax25:`, `kiss:`, `profile:` or `link:` block on it.
+        #      device: default     # ALSA capture+playback device (e.g. default, plughw:1,0)
+        #      # ptt: cm108:/dev/hidraw0:3     # empty = VOX, serial:<dev>[:rts|:dtr], or cm108
+        #      # occupiedBandwidthKhz: 11      # optional 99 percent power bandwidth cap, kHz:
+        #                                      # 11 on 12.5 kHz channel spacing, 16 on 25 kHz.
+        #                                      # Not a channel spacing; leave it out for no cap.
+        #    # The station identifies in band every fifteen minutes of activity (no Morse from
+        #    # the node), and a restart inside that interval does not identify again. The time
+        #    # is kept in /var/lib/packetnet/ofdm-fm/.
+
         # Operator-facing text. {node}/{call} are expanded.
         services:
           banner: "Welcome to {node} ({call})"

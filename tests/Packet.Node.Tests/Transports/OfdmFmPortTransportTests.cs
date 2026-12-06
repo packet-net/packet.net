@@ -8,6 +8,7 @@ using Packet.Core;
 using Packet.Node.Core.Transports;
 using Packet.SoundModem.Channel;
 using Packet.SoundModem.Modems.OfdmFmStation;
+using Packet.Node.Tests.Support;
 
 namespace Packet.Node.Tests.Transports;
 
@@ -96,10 +97,18 @@ public class OfdmFmPortTransportTests
             Volatile.Read(ref transmittedByA).Should().Be(0, "the modem has not reported the burst yet");
             aAir.Unkeys.Should().Be(0, "the burst has not finished while its audio is still being written");
             aAir.ReleaseHeld();
+            // A's burst is written into B's capture pipe in one go. While that write is in
+            // flight the test must not feed B's pipe itself, or the two waiters on the pipe's
+            // lock can starve the burst; feed A's capture only until the transmitter unkeys.
+            await PumpAsync(
+                clock, aAudio, bAudio,
+                until: () => !aAir.Keyed,
+                blocks: 600,
+                feedB: false);
             await PumpAsync(
                 clock, aAudio, bAudio,
                 until: () => sending.IsCompleted && receivedByB.Any(f => f.SequenceEqual(toB)),
-                blocks: 300);
+                blocks: 600);
             TxCompletion completion = await sending;
             completion.Completed.Should().BeOnOrAfter(completion.Queued);
             aAir.Unkeys.Should().BeGreaterThan(0, "the burst finished before its completion resolved");
@@ -128,6 +137,11 @@ public class OfdmFmPortTransportTests
         finally
         {
             stop.Cancel();
+            // Close the audio pipes before the transports are disposed: their receive pumps are
+            // blocked in Pipe.Read, and disposing a transport joins those threads. Closing wakes
+            // them, where otherwise each join waits out its timeout (about 4 s per run).
+            aAudio.Dispose();
+            bAudio.Dispose();
             try
             {
                 await Task.WhenAll(drainA, drainB).WaitAsync(TimeSpan.FromSeconds(10));
@@ -135,6 +149,112 @@ public class OfdmFmPortTransportTests
             catch (OperationCanceledException)
             {
             }
+        }
+    }
+
+    [Fact]
+    public async Task A_recent_identification_note_stops_the_first_identification()
+    {
+        var clock = new FakeTimeProvider();
+        using var input = new Pipe(capacitySamples: 4 * Rate);
+        var audio = new Sink();
+        string callsign = "M0LTE";
+        string directory = TestPaths.NewDirectory("ofdm-note");
+        string notePath = Path.Combine(directory, "ofdm-fm", IdentificationNote.FileName(callsign, "test"));
+        new IdentificationNote(notePath, clock, _ => { }).Write(clock.GetUtcNow());
+
+        await using var port = new OfdmFmPortTransport(
+            input, audio, audio, clock, NoteOptions(clock), random: new Random(3),
+            callsign: callsign, stateDirectory: directory);
+        port.SetIdentity(callsign).Should().Be(IdentityResult.Accepted);
+        Pace(port);
+        int identifications = 0;
+        port.Station.IdentificationStarted += _ => Interlocked.Increment(ref identifications);
+
+        Task send = port.SendAsync(Frame(to: "G4ABC-2", from: "M0LTE-1", text: "note"));
+        await PumpOneAsync(clock, input, until: () => send.IsCompleted && audio.Keys > 0, blocks: 200);
+        await send;
+
+        identifications.Should().Be(0, "the note is inside the fifteen-minute interval");
+        audio.Keys.Should().BeGreaterThan(0, "the frame went out, so the run is not vacuous");
+    }
+
+    [Fact]
+    public async Task An_identification_writes_the_note_and_never_sends_morse()
+    {
+        var clock = new FakeTimeProvider();
+        using var input = new Pipe(capacitySamples: 4 * Rate);
+        var audio = new Sink();
+        string callsign = "M0LTE";
+        string directory = TestPaths.NewDirectory("ofdm-ident");
+        string notePath = Path.Combine(directory, "ofdm-fm", IdentificationNote.FileName(callsign, "test"));
+
+        // The caller asks for Morse once an hour: the transport must still never send it.
+        await using var port = new OfdmFmPortTransport(
+            input, audio, audio, clock, NoteOptions(clock, TimeSpan.FromHours(1)), random: new Random(4),
+            callsign: callsign, stateDirectory: directory);
+        port.SetIdentity(callsign).Should().Be(IdentityResult.Accepted);
+        Pace(port);
+        var starts = new ConcurrentQueue<DateTimeOffset>();
+        int morses = 0;
+        port.Station.IdentificationStarted += starts.Enqueue;
+        port.Station.MorseIdentSent += _ => Interlocked.Increment(ref morses);
+
+        Task send = port.SendAsync(Frame(to: "G4ABC-2", from: "M0LTE-1", text: "identify"));
+        await PumpOneAsync(
+            clock, input, until: () => !starts.IsEmpty && send.IsCompleted && audio.Unkeys >= 2, blocks: 400);
+        await send;
+        // A Morse, were one queued, would follow the identification's keyup; give it room to go.
+        await FeedOneAsync(clock, input, blocks: 300);
+
+        starts.Should().NotBeEmpty("an empty note means the station identifies before its first frame");
+        await Wait.ForAsync(
+            () => File.Exists(notePath) && new IdentificationNote(notePath, clock, _ => { }).Read() is not null,
+            "the identification time is written",
+            TimeSpan.FromSeconds(10));
+        new IdentificationNote(notePath, clock, _ => { }).Read().Should().Be(starts.First());
+        morses.Should().Be(0, "the node identifies in band only");
+    }
+
+    /// <summary>The station's settings with no identification record and no seeded Morse.</summary>
+    private static OfdmFmStationHostOptions NoteOptions(FakeTimeProvider clock, TimeSpan? morse = null) => new()
+    {
+        RunJobsInline = true,
+        MorseIdentificationInterval = morse ?? TimeSpan.Zero,
+        TimeProvider = clock,
+    };
+
+    /// <summary>The channel-access pacing every test rig sets so a burst does not wait a random
+    /// roll or a default tail.</summary>
+    private static void Pace(OfdmFmPortTransport port)
+    {
+        port.Channel.Csma.Persistence = 255;
+        port.Channel.Csma.TxDelayMilliseconds = 100;
+        port.Channel.Csma.TxTailMilliseconds = 20;
+    }
+
+    private static async Task FeedOneAsync(FakeTimeProvider clock, Pipe input, int blocks)
+    {
+        for (int i = 0; i < blocks; i++)
+        {
+            input.Feed(Silence);
+            clock.Advance(BlockTime);
+            await Task.Yield();
+        }
+    }
+
+    private static async Task PumpOneAsync(FakeTimeProvider clock, Pipe input, Func<bool> until, int blocks)
+    {
+        for (int i = 0; i < blocks && !until(); i++)
+        {
+            input.Feed(Silence);
+            clock.Advance(BlockTime);
+            await Task.Yield();
+        }
+
+        if (!until())
+        {
+            throw new TimeoutException($"the station did not reach the expected state within {blocks} blocks of audio");
         }
     }
 
@@ -193,12 +313,16 @@ public class OfdmFmPortTransportTests
     /// involved beyond the pipe's own back-pressure.
     /// </summary>
     private static async Task PumpAsync(
-        FakeTimeProvider clock, Pipe a, Pipe b, Func<bool> until, int blocks)
+        FakeTimeProvider clock, Pipe a, Pipe b, Func<bool> until, int blocks, bool feedB = true)
     {
         for (int i = 0; i < blocks && !until(); i++)
         {
             a.Feed(Silence);
-            b.Feed(Silence);
+            if (feedB)
+            {
+                b.Feed(Silence);
+            }
+
             clock.Advance(BlockTime);
             await Task.Yield();
         }
@@ -292,6 +416,38 @@ public class OfdmFmPortTransportTests
                 _queued = 0;
                 Monitor.PulseAll(_gate);
             }
+        }
+    }
+
+    /// <summary>One station's radio with nothing on the other end: the output is dropped, the PTT
+    /// is counted, and the capture is fed silence by the test.</summary>
+    private sealed class Sink : IAudioOutput, IPttControl, IDisposable
+    {
+        private int _keys;
+        private int _unkeys;
+
+        public int SampleRate => Rate;
+
+        /// <summary>Key-ups asked for.</summary>
+        public int Keys => Volatile.Read(ref _keys);
+
+        /// <summary>Key-ups released.</summary>
+        public int Unkeys => Volatile.Read(ref _unkeys);
+
+        public void Write(ReadOnlySpan<float> samples)
+        {
+        }
+
+        public void Drain()
+        {
+        }
+
+        public void Key() => Interlocked.Increment(ref _keys);
+
+        public void Unkey() => Interlocked.Increment(ref _unkeys);
+
+        public void Dispose()
+        {
         }
     }
 

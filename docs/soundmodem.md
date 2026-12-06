@@ -132,6 +132,42 @@ transport:
 
 `captureRate` does not apply to a `flex:` device - it clocks off the DAX stream.
 
+## An OFDM-FM port
+
+The `ofdm-fm` transport runs the adaptive OFDM-FM station from pdn-soundmodem in
+process over one audio device, at a fixed 48 kHz. The station chooses the format,
+rate, burst length and window for each link itself, so the port carries only three
+settings:
+
+```yaml
+ports:
+  - id: ofdm
+    enabled: true
+    transport:
+      kind: ofdm-fm
+      device: default      # ALSA capture+playback device
+      # ptt: cm108:/dev/hidraw0:3   # empty = VOX, serial:<dev>[:rts|:dtr], or cm108
+      # occupiedBandwidthKhz: 11     # optional cap, see below
+```
+
+`occupiedBandwidthKhz` is the ITU 99 percent power bandwidth the station's signal
+may not exceed, not a channel spacing: 11 on 12.5 kHz channel spacing, 16 on 25 kHz.
+Leave it out for no cap. A cap below the narrowest burst the station can send
+(about 8.4 kHz) is refused at config load.
+
+The port's `ax25:`, `kiss:`, `profile:` and `link:` blocks are ignored: the stack
+runs the modem's own starting values (T1 30 s, T2 1 s, T3 120 s, N2 10, K 1,
+N1 256, extended connect, no pre-connect XID), and the per-link settings follow
+what the modem reports about each link. A config reseed does not put configured
+timings back.
+
+The station transmits as the node callsign without its SSID, and identifies in
+band every fifteen minutes of activity. The node does not send audible Morse. The
+time of the last identification is kept in
+`/var/lib/packetnet/ofdm-fm/` (one file per callsign and device), so a node
+restarted inside the interval does not identify again. A callsign change restarts
+the port.
+
 ## Node-level services
 
 Both services run over their **own dedicated audio device** (independent of any

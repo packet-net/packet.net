@@ -44,7 +44,7 @@ const RADIO_CAPABLE_KINDS = new Set<TransportKind>(["serial-kiss", "nino-tnc"]);
 // head-end modem + radio, tait-transparent is config-file authored - and are shown read-only here:
 // the editor has no picker for a head-end device inventory, and re-typing such a port from this
 // screen would strand its radio. They still round-trip byte-for-byte through a save.
-const READ_ONLY_KINDS = new Set<TransportKind>(["nino-tnc-tcp", "tait-transparent", "ofdm-fm"]);
+const READ_ONLY_KINDS = new Set<TransportKind>(["nino-tnc-tcp", "tait-transparent"]);
 
 // What the ENGINE does with an unset (null) block - shown as placeholders so an operator can see
 // what a blank field means without the editor having to write a value to say it. AX.25:
@@ -652,6 +652,7 @@ function transportDefaults(kind: AuthorableTransportKind): TransportConfig {
     case "axudp": return { kind, host: "44.0.0.1", port: 10093, localPort: 10093 };
     case "axudp-multipoint": return { kind, localPort: 10093, peers: [] };
     case "soundmodem": return { kind, device: "default", captureRate: 48000, mode: "afsk1200" };
+    case "ofdm-fm": return { kind, device: "default" };
   }
 }
 
@@ -948,6 +949,7 @@ function PortEditor({ draft, onClose, onSave, onPreview, statusById }: {
                   <option value="axudp">{KIND_LABEL["axudp"]} — AXUDP network link</option>
                   <option value="axudp-multipoint">{KIND_LABEL["axudp-multipoint"]} — AXUDP multipoint (BPQAXIP)</option>
                   <option value="soundmodem">{KIND_LABEL["soundmodem"]} — in-process soundcard modem</option>
+                  <option value="ofdm-fm">{KIND_LABEL["ofdm-fm"]} - in-process adaptive OFDM-FM station</option>
                 </Select>
               )}
             </Field>
@@ -1077,6 +1079,22 @@ function PortEditor({ draft, onClose, onSave, onPreview, statusById }: {
                 </>
               );
             })()}
+            {t.kind === "ofdm-fm" && (
+              <>
+                <Field label="Audio device" info="ALSA device for capture and playback at 48 kHz (e.g. default, plughw:1,0).">
+                  <Input value={t.device} onChange={(e) => setT({ device: e.target.value })} className="font-mono" placeholder="default" />
+                </Field>
+                <Field label="PTT" info="PTT control spec: empty for VOX, serial:/dev/ttyUSB0[:rts|:dtr], or cm108:/dev/hidraw0[:gpio].">
+                  <Input value={t.ptt ?? ""} onChange={(e) => setT({ ptt: e.target.value })} className="font-mono" placeholder="VOX" />
+                </Field>
+                <Field label="Occupied bandwidth cap (kHz)" info="The most of the channel this station's signal may occupy, as the 99 percent power bandwidth: 11 on 12.5 kHz channel spacing, 16 on 25 kHz. Blank is no cap.">
+                  <Input type="number" min={0} step="0.1" value={t.occupiedBandwidthKhz ?? ""} placeholder="none" onChange={(e) => setT({ occupiedBandwidthKhz: e.target.value === "" ? undefined : +e.target.value })} className="font-mono" />
+                </Field>
+                <p className="col-span-2 text-[11px] text-muted-foreground">
+                  The station chooses the format, rate, burst length and window for each link. AX.25, KISS, profile and link settings on this port are ignored.
+                </p>
+              </>
+            )}
           </div>
         </div>
 

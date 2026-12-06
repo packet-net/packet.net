@@ -88,6 +88,8 @@ function buildPort(d: SetupData): PortConfig {
     // Same exhaustiveness note: the wizard doesn't offer the soundmodem (audio device,
     // mode and PTT choices belong in the Ports editor / config), but seed a sane default.
     case "soundmodem": transport = { kind: "soundmodem", device: d.device || "default", captureRate: 48000, mode: "afsk1200" }; break;
+    // And the OFDM-FM station, whose one audio-device field does fit the form.
+    case "ofdm-fm": transport = { kind: "ofdm-fm", device: d.device || "default" }; break;
   }
   return { id: d.portId, enabled: true, transport, profile: null, ax25: null, kiss: null, beacon: null };
 }
