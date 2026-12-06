@@ -569,6 +569,10 @@ public sealed partial class NetRomService : INetRomRoutingView, IDisposable, IAs
     internal ILinkRateSource? RateSourceForTest(string portId)
         => attachments.TryGetValue(portId, out Attachment? attachment) ? attachment.RateSource : null;
 
+    // Test seam: how many live circuits the host is tracking a first hop for, so a test can see
+    // a closed circuit's entry leave and stay gone.
+    internal int TrackedCircuitCountForTest => circuitHops.Count;
+
     /// <summary>
     /// Hot-apply the per-port NET/ROM awareness/advertisement knobs - route quality (BPQ
     /// per-port <c>QUALITY</c>), minimum quality (<c>MINQUAL</c>), the NODES-broadcast
@@ -1834,10 +1838,12 @@ public sealed partial class NetRomService : INetRomRoutingView, IDisposable, IAs
 
             // The hop this datagram actually leaves by is the circuit's first hop now: a route
             // change moves the level 4 timer with it, so a reroute onto a slow link cannot leave
-            // the short timer of the fast one (plan-962 A7).
-            if (circuit is not null)
+            // the short timer of the fast one (plan-962 A7). Update only an entry that is still
+            // there: a datagram that reaches the sink after its circuit closed must not re-add
+            // the entry, because the Closed handler has already run and would never remove it.
+            if (circuit is not null && circuitHops.TryGetValue(circuit, out NeighbourKey previousHop))
             {
-                circuitHops[circuit] = neighbour.Value;
+                circuitHops.TryUpdate(circuit, neighbour.Value, previousHop);
                 ApplyCircuitTimeout(circuit, neighbour.Value);
             }
 

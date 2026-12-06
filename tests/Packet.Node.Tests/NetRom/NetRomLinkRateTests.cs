@@ -106,14 +106,12 @@ public sealed class NetRomLinkRateTests
 
         public FakeRateSource Rates(string portId) => _ports[portId].Rates;
 
-        public int InformationCount
+        public int InformationCount(byte sequence)
         {
-            get
+            lock (_sent)
             {
-                lock (_sent)
-                {
-                    return _sent.Count(s => s.Packet.Transport.Opcode == NetRomOpcode.Information);
-                }
+                return _sent.Count(s => s.Packet.Transport.Opcode == NetRomOpcode.Information
+                    && s.Packet.Transport.TxSequence == sequence);
             }
         }
 
@@ -179,6 +177,27 @@ public sealed class NetRomLinkRateTests
             return circuit;
         }
 
+        /// <summary>A datagram from the peer to the circuit, arriving on <paramref name="portId"/>,
+        /// carrying the circuit's own index/id as a real peer's would.</summary>
+        public void ReceiveFrom(
+            NetRomCircuit circuit, Callsign from, string portId, NetRomOpcode opcode, byte txSequence = 0)
+        {
+            var packet = new NetRomPacket
+            {
+                Network = new NetRomNetworkHeader { Origin = from, Destination = Me, TimeToLive = 25 },
+                Transport = new NetRomTransportHeader
+                {
+                    CircuitIndex = circuit.LocalIndex,
+                    CircuitId = circuit.LocalId,
+                    TxSequence = txSequence,
+                    RxSequence = 0,
+                    Opcode = opcode,
+                    Flags = NetRomTransportFlags.None,
+                },
+            };
+            Service.IngestInterlinkForTest(portId, from, packet.ToBytes());
+        }
+
         public async ValueTask DisposeAsync()
         {
             Service.Dispose();
@@ -207,17 +226,16 @@ public sealed class NetRomLinkRateTests
             "the fixed level 4 timeout is the figure this test has to beat");
         circuit.RetransmitTimeout.Should().Be(t1, "the first hop's T1 holds the level 4 timer up");
 
-        int before = rig.InformationCount;
         circuit.Send("hello"u8.ToArray());
-        rig.InformationCount.Should().Be(before + 1, "the frame goes once");
+        rig.InformationCount(0).Should().Be(1, "the frame goes once");
 
         rig.Clock.Advance(t1 - TimeSpan.FromMilliseconds(100));
         rig.Service.Circuits!.Tick();
-        rig.InformationCount.Should().Be(before + 1, "nothing is retransmitted before the neighbour's T1");
+        rig.InformationCount(0).Should().Be(1, "nothing is retransmitted before the neighbour's T1");
 
         rig.Clock.Advance(TimeSpan.FromMilliseconds(200));
         rig.Service.Circuits!.Tick();
-        rig.InformationCount.Should().Be(before + 2, "the retransmission comes at the neighbour's T1");
+        rig.InformationCount(0).Should().Be(2, "the retransmission comes at the neighbour's T1");
     }
 
     [Fact]
@@ -240,16 +258,15 @@ public sealed class NetRomLinkRateTests
             "the timer follows the neighbour the Connect Request arrived from, not the far node in its L3 header");
         rig.Rates(Vhf).RateFor(Far.ToString()).Should().BeNull("nothing measured the far node");
 
-        int before = rig.InformationCount;
         circuit.Send("hello"u8.ToArray());
 
         rig.Clock.Advance(t1 - TimeSpan.FromMilliseconds(100));
         rig.Service.Circuits!.Tick();
-        rig.InformationCount.Should().Be(before + 1, "nothing is retransmitted before the first hop's T1");
+        rig.InformationCount(0).Should().Be(1, "nothing is retransmitted before the first hop's T1");
 
         rig.Clock.Advance(TimeSpan.FromMilliseconds(200));
         rig.Service.Circuits!.Tick();
-        rig.InformationCount.Should().Be(before + 2, "the retransmission comes at the first hop's T1");
+        rig.InformationCount(0).Should().Be(2, "the retransmission comes at the first hop's T1");
     }
 
     [Fact]
@@ -280,6 +297,78 @@ public sealed class NetRomLinkRateTests
         TimeSpan slow = LinkTuner.Timer(ReplyWait, 250);
         slow.Should().BeGreaterThan(fast);
         circuit.RetransmitTimeout.Should().Be(slow, "the timer follows the hop the last send used");
+    }
+
+    [Fact]
+    public async Task A_faster_hop_does_not_shorten_the_timer_under_a_frame_already_on_the_slow_link()
+    {
+        await using var rig = new Harness((Vhf, true, 200), (Uhf, true, 100));
+        rig.Rates(Vhf).Set(Neighbour.ToString(), new LinkRate(250, 250, ReplyWait));
+        rig.Rates(Uhf).Set(Neighbour.ToString(), new LinkRate(30_000, 30_000, ReplyWait));
+        await rig.StartAsync();
+        await rig.HearNodesAsync(Vhf, Neighbour);
+        await rig.HearNodesAsync(Uhf, Neighbour);
+
+        NetRomCircuit circuit = rig.ConnectInbound(Neighbour, Vhf, Neighbour);
+        TimeSpan slow = LinkTuner.Timer(ReplyWait, 250);
+        circuit.RetransmitTimeout.Should().Be(slow);
+
+        // A frame goes on the slow link and stays unacknowledged.
+        circuit.Send("hello"u8.ToArray());
+        rig.InformationCount(0).Should().Be(1);
+
+        // The route moves to the fast link, and the peer's data is acknowledged over it: that
+        // ack re-times the circuit, but must not pull the outstanding frame's deadline in.
+        rig.Service.UpdatePortQuality(Uhf, neighbourQuality: 250);
+        await rig.HearNodesAsync(Uhf, Neighbour);
+        await Wait.ForAsync(
+            () => rig.Service.Snapshot().Neighbours.Any(n => n.PortId == Uhf && n.PathQuality == 250),
+            "the uhf adjacency's quality is refreshed");
+
+        rig.ReceiveFrom(circuit, Neighbour, Uhf, NetRomOpcode.Information);
+        rig.Sent[^1].Key.Should().Be(new NeighbourKey(Uhf, Neighbour), "the ack left by the fast hop");
+        rig.Sent[^1].Packet.Transport.Opcode.Should().Be(NetRomOpcode.InformationAcknowledge);
+
+        rig.Clock.Advance(slow - TimeSpan.FromMilliseconds(100));
+        rig.Service.Circuits!.Tick();
+        rig.InformationCount(0).Should().Be(1,
+            "the frame sent on the slow link is not retransmitted before that link's T1");
+
+        rig.Clock.Advance(TimeSpan.FromMilliseconds(200));
+        rig.Service.Circuits!.Tick();
+        rig.InformationCount(0).Should().Be(2, "it is retransmitted at the slow link's T1");
+    }
+
+    [Fact]
+    public async Task A_datagram_from_a_closed_circuit_does_not_re_add_its_hop_entry()
+    {
+        await using var rig = new Harness((Vhf, true, null));
+        await rig.StartAsync();
+        await rig.HearNodesAsync(Vhf, Neighbour);
+        NetRomCircuit circuit = rig.ConnectInbound(Neighbour, Vhf, Neighbour);
+        rig.Service.TrackedCircuitCountForTest.Should().Be(1);
+
+        rig.ReceiveFrom(circuit, Neighbour, Vhf, NetRomOpcode.DisconnectRequest);
+        circuit.State.Should().Be(NetRomCircuitState.Disconnected);
+        rig.Service.TrackedCircuitCountForTest.Should().Be(0, "a closed circuit's entry leaves with it");
+
+        // A late flush through the circuit's own sink must not resurrect the entry: the Closed
+        // handler has already run, so nothing would ever remove it again.
+        circuit.SendPacket!(new NetRomPacket
+        {
+            Network = new NetRomNetworkHeader { Origin = Me, Destination = Neighbour, TimeToLive = 25 },
+            Transport = new NetRomTransportHeader
+            {
+                CircuitIndex = circuit.LocalIndex,
+                CircuitId = circuit.LocalId,
+                TxSequence = 0,
+                RxSequence = 0,
+                Opcode = NetRomOpcode.Information,
+                Flags = NetRomTransportFlags.None,
+            },
+        });
+
+        rig.Service.TrackedCircuitCountForTest.Should().Be(0, "the closed circuit's entry is not re-added");
     }
 
     [Fact]
@@ -324,16 +413,15 @@ public sealed class NetRomLinkRateTests
         circuit.RetransmitTimeout.Should().Be(TimeSpan.FromSeconds(5),
             "no source: exactly NetRomCircuitOptions' fixed figure");
 
-        int before = rig.InformationCount;
         circuit.Send("hello"u8.ToArray());
 
         rig.Clock.Advance(TimeSpan.FromSeconds(4.9));
         rig.Service.Circuits!.Tick();
-        rig.InformationCount.Should().Be(before + 1, "nothing before the fixed 5 s");
+        rig.InformationCount(0).Should().Be(1, "nothing before the fixed 5 s");
 
         rig.Clock.Advance(TimeSpan.FromMilliseconds(200));
         rig.Service.Circuits!.Tick();
-        rig.InformationCount.Should().Be(before + 2, "the fixed 5 s still governs the circuit");
+        rig.InformationCount(0).Should().Be(2, "the fixed 5 s still governs the circuit");
 
         NetRomNeighbour row = rig.Service.Snapshot().Neighbours
             .Should().ContainSingle(n => n.Neighbour == Neighbour).Subject;

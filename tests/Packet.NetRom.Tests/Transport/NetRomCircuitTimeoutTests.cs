@@ -54,4 +54,30 @@ public sealed class NetRomCircuitTimeoutTests
         sent.Count(p => p.Transport.Opcode == NetRomOpcode.ConnectRequest)
             .Should().Be(2, "the retransmission comes at the new figure");
     }
+
+    [Fact]
+    public void A_lower_timeout_is_refused_while_a_frame_sent_under_the_higher_one_is_outstanding()
+    {
+        var h = new CircuitPairHarness();
+        h.AutoAcceptOnB();
+        var a = h.OpenFromA();
+        a.Circuit.Connect(User);
+        h.Pump();
+        a.Connected.Should().BeTrue();
+
+        // The frame is lost on the wire, so it stays unacknowledged at A.
+        h.DropNextAToB();
+        a.Circuit.Send("hello"u8.ToArray());
+        h.Pump();
+
+        a.Circuit.RetransmitTimeout.Should().Be(TimeSpan.FromSeconds(5));
+        a.Circuit.RetransmitTimeout = TimeSpan.FromSeconds(2);
+        a.Circuit.RetransmitTimeout.Should().Be(TimeSpan.FromSeconds(5),
+            "the frame went out under the higher figure, so it keeps that link's deadline");
+
+        // Once the retransmission is delivered and acknowledged, a lower figure is safe.
+        h.Advance(TimeSpan.FromSeconds(5));
+        a.Circuit.RetransmitTimeout = TimeSpan.FromSeconds(2);
+        a.Circuit.RetransmitTimeout.Should().Be(TimeSpan.FromSeconds(2));
+    }
 }

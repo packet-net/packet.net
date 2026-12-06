@@ -174,7 +174,10 @@ public sealed class NetRomCircuit
     /// lowers it below the options' figure - for a circuit whose first hop is a slow link, so a
     /// level 4 retransmission cannot beat the link's own T1 (plan-962 A7). Raising it also
     /// stretches a connect or disconnect deadline that is already running by the increase, so a
-    /// link learned slower mid-dial is waited for. Set it from outside a tick.
+    /// link learned slower mid-dial is waited for. Lowering it is refused while a frame sent under
+    /// the higher figure is still outstanding, or a connect/disconnect deadline is running: that
+    /// frame left on the slower link and must keep that link's deadline. Set it from outside a
+    /// tick.
     /// </summary>
     public TimeSpan RetransmitTimeout
     {
@@ -188,14 +191,25 @@ public sealed class NetRomCircuit
 
             lock (gate)
             {
-                TimeSpan increase = value - retransmitTimeout;
-                retransmitTimeout = value;
-                if (increase > TimeSpan.Zero && controlTimerArmed)
+                if (value > retransmitTimeout)
                 {
-                    // The deadline was armed from the old figure; move it out by the increase so
-                    // the running connect/disconnect wait becomes the new timeout from its own
-                    // arm time, rather than firing at the old one.
-                    controlDeadline += increase;
+                    TimeSpan increase = value - retransmitTimeout;
+                    retransmitTimeout = value;
+                    if (controlTimerArmed)
+                    {
+                        // The deadline was armed from the old figure; move it out by the increase
+                        // so the running connect/disconnect wait becomes the new timeout from its
+                        // own arm time, rather than firing at the old one.
+                        controlDeadline += increase;
+                    }
+
+                    return;
+                }
+
+                // A lower figure is only safe when nothing went out under the higher one.
+                if (unacked.Count == 0 && !controlTimerArmed)
+                {
+                    retransmitTimeout = value;
                 }
             }
         }
