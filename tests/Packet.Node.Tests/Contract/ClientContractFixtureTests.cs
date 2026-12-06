@@ -359,8 +359,10 @@ public sealed class ClientContractFixtureTests
         bool hasTotp, string? callsign)
         => new(username, scope, created, lastLogin, hasTotp, callsign);
 
-    /// <summary>A NodeConfig carrying EVERY transport kind, a rig, a head-end-bound radio and a
-    /// populated netRom/inp3 block, so the fixture exposes the whole config key surface.</summary>
+    /// <summary>A NodeConfig carrying EVERY transport kind the config surface accepts today, a
+    /// rig, a head-end-bound radio and a populated netRom/inp3 block, so the fixture exposes the
+    /// whole config key surface. (The <c>ofdm-fm</c> kind exists in <c>TransportKinds</c> but has
+    /// no JSON arm, validator or template until plan-962 A4, so no config can carry it yet.)</summary>
     private static NodeConfig SampleConfig() => new()
     {
         SchemaVersion = NodeConfig.CurrentSchemaVersion,

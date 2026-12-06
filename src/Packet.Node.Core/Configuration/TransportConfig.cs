@@ -77,6 +77,11 @@ public static class TransportKinds
     /// <summary>An in-process soundcard modem (the pdn-soundmodem engine): audio in/out via
     /// ALSA, no external TNC or daemon - with native carrier-sense into the AX.25 stack.</summary>
     public const string SoundModem = "soundmodem";
+
+    /// <summary>The adaptive OFDM-FM station (the pdn-soundmodem engine's station host), in process
+    /// over one audio device. The modem owns channel access; the node supplies no carrier sense
+    /// and no KISS parameters for it.</summary>
+    public const string OfdmFm = "ofdm-fm";
 }
 
 /// <summary>A generic serial-port KISS modem (<c>KissSerialModem.Open</c>).</summary>
@@ -455,4 +460,45 @@ public sealed record SoundModemFlexConfig
     /// <summary>The DAX channel the client claims. Default <c>1</c>; a headless client sharing a
     /// box with a running SmartSDR must pick a channel SmartSDR is not using.</summary>
     public string DaxChannel { get; init; } = "1";
+}
+
+/// <summary>
+/// An adaptive OFDM-FM port: the pdn-soundmodem station host in the node's own process over one
+/// ALSA device at a fixed 48 kHz. The station chooses the format, rate, burst length and window
+/// for each link itself, so this record carries the device, the PTT line and - when the operator
+/// sets one - the occupied-bandwidth cap, and nothing else. The <c>ax25:</c>, <c>kiss:</c>,
+/// <c>profile:</c> and <c>link:</c> blocks mean nothing to it (plan-962 A4/A6).
+/// </summary>
+/// <remarks>
+/// The YAML, JSON, validation, template and editor plumbing for this kind is plan-962 A4; until it
+/// lands no configuration file can produce this record, so the factory's arm is reachable only
+/// from code today.
+/// </remarks>
+public sealed record OfdmFmTransportConfig : TransportConfig
+{
+    /// <inheritdoc/>
+    public override string Kind => TransportKinds.OfdmFm;
+
+    /// <summary>ALSA device for capture and playback (e.g. <c>default</c>,
+    /// <c>plughw:1,0</c>). Capture and playback both run at 48 kHz.</summary>
+    public string Device { get; init; } = "default";
+
+    /// <summary>PTT control spec: empty for VOX, <c>serial:/dev/ttyUSB0[:rts|:dtr]</c>, or
+    /// <c>cm108:/dev/hidraw0[:gpio]</c>.</summary>
+    public string Ptt { get; init; } = "";
+
+    /// <summary>
+    /// The occupied bandwidth the station's signal may not exceed, kHz: the ITU 99 percent power
+    /// bandwidth, not a channel spacing. Null is no cap, the station's default. This is the one
+    /// modem setting the port carries; everything else the station works out for itself.
+    /// </summary>
+    public double? OccupiedBandwidthKhz { get; init; }
+
+    /// <inheritdoc/>
+    public override string DescribeEndpoint() => $"ofdm-fm:{Device}";
+
+    /// <inheritdoc/>
+    /// <remarks>The exclusive resource is the audio device, exactly as for a soundmodem port:
+    /// two ports on one ALSA device would key the same radio.</remarks>
+    public override string EndpointKey => $"ofdm-fm:{Device}";
 }

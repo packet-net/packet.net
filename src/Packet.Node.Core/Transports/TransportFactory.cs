@@ -158,6 +158,13 @@ public sealed class TransportFactory : ITransportFactory
                 // resolves the device backend (ALSA, or a flex: FlexRadio slice).
                 return await SoundModemFrameTransport.OpenAsync(sm, timeProvider, cancellationToken);
 
+            case OfdmFmTransportConfig fm:
+                // In-process adaptive OFDM-FM station: the modem owns channel access, so the
+                // transport offers no carrier sense and no KISS/CSMA parameters - only the
+                // AX.25 frames and a completion at the end of the burst. No config file or
+                // editor reaches this kind yet (plan-962 A4).
+                return await OfdmFmPortTransport.OpenAsync(fm, timeProvider, cancellationToken).ConfigureAwait(false);
+
             case TaitTransparentTransportConfig t:
                 {
                     // The radio IS the modem: open it, enter Transparent mode, and frame AX.25

@@ -20,15 +20,16 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
     private readonly IPttControl _ptt;
     private readonly IAsyncDisposable? _deviceOwner;
     private readonly CancellationTokenSource _stopping = new();
-    private readonly Thread _rxPump;
-    private readonly Task _transmitter;
+    private Thread? _rxPump;
+    private Task? _transmitter;
     private bool _disposed;
 
     /// <summary>The hosted channel - attach receive taps and enqueue transmits here.</summary>
     public SoundModemChannel Channel { get; }
 
     private SoundModemChannelHost(
-        int dspRate, IAudioInput input, IAudioOutput output, IPttControl ptt, IAsyncDisposable? deviceOwner)
+        int dspRate, IAudioInput input, IAudioOutput output, IPttControl ptt, IAsyncDisposable? deviceOwner,
+        TimeProvider? time)
     {
         if (input.SampleRate % dspRate != 0)
         {
@@ -46,8 +47,27 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
         _output = output;
         _ptt = ptt;
         _deviceOwner = deviceOwner;
-        Channel = new SoundModemChannel(dspRate);
-        _transmitter = Channel.RunTransmitterAsync(output, ptt, _stopping.Token);
+        Channel = new SoundModemChannel(dspRate, time);
+    }
+
+    /// <summary>
+    /// Builds the host over explicit audio endpoints (the test seam) without starting it: the
+    /// caller finishes its own construction and then calls <see cref="Start"/>, so a failure
+    /// before the pumps run leaves no thread behind. The transport owns the endpoints from here.
+    /// </summary>
+    internal static SoundModemChannelHost Prepare(
+        int dspRate, IAudioInput input, IAudioOutput output, IPttControl ptt, TimeProvider? time = null)
+        => new(dspRate, input, output, ptt, deviceOwner: null, time);
+
+    /// <summary>Starts the RX pump and the channel's transmitter. Once only.</summary>
+    internal void Start()
+    {
+        if (_rxPump is not null)
+        {
+            throw new InvalidOperationException("the channel host is already running");
+        }
+
+        _transmitter = Channel.RunTransmitterAsync(_output, _ptt, _stopping.Token);
         _rxPump = new Thread(RxPump) { IsBackground = true, Name = "soundmodem-host-rx" };
         _rxPump.Start();
     }
@@ -62,7 +82,8 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
         string pttSpec,
         SoundModemFlexConfig? flex,
         int flexPacketBuffer,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        TimeProvider? time = null)
     {
         if (SoundModemFlexDevice.IsFlex(device))
         {
@@ -73,7 +94,7 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
                     .OpenAsync(device, dspRate, flex, flexPacketBuffer, cancellationToken)
                     .ConfigureAwait(false);
                 // The FlexRuntime owns Input/Output/Ptt and keys the radio itself.
-                return new SoundModemChannelHost(dspRate, runtime.Input, runtime.Output, runtime.Ptt, deviceOwner: runtime);
+                return Started(dspRate, runtime.Input, runtime.Output, runtime.Ptt, deviceOwner: runtime, time);
             }
             catch
             {
@@ -98,13 +119,31 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
                 ? new AlsaAudioOutput(device, dspRate)
                 : new UpsamplingAudioOutput(new AlsaAudioOutput(device, captureRate), dspRate);
             ptt = SoundModemPtt.Create(pttSpec);
-            return new SoundModemChannelHost(dspRate, input, output, ptt, deviceOwner: null);
+            return Started(dspRate, input, output, ptt, deviceOwner: null, time);
         }
         catch
         {
             (ptt as IDisposable)?.Dispose();
             (output as IDisposable)?.Dispose();
             input?.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>Builds over a device that is open, then runs it. A start-up failure disposes the endpoints here.</summary>
+    private static SoundModemChannelHost Started(
+        int dspRate, IAudioInput input, IAudioOutput output, IPttControl ptt, IAsyncDisposable? deviceOwner,
+        TimeProvider? time)
+    {
+        var host = new SoundModemChannelHost(dspRate, input, output, ptt, deviceOwner, time);
+        try
+        {
+            host.Start();
+            return host;
+        }
+        catch
+        {
+            host.DisposeEndpoints();
             throw;
         }
     }
@@ -158,28 +197,50 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
 
         _disposed = true;
         await _stopping.CancelAsync().ConfigureAwait(false);
-        try
+        if (_transmitter is { } transmitter)
         {
-            await _transmitter.ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
+            try
+            {
+                await transmitter.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+            }
         }
 
-        _rxPump.Join(TimeSpan.FromSeconds(2));
+        _rxPump?.Join(TimeSpan.FromSeconds(2));
 
+        await ReleaseEndpointsAsync().ConfigureAwait(false);
+        _stopping.Dispose();
+    }
+
+    /// <summary>Releases the audio endpoints of a host that never started, and marks it disposed.</summary>
+    private void DisposeEndpoints()
+    {
+        _disposed = true;
+        _stopping.Dispose();
+        if (_deviceOwner is not null)
+        {
+            _deviceOwner.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            return;
+        }
+
+        (_input as IDisposable)?.Dispose();
+        (_output as IDisposable)?.Dispose();
+        (_ptt as IDisposable)?.Dispose();
+    }
+
+    private async ValueTask ReleaseEndpointsAsync()
+    {
         if (_deviceOwner is not null)
         {
             // The device (a FlexRuntime) owns Input/Output/Ptt - dispose it, not them.
             await _deviceOwner.DisposeAsync().ConfigureAwait(false);
-        }
-        else
-        {
-            (_input as IDisposable)?.Dispose();
-            (_output as IDisposable)?.Dispose();
-            (_ptt as IDisposable)?.Dispose();
+            return;
         }
 
-        _stopping.Dispose();
+        (_input as IDisposable)?.Dispose();
+        (_output as IDisposable)?.Dispose();
+        (_ptt as IDisposable)?.Dispose();
     }
 }
