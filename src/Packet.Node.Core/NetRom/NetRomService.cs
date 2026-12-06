@@ -11,6 +11,8 @@ using Packet.NetRom.Wire;
 using Packet.Node.Core.Capabilities;
 using Packet.Node.Core.Configuration;
 using Packet.Node.Core.Console;
+using Packet.Node.Core.Transports;
+using Packet.SoundModem.Modems.OfdmFmStation;
 
 namespace Packet.Node.Core.NetRom;
 
@@ -99,6 +101,17 @@ public sealed partial class NetRomService : INetRomRoutingView, IDisposable, IAs
     // Live port attachments: portId -> attachment. Concurrent because attach/detach
     // run on the reconcile worker while FrameTraced fires on listener pump threads.
     private readonly ConcurrentDictionary<string, Attachment> attachments = new(StringComparer.Ordinal);
+
+    // The adjacency each live L4 circuit's first hop leaves on, so its retransmit timeout can be
+    // held above that link's own T1 (plan-962 A7). Added when the circuit is minted or opened,
+    // dropped when it closes. Concurrent: circuits are minted on a port's pump thread and read
+    // from the modem's link-state thread.
+    private readonly ConcurrentDictionary<NetRomCircuit, NeighbourKey> circuitHops = new();
+
+    // The port an inbound L4 datagram arrived on, for the moment the circuit manager raises
+    // IncomingCircuit inside DispatchL4. That raise is synchronous on the calling thread, and
+    // AsyncLocal keeps two ports' pumps from seeing each other's value.
+    private readonly AsyncLocal<string?> incomingCircuitPort = new();
 
     // Interlink sessions to neighbours, keyed by the ADJACENCY - (port, callsign). A station
     // audible on two ports gets two interlinks, each carrying the routes learned on its own port,
@@ -489,7 +502,14 @@ public sealed partial class NetRomService : INetRomRoutingView, IDisposable, IAs
     /// never: <see cref="BroadcastNodes"/> skips the port even with
     /// <see cref="NetRomConfig.Broadcast"/> on. Hearing NODES on the port is unaffected.
     /// </param>
-    public void AttachPort(string portId, Callsign myCall, Ax25Listener listener, int? neighbourQuality = null, int? minQuality = null, int? nodesPaclen = null, bool nodesBroadcast = false)
+    /// <param name="rateSource">
+    /// The transport's link figures for this port, when it has any (an <c>ofdm-fm</c> port does;
+    /// plan-962 A7). Used to keep a level 4 circuit's retransmit timeout at or above the first
+    /// hop's T1 and to show the rate each way beside the neighbour in
+    /// <see cref="Snapshot"/>. <c>null</c> (the default, and every other kind) leaves both at
+    /// their fixed behaviour.
+    /// </param>
+    public void AttachPort(string portId, Callsign myCall, Ax25Listener listener, int? neighbourQuality = null, int? minQuality = null, int? nodesPaclen = null, bool nodesBroadcast = false, ILinkRateSource? rateSource = null)
     {
         ArgumentNullException.ThrowIfNull(portId);
         ArgumentNullException.ThrowIfNull(listener);
@@ -510,8 +530,13 @@ public sealed partial class NetRomService : INetRomRoutingView, IDisposable, IAs
 
         void FrameHandler(object? sender, Ax25FrameEventArgs e) => OnFrameTraced(portId, myCall, e);
         void SessionHandler(object? sender, Ax25SessionEventArgs e) => OnSessionAccepted(portId, e.Session);
+        Action<string>? rateHandler = rateSource is null
+            ? null
+            : peer => OnRatesChanged(portId, peer);
 
-        var attachment = new Attachment(portId, myCall, listener, FrameHandler, SessionHandler, neighbourQuality, minQuality, nodesPaclen, nodesBroadcast);
+        var attachment = new Attachment(
+            portId, myCall, listener, FrameHandler, SessionHandler,
+            neighbourQuality, minQuality, nodesPaclen, nodesBroadcast, rateSource, rateHandler);
         if (!attachments.TryAdd(portId, attachment))
         {
             return;
@@ -525,9 +550,20 @@ public sealed partial class NetRomService : INetRomRoutingView, IDisposable, IAs
             listener.SessionAccepted += SessionHandler;
         }
 
+        if (rateSource is not null && rateHandler is not null)
+        {
+            rateSource.Changed += rateHandler;
+        }
+
         var callText = myCall.ToString();
         LogAttached(portId, callText);
     }
+
+    // Test seam (InternalsVisibleTo Packet.Node.Tests): the rate source the host passed for a
+    // port, so a wiring test can assert an ofdm-fm transport's figures actually reach NET/ROM
+    // (plan-962 A7). Null for an unattached port or one whose transport has none.
+    internal ILinkRateSource? RateSourceForTest(string portId)
+        => attachments.TryGetValue(portId, out Attachment? attachment) ? attachment.RateSource : null;
 
     /// <summary>
     /// Hot-apply the per-port NET/ROM awareness/advertisement knobs - route quality (BPQ
@@ -574,6 +610,10 @@ public sealed partial class NetRomService : INetRomRoutingView, IDisposable, IAs
         {
             attachment.Listener.FrameTraced -= attachment.FrameHandler;
             attachment.Listener.SessionAccepted -= attachment.SessionHandler;
+            if (attachment.RateSource is not null && attachment.RateHandler is not null)
+            {
+                attachment.RateSource.Changed -= attachment.RateHandler;
+            }
 
             // Drop interlinks running on this port, posting a best-effort DISC first
             // so the neighbour tears its half of the AX.25 link down (otherwise it is
@@ -739,7 +779,36 @@ public sealed partial class NetRomService : INetRomRoutingView, IDisposable, IAs
 
     /// <inheritdoc/>
     public NetRomRoutingSnapshot Snapshot()
-        => config.Enabled ? table.Snapshot() : NetRomRoutingSnapshot.Empty;
+    {
+        if (!config.Enabled)
+        {
+            return NetRomRoutingSnapshot.Empty;
+        }
+
+        NetRomRoutingSnapshot snapshot = table.Snapshot();
+
+        // The rate each way beside a neighbour, where the port's transport measures it (plan-962
+        // A7). A port with no rate source, or a neighbour it has not measured, leaves both null -
+        // byte-for-byte the old snapshot for every other kind.
+        NetRomNeighbour[] neighbours = [.. snapshot.Neighbours.Select(WithRate)];
+        return snapshot with { Neighbours = neighbours };
+
+        NetRomNeighbour WithRate(NetRomNeighbour neighbour)
+        {
+            if (!attachments.TryGetValue(neighbour.PortId, out Attachment? attachment)
+                || attachment.RateSource is not { } source
+                || source.RateFor(neighbour.Neighbour.ToString()) is not { } rate)
+            {
+                return neighbour;
+            }
+
+            return neighbour with
+            {
+                RateOutBitsPerSecond = rate.RateOutBitsPerSecond,
+                RateBackBitsPerSecond = rate.RateBackBitsPerSecond,
+            };
+        }
+    }
 
     /// <summary>Age the routing table by one obsolescence tick (test-driven decay).</summary>
     public int Sweep() => config.Enabled ? table.Sweep() : 0;
@@ -1119,7 +1188,7 @@ public sealed partial class NetRomService : INetRomRoutingView, IDisposable, IAs
                 }
                 if (l4Packet is not null)
                 {
-                    DispatchL4(l4Packet, fromNeighbour);   // a normal L4 datagram - reuse the parsed packet.
+                    DispatchL4(l4Packet, fromNeighbour, portId);   // a normal L4 datagram - reuse the parsed packet.
                 }
                 return;
             }
@@ -1133,7 +1202,7 @@ public sealed partial class NetRomService : INetRomRoutingView, IDisposable, IAs
             {
                 return;
             }
-            DispatchL4(packet!, fromNeighbour);
+            DispatchL4(packet!, fromNeighbour, portId);
         }
         catch (Exception ex)
         {
@@ -1148,7 +1217,7 @@ public sealed partial class NetRomService : INetRomRoutingView, IDisposable, IAs
     // terminates here (up to the L4 circuit layer); one addressed to another node is
     // forwarded toward its destination (the network-layer routing role); an endpoint-only
     // node silently drops it (we don't relay third-party traffic we didn't opt into).
-    private void DispatchL4(NetRomPacket packet, Callsign receivedFrom)
+    private void DispatchL4(NetRomPacket packet, Callsign receivedFrom, string portId)
     {
         if (circuits is null)
         {
@@ -1156,17 +1225,34 @@ public sealed partial class NetRomService : INetRomRoutingView, IDisposable, IAs
         }
         if (nodeCallSet && packet.Network.Destination.Equals(nodeCall))
         {
-            circuits.OnPacket(packet);
+            DispatchToCircuits(packet, portId);
         }
         else if (IsLocalAppCall(packet))
         {
             // Addressed to one of our applications' callsigns (BPQ's APPLCALL): it ends here,
             // and OnIncomingCircuit hands a new circuit to the app, or refuses it.
-            circuits.OnPacket(packet);
+            DispatchToCircuits(packet, portId);
         }
         else if (ForwardEnabled)
         {
             ForwardDatagram(packet, receivedFrom);
+        }
+    }
+
+    // Hand a datagram addressed to us to the circuit layer with the arrival port visible to
+    // OnIncomingCircuit: the manager raises IncomingCircuit synchronously, on this thread, for a
+    // Connect Request. AsyncLocal, not a field, because two ports' pumps run at once.
+    private void DispatchToCircuits(NetRomPacket packet, string portId)
+    {
+        string? previous = incomingCircuitPort.Value;
+        incomingCircuitPort.Value = portId;
+        try
+        {
+            circuits!.OnPacket(packet);
+        }
+        finally
+        {
+            incomingCircuitPort.Value = previous;
         }
     }
 
@@ -1388,6 +1474,14 @@ public sealed partial class NetRomService : INetRomRoutingView, IDisposable, IAs
 
     private void OnIncomingCircuit(object? sender, IncomingCircuitEventArgs e)
     {
+        // The first hop is the neighbour that opened it, on the port the Connect Request
+        // arrived on. Note it before anything can send, so the circuit's level 4 timer is set
+        // from that link's T1 (plan-962 A7).
+        if (incomingCircuitPort.Value is { } arrival)
+        {
+            NoteCircuitHop(e.Circuit, new NeighbourKey(arrival, e.RemoteNode));
+        }
+
         // A remote opened a circuit to us. If a console hook is wired, bridge it to a
         // fresh node console so the routed user reaches the prompt.
         var userText = e.OriginatingUser.ToString();
@@ -1531,7 +1625,7 @@ public sealed partial class NetRomService : INetRomRoutingView, IDisposable, IAs
                 continue;
             }
 
-            return await OriginateCircuitAsync(destCall, originatingUser, ct).ConfigureAwait(false);
+            return await OriginateCircuitAsync(destCall, originatingUser, best.Key, ct).ConfigureAwait(false);
         }
 
         throw new NetRomNoRouteException(destCall.ToString(),
@@ -1539,9 +1633,13 @@ public sealed partial class NetRomService : INetRomRoutingView, IDisposable, IAs
     }
 
     private async Task<INodeConnection> OriginateCircuitAsync(
-        Callsign destCall, Callsign originatingUser, CancellationToken ct)
+        Callsign destCall, Callsign originatingUser, NeighbourKey firstHop, CancellationToken ct)
     {
         var circuit = circuits!.OpenCircuit(destCall);
+
+        // The route being followed names the first hop, so its link's T1 can hold the level 4
+        // timer up before the circuit sends anything (plan-962 A7).
+        NoteCircuitHop(circuit, firstHop);
         var connected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         circuit.Connected += () => connected.TrySetResult();
         circuit.Closed += r => connected.TrySetException(new NetRomCircuitFailedException(destCall, r));
@@ -1729,21 +1827,79 @@ public sealed partial class NetRomService : INetRomRoutingView, IDisposable, IAs
                 return;
             }
 
-            if (!interlinks.TryGetValue(neighbour.Value, out var link) || link.Session is null || link.Listener is null)
+            // The same send seam INP3 uses (and the one the deterministic tests capture): an
+            // interlink that is not up is logged and dropped, never blocked on - the outbound
+            // connect path has already raised it before the first datagram.
+            if (!TrySendOverInterlinkBytes(neighbour.Value, packet.ToBytes()))
             {
-                // No interlink yet - the EnsureInterlinkAsync path (outbound connect)
-                // establishes it before the first datagram, so a missing link here is
-                // a transit/edge case we log rather than block on (sync sink).
                 var neighbourText = neighbour.Value.ToString();
                 LogNoInterlink(neighbourText);
-                return;
             }
-
-            link.Listener.SendData(link.Session, packet.ToBytes(), Ax25Frame.PidNetRom);
         }
         catch (Exception ex)
         {
             LogSendFault(ex);
+        }
+    }
+
+    // --- The link's figures in the level 4 timer (plan-962 A7) ---
+
+    /// <summary>
+    /// Record the adjacency a circuit's first hop leaves on and hold its level 4 retransmit
+    /// timeout at or above that link's T1. A circuit whose port has no rate source, or whose
+    /// neighbour the modem has not measured, keeps the fixed
+    /// <see cref="NetRomCircuitOptions.RetransmitTimeout"/>.
+    /// </summary>
+    private void NoteCircuitHop(NetRomCircuit circuit, NeighbourKey hop)
+    {
+        if (circuitHops.TryAdd(circuit, hop))
+        {
+            circuit.Closed += reason => circuitHops.TryRemove(circuit, out NeighbourKey _);
+        }
+
+        ApplyCircuitTimeout(circuit, hop);
+    }
+
+    // The circuit's timeout: the fixed figure, or the first hop's T1 when that is longer. The T1
+    // is the same arithmetic the AX.25 tuner uses (LinkTuner.Timer), so a level 4 retransmission
+    // cannot beat the link's own reply wait. Without a measured back rate there is no honest T1,
+    // so the fixed figure stands.
+    private void ApplyCircuitTimeout(NetRomCircuit circuit, NeighbourKey hop)
+    {
+        TimeSpan timeout = circuitOptions.RetransmitTimeout;
+        if (attachments.TryGetValue(hop.PortId, out Attachment? attachment)
+            && attachment.RateSource is { } source
+            && source.RateFor(hop.Callsign.ToString()) is { } rate
+            && rate.ReplyWaitUpperSeconds is > 0
+            && rate.RateBackBitsPerSecond is > 0)
+        {
+            TimeSpan t1 = LinkTuner.Timer(rate.ReplyWaitUpperSeconds.Value, rate.RateBackBitsPerSecond);
+            if (t1 > timeout)
+            {
+                timeout = t1;
+            }
+        }
+
+        circuit.RetransmitTimeout = timeout;
+    }
+
+    // The modem's figures for a neighbour changed: retime every live circuit whose first hop is
+    // that adjacency. Raised inside the station's lock, so this copies the figure, sets a
+    // timeout and returns - it never calls the station.
+    private void OnRatesChanged(string portId, string peer)
+    {
+        if (!Callsign.TryParse(peer, out Callsign neighbour))
+        {
+            return;
+        }
+
+        var hop = new NeighbourKey(portId, neighbour);
+        foreach (KeyValuePair<NetRomCircuit, NeighbourKey> entry in circuitHops)
+        {
+            if (entry.Value == hop)
+            {
+                ApplyCircuitTimeout(entry.Key, hop);
+            }
         }
     }
 
@@ -1817,7 +1973,8 @@ public sealed partial class NetRomService : INetRomRoutingView, IDisposable, IAs
     private sealed record Attachment(
         string PortId, Callsign MyCall, Ax25Listener Listener,
         EventHandler<Ax25FrameEventArgs> FrameHandler, EventHandler<Ax25SessionEventArgs> SessionHandler,
-        int? NeighbourQuality, int? MinQuality, int? NodesPaclen, bool NodesBroadcast);
+        int? NeighbourQuality, int? MinQuality, int? NodesPaclen, bool NodesBroadcast,
+        ILinkRateSource? RateSource = null, Action<string>? RateHandler = null);
 
     // The port is in the interlinks dictionary KEY (NeighbourKey), so it is not repeated here.
     private sealed record Interlink(Ax25Listener? Listener, Ax25Session? Session);

@@ -29,7 +29,10 @@ public sealed record NetRomCircuitOptions
     /// <summary>
     /// The transport retransmit timeout (BPQ <c>L4TIMEOUT</c> / the Linux
     /// <c>transport_timeout</c>): how long to wait for an ack before retransmitting
-    /// the oldest unacknowledged Information message. Default <b>5 s</b>.
+    /// the oldest unacknowledged Information message. Default <b>5 s</b>. A host may raise a
+    /// single circuit's figure above this - <see cref="NetRomCircuit.RetransmitTimeout"/> - when
+    /// the circuit's first hop is a link whose own T1 is longer, so a level 4 retransmission
+    /// cannot beat the link (plan-962 A7). It is never lowered below this.
     /// </summary>
     public TimeSpan RetransmitTimeout { get; init; } = TimeSpan.FromSeconds(5);
 

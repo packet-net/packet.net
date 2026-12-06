@@ -197,7 +197,7 @@ public sealed partial class NetRomService
                 }
                 if (l4Packet is not null)
                 {
-                    DispatchL4(l4Packet, fromNeighbour);
+                    DispatchL4(l4Packet, fromNeighbour, portId);
                 }
                 return;
             }
@@ -205,7 +205,7 @@ public sealed partial class NetRomService
             {
                 return;
             }
-            DispatchL4(packet!, fromNeighbour);
+            DispatchL4(packet!, fromNeighbour, portId);
         }
         catch (Exception ex)
         {

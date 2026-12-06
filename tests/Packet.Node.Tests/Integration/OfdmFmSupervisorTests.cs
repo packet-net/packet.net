@@ -9,6 +9,7 @@ using Packet.Core;
 using Packet.Node.Core.Api;
 using Packet.Node.Core.Configuration;
 using Packet.Node.Core.Hosting;
+using Packet.Node.Core.NetRom;
 using Packet.Node.Core.Transports;
 using Packet.Node.Tests.Support;
 
@@ -171,8 +172,10 @@ public sealed class OfdmFmSupervisorTests
             Link = new PortLinkConfig { Dial = LinkDialPreference.V20, PreConnectXid = LinkPreConnectXid.On },
         }));
         var transports = new FakeTransportFactory().Provide(Endpoint, port);
+        await using var netRom = new NetRomService(
+            new NetRomConfig { Enabled = true, Connect = true }, clock, NullLogger<NetRomService>.Instance);
         await using var supervisor = new PortSupervisor(
-            config, transports, clock, NullLoggerFactory.Instance);
+            config, transports, clock, NullLoggerFactory.Instance, netRom);
 
         await supervisor.StartAsync();
         await Wait.ForAsync(() => supervisor.RunningPortIds.Count == 1, "the ofdm-fm port is up");
@@ -181,6 +184,8 @@ public sealed class OfdmFmSupervisorTests
         running.OfdmFm.Should().NotBeNull("the port's sessions are attached to its tuner");
         running.OfdmFm!.Tuning.Should().BeSameAs(port.Tuning,
             "the monitor reads the transport's own tuner");
+        netRom.RateSourceForTest("ofdm").Should().BeSameAs(port,
+            "the transport's link figures reach NET/ROM as this port's rate source (plan-962 A7)");
 
         supervisor.LinkPolicyOf("ofdm")!.Dial.Should().Be(LinkDialPreference.V22);
         supervisor.LinkPolicyOf("ofdm")!.PreConnectXid.Should().Be(LinkPreConnectXid.Off);
@@ -245,14 +250,31 @@ public sealed class OfdmFmSupervisorTests
         lines.Should().OnlyContain(l => l.Level == LogLevel.Warning);
         // t1FromTxComplete is honoured by this kind (T1 starts at Transmitted), so it is not named.
 
-        // A reconcile that reseeds the port live - an ax25: edit, not a restart - says nothing
-        // more: the lines belong to the port's start, and this is not one.
-        PortConfig after = before with { Ax25 = new Ax25PortParams { T1Ms = 2000, WindowSize = 8 } };
-        NodeConfig afterConfig = Config("NODE-1", after);
-        (await supervisor.ApplyAsync(ReconcilePlanner.Plan(config.Current, afterConfig), afterConfig))
+        // A reconcile that reseeds the port live - an ax25: edit, not a restart - with the same
+        // settings says nothing more: each is named once per program run.
+        PortConfig reseeded = before with { Ax25 = new Ax25PortParams { T1Ms = 2000, WindowSize = 8 } };
+        NodeConfig reseededConfig = Config("NODE-1", reseeded);
+        (await supervisor.ApplyAsync(ReconcilePlanner.Plan(config.Current, reseededConfig), reseededConfig))
             .WasRefused.Should().BeFalse();
         supervisor.GetPort("ofdm").Should().NotBeNull("the port was reseeded, not restarted");
         log.Messages.Count(m => m.Category == "ofdm-fm.ofdm").Should().Be(lines.Count);
+
+        // A live edit that ADDS an ignored setting names just the new ones, here paclen and
+        // compat; the settings already said stay quiet.
+        PortConfig added = reseeded with
+        {
+            Ax25 = new Ax25PortParams { T1Ms = 2000, WindowSize = 8, N1 = 80 },
+            Compat = new PortCompatConfig { Preset = "bpq" },
+        };
+        NodeConfig addedConfig = Config("NODE-1", added);
+        (await supervisor.ApplyAsync(ReconcilePlanner.Plan(reseededConfig, addedConfig), addedConfig))
+            .WasRefused.Should().BeFalse();
+        log.Messages.Where(m => m.Category == "ofdm-fm.ofdm").Select(m => m.Text).Should().Equal(
+            lines.Select(l => l.Text).Concat(
+            [
+                "ofdm-fm ofdm: paclen ignored, set by the modem",
+                "ofdm-fm ofdm: compat ignored, set by the modem",
+            ]));
     }
 
     [Fact]

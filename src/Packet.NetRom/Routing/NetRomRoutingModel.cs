@@ -109,12 +109,19 @@ public sealed record NetRomDestination(Callsign Destination, string Alias, IRead
 /// <param name="PortId">The node-host port id we heard it on.</param>
 /// <param name="PathQuality">The path quality we assume to this neighbour (0..255).</param>
 /// <param name="LastHeard">When we last heard a broadcast from it.</param>
+/// <param name="RateOutBitsPerSecond">The modem's rate from us to this neighbour, bit/s, or null
+/// when the port's transport does not measure it (or has not yet). Filled by the host when it
+/// projects the snapshot, never persisted (plan-962 A7).</param>
+/// <param name="RateBackBitsPerSecond">The modem's rate from this neighbour to us, bit/s, or null
+/// on the same terms as <paramref name="RateOutBitsPerSecond"/>.</param>
 public sealed record NetRomNeighbour(
     Callsign Neighbour,
     string Alias,
     string PortId,
     byte PathQuality,
-    DateTimeOffset LastHeard);
+    DateTimeOffset LastHeard,
+    double? RateOutBitsPerSecond = null,
+    double? RateBackBitsPerSecond = null);
 
 /// <summary>
 /// An immutable, point-in-time view of the learned NET/ROM routing table -
