@@ -1514,12 +1514,23 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
                 : modemTransport as ICarrierSense;
         // TX-complete→T1 (kiss.t1FromTxComplete): construction-time, like the
         // PacingKissModem wrap above - see KissParams.T1FromTxComplete.
+        //
+        // An ofdm-fm port also gets the per-link tuner's session hook: every session the
+        // listener builds is attached to the port's tuning before its events flow, and the
+        // monitor detaches it when its link ends (plan-962 A5).
+        OfdmFmLinkMonitor? ofdmLinks = modemTransport is OfdmFmPortTransport ofdmTransport
+            ? new OfdmFmLinkMonitor(
+                port.Id,
+                ofdmTransport.Tuning,
+                loggerFactory.CreateLogger($"ofdm-fm.{port.Id}"))
+            : null;
         Ax25SessionParameters parameters = SessionParametersFor(port);
         var options = BuildListenerOptions(
             parameters, myCall,
             restartT1OnTxComplete: modemOwned || effectiveKiss?.T1FromTxComplete == true,
             carrierSense: carrierSense,
-            portName: endpointText);
+            portName: endpointText,
+            configureSession: ofdmLinks is null ? null : ofdmLinks.ConfigureSession);
         // The transport speaks the neutral IAx25Transport seam the listener consumes directly.
         var listener = new Ax25Listener(transport, options, timeProvider, loggerFactory.CreateLogger<Ax25Listener>());
 
@@ -1562,6 +1573,7 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
                 LogPortFaultedEx(ex, port.Id, endpointText);
             }
             await listener.DisposeAsync().ConfigureAwait(false);
+            ofdmLinks?.Dispose();
             await transport.DisposeAsync().ConfigureAwait(false);
             if (!ReferenceEquals(transport, modemTransport))
             {
@@ -1641,6 +1653,7 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
             LinkState = linkState,
             Listener = listener,
             CarrierSense = carrierSense,
+            OfdmFm = ofdmLinks,
         };
         var degradedComponents = AdoptRunningPort(port, running);
 
@@ -2016,20 +2029,22 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
     // captured snapshot, so it needs no reconcile of its own beyond the listener reseed.
     private Func<PortLinkConfig?> LinkPolicyFor(string portId) => () => LinkPolicyOf(portId);
 
-    // The port's declared link policy, or null for a kind whose modem owns the link's settings.
-    // An ofdm-fm station negotiates its own format and rate and the stack's dial version is fixed
-    // by OfdmFmLinkSettings, so a link: block must not reach a dial on this port.
+    // The port's declared link policy, or the modem's fixed policy for a kind whose modem owns
+    // the link's settings. An ofdm-fm station negotiates its own format and rate and the stack's
+    // dial version is fixed by OfdmFmLinkSettings, so a link: block must not reach a dial on this
+    // port; the fixed policy is extended connect with no pre-connect XID, rather than the
+    // all-auto policy (which can send a pre-connect XID and dial NET/ROM interlinks mod-8).
     internal PortLinkConfig? LinkPolicyOf(string portId)
     {
         PortConfig? port = config.Current.Ports.FirstOrDefault(
             p => string.Equals(p.Id, portId, StringComparison.Ordinal));
-        return port?.Transport is OfdmFmTransportConfig ? null : port?.Link;
+        return port?.Transport is OfdmFmTransportConfig ? OfdmFmLinkSettings.Policy : port?.Link;
     }
 
     private static Ax25ListenerOptions BuildListenerOptions(
         Ax25SessionParameters p, Callsign myCall,
         bool restartT1OnTxComplete = false, ICarrierSense? carrierSense = null,
-        string? portName = null)
+        string? portName = null, Action<Ax25Session>? configureSession = null)
     {
         return new Ax25ListenerOptions
         {
@@ -2053,6 +2068,9 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
             // Native carrier-sense CSMA (OQ-012): the radio-attached port's DCD, or null
             // (always-clear gate) when no carrier-sense-capable radio is attached.
             CarrierSense = carrierSense,
+            // The ofdm-fm port's per-link tuner hook: attach each session before its events
+            // flow (plan-962 A5). Null for every other kind.
+            ConfigureSession = configureSession,
         };
     }
 

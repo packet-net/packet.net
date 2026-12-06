@@ -1,0 +1,212 @@
+using System.Collections.Concurrent;
+using System.Globalization;
+using Microsoft.Extensions.Logging;
+using M0LTE.OfdmFm;
+using Packet.Ax25.Session;
+using Packet.Node.Core.Api;
+using Packet.SoundModem.Modems.OfdmFmStation;
+using FmTuning = Packet.SoundModem.Modems.OfdmFmStation.Tuning;
+
+namespace Packet.Node.Core.Hosting;
+
+/// <summary>
+/// The node's side of an <c>ofdm-fm</c> port's per-link tuning: it attaches each session to the
+/// port's <see cref="OfdmFmLinkTuning"/> as the listener builds it, retunes on connect, detaches
+/// the link when it ends, writes the modem's tuning and T1 expiry facts into the node's log, and
+/// answers the status projector with one row per link.
+/// </summary>
+/// <remarks>
+/// <para><b>Threads.</b> <see cref="OfdmFmLinkTuning"/> raises <c>Applied</c> where the change was
+/// made, which is inside the station's lock when a link-state event caused it. The handlers here
+/// copy the figures they are given, write one log line and never call the station - the rule
+/// plan-962 section 6 sets for every node handler. The session's own signals are raised on the
+/// stack's thread; the same rule applies.</para>
+/// <para><b>A link.</b> The tuning keys a link on its local and remote calls, so two sessions to
+/// one peer from different local calls keep their own window and timer. A link is attached when
+/// its session is built and whenever its connect signal arrives (a reconnect), and detached when
+/// either disconnect signal arrives or the session reaches <c>Disconnected</c> without one.</para>
+/// </remarks>
+internal sealed partial class OfdmFmLinkMonitor : IDisposable
+{
+    private readonly string _portId;
+    private readonly OfdmFmLinkTuning _tuning;
+    private readonly ILogger _logger;
+    private readonly ConcurrentDictionary<LinkKey, Ax25Session> _links = new();
+    private bool _disposed;
+
+    /// <param name="portId">The configured port id, for the log line and the status row.</param>
+    /// <param name="tuning">The port transport's tuner. Not owned here: the transport disposes it.</param>
+    /// <param name="logger">The port's logger, a category of its own per port.</param>
+    public OfdmFmLinkMonitor(string portId, OfdmFmLinkTuning tuning, ILogger logger)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(portId);
+        ArgumentNullException.ThrowIfNull(tuning);
+        ArgumentNullException.ThrowIfNull(logger);
+        _portId = portId;
+        _tuning = tuning;
+        _logger = logger;
+        _tuning.Applied += OnApplied;
+    }
+
+    /// <summary>The tuner, for the supervisor's test that the session hook reaches it.</summary>
+    internal OfdmFmLinkTuning Tuning => _tuning;
+
+    /// <summary>
+    /// The listener's <c>ConfigureSession</c> hook: attaches a freshly built session and watches
+    /// it for its connect and end. Runs on the stack's thread before any of the session's events.
+    /// </summary>
+    public void ConfigureSession(Ax25Session session)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        Attach(session);
+        session.DataLinkSignalEmitted += (_, signal) => OnSignal(session, signal);
+        session.TransitionFired += (_, _) => OnTransition(session);
+    }
+
+    /// <summary>
+    /// One row per attached link, in the shape the status projection shows: the rate each way,
+    /// the window and timer the tuner last applied, and the modem's path state. Reads the
+    /// tuning's own state only, so the API thread may call it.
+    /// </summary>
+    public IReadOnlyList<OfdmFmLinkStatus> Links()
+    {
+        var rows = new List<OfdmFmLinkStatus>(_links.Count);
+        foreach ((LinkKey key, Ax25Session session) in _links)
+        {
+            // The listener keeps a disconnected peer cached so a returning station resumes
+            // against the same state machine; that is not a link the status should show.
+            if (!SessionLiveness.IsLive(session))
+            {
+                continue;
+            }
+
+            LinkStateEvent? state = _tuning.LinkStateFor(key.Remote);
+            FmTuning? applied = _tuning.TuningFor(key.Local, key.Remote);
+            rows.Add(new OfdmFmLinkStatus(
+                key.Local,
+                key.Remote,
+                state?.RateBitsPerSecond,
+                state?.RecommendedRateBitsPerSecond,
+                applied?.K,
+                applied?.T1V.TotalSeconds,
+                PathText(state?.PathState)));
+        }
+
+        return rows;
+    }
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        _tuning.Applied -= OnApplied;
+    }
+
+    private void Attach(Ax25Session session)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _links[LinkKey.Of(session)] = session;
+        _tuning.Attach(session);
+    }
+
+    private void Forget(Ax25Session session)
+    {
+        _links.TryRemove(LinkKey.Of(session), out _);
+        _tuning.Detach(session);
+    }
+
+    private void OnSignal(Ax25Session session, DataLinkSignal signal)
+    {
+        switch (signal)
+        {
+            case DataLinkConnectIndication:
+            case DataLinkConnectConfirm:
+                // A link state may have arrived while this link was dialling, or before it was
+                // remade: retune from the copy the tuner holds now.
+                Attach(session);
+                _tuning.Retune(session);
+                break;
+            case DataLinkDisconnectIndication:
+            case DataLinkDisconnectConfirm:
+                Forget(session);
+                break;
+        }
+    }
+
+    private void OnTransition(Ax25Session session)
+    {
+        if (session.CurrentTrigger is T1Expiry)
+        {
+            if (!_logger.IsEnabled(LogLevel.Information))
+            {
+                return;
+            }
+
+            // The facts come from the tuner's own copy: the session's retry count and limit and
+            // the modem's path state at this moment. No call into the station (plan-962, the
+            // T1 expiry line for #1009).
+            T1ExpiryFacts facts = _tuning.ExpiryFactsFor(session);
+            string local = session.Context.Local.ToString();
+            string remote = session.Context.Remote.ToString();
+            string path = PathText(facts.PathState);
+            LogExpiry(_logger, _portId, local, remote, facts.Retry, facts.Retries, path);
+            return;
+        }
+
+        if (string.Equals(session.CurrentState, "Disconnected", StringComparison.Ordinal))
+        {
+            // A dial that failed or a link that timed out never raises a disconnect signal.
+            Forget(session);
+        }
+    }
+
+    private void OnApplied(string local, string remote, FmTuning tuning)
+    {
+        if (!_logger.IsEnabled(LogLevel.Information))
+        {
+            return;
+        }
+
+        // Raised inside the station's lock when a link-state event caused the change: one line,
+        // the figures already copied, and straight back.
+        string seconds = tuning.T1V.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture);
+        LogTuning(_logger, _portId, local, remote, tuning.K, seconds);
+    }
+
+    private static string PathText(LinkPathState? state) => state switch
+    {
+        LinkPathState.Up => "up",
+        LinkPathState.BeingQueried => "being queried",
+        LinkPathState.Gone => "gone",
+        null => "unknown",
+        _ => "unknown",
+    };
+
+    private readonly record struct LinkKey(string Local, string Remote)
+    {
+        public static LinkKey Of(Ax25Session session) => new(
+            session.Context.Local.ToString(),
+            session.Context.Remote.ToString());
+    }
+
+    [LoggerMessage(
+        Level = LogLevel.Information,
+        Message = "ofdm-fm {Port}: {Local} to {Remote}: window {Window}, T1 {Seconds} s")]
+    private static partial void LogTuning(
+        ILogger logger, string port, string local, string remote, int window, string seconds);
+
+    [LoggerMessage(
+        Level = LogLevel.Information,
+        Message = "ofdm-fm {Port}: {Local} to {Remote}: T1 expiry, retry {Retry} of {Retries}, path {Path}")]
+    private static partial void LogExpiry(
+        ILogger logger, string port, string local, string remote, int retry, int retries, string path);
+}

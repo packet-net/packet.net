@@ -260,8 +260,8 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
     /// port's surface.</summary>
     internal OfdmFmFramePort FramePort => _port;
 
-    /// <summary>The per-link tuner. The supervisor attaches each session to it when the tuner
-    /// wiring lands (plan-962 A5); the node reads it from outside a host event.</summary>
+    /// <summary>The per-link tuner. The supervisor's <c>OfdmFmLinkMonitor</c> attaches each
+    /// session to it and the node reads it from outside a host event.</summary>
     internal OfdmFmLinkTuning Tuning => _tuning;
 
     /// <summary>The identification note, for a test. Null when the transport was built without a

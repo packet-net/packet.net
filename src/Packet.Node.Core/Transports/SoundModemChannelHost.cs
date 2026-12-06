@@ -27,6 +27,12 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
     /// <summary>The hosted channel - attach receive taps and enqueue transmits here.</summary>
     public SoundModemChannel Channel { get; }
 
+    /// <summary>Test seam: builds the audio endpoints for a device name without opening hardware.
+    /// Null: the real ALSA or Flex open. A test sets a fake here and calls <see cref="OpenAsync"/>
+    /// or <see cref="PrepareAsync"/> themselves, so each one's start decision is exercised rather
+    /// than a seam that replaces the whole device open.</summary>
+    internal static Func<string, int, int, (IAudioInput Input, IAudioOutput Output, IPttControl Ptt)>? DeviceEndpoints { get; set; }
+
     private SoundModemChannelHost(
         int dspRate, IAudioInput input, IAudioOutput output, IPttControl ptt, IAsyncDisposable? deviceOwner,
         TimeProvider? time)
@@ -113,9 +119,15 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
         TimeProvider? time,
         CancellationToken cancellationToken)
     {
-        if (SoundModemFlexDevice.IsFlex(device))
+        if (DeviceEndpoints is { } endpoints)
         {
-            FlexRuntime? runtime = null;
+            (IAudioInput fakeInput, IAudioOutput fakeOutput, IPttControl fakePtt) =
+                endpoints(device, dspRate, captureRate);
+            return Started(dspRate, fakeInput, fakeOutput, fakePtt, deviceOwner: null, time, start);
+        }
+
+        if (SoundModemFlexDevice.IsFlex(device))
+        {            FlexRuntime? runtime = null;
             try
             {
                 runtime = await SoundModemFlexDevice

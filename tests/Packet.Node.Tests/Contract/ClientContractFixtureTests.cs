@@ -137,7 +137,12 @@ public sealed class ClientContractFixtureTests
             Traffic: new TrafficLogStatus(Enabled: true, Dropped: 0)),
         ["PortStatus.json"] = new[]
         {
-            new PortStatus("vhf-1", true, PortStates.Up, 2, null, 184_213, 95_120, [], At, ChannelBusy: false),
+            new PortStatus("vhf-1", true, PortStates.Up, 2, null, 184_213, 95_120, [], At, ChannelBusy: false,
+                OfdmFmLinks:
+                [
+                    new OfdmFmLinkStatus("M0LTE-1", "GB7WIN", 29_000, 21_000, 8, 6.4, "up"),
+                    new OfdmFmLinkStatus("M0LTE-2", "G4ABC-3", 1_200, 900, 1, 30.0, "unknown"),
+                ]),
             new PortStatus("uhf-2", true, PortStates.Faulted, 0, "serial: /dev/ttyUSB1 not present", 0, 0, [], At, ChannelBusy: null),
             new PortStatus("link-dn", false, PortStates.Disabled, 0, null, 0, 0, [], At, ChannelBusy: true),
             // A serving port with a piece missing - the state the API could not express at all

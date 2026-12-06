@@ -9,7 +9,27 @@
     "framesOut": 95120,
     "degraded": [],
     "since": "2026-08-17T12:00:00+00:00",
-    "channelBusy": false
+    "channelBusy": false,
+    "ofdmFmLinks": [
+      {
+        "local": "M0LTE-1",
+        "remote": "GB7WIN",
+        "rateOutBitsPerSecond": 29000,
+        "rateBackBitsPerSecond": 21000,
+        "window": 8,
+        "t1Seconds": 6.4,
+        "pathState": "up"
+      },
+      {
+        "local": "M0LTE-2",
+        "remote": "G4ABC-3",
+        "rateOutBitsPerSecond": 1200,
+        "rateBackBitsPerSecond": 900,
+        "window": 1,
+        "t1Seconds": 30,
+        "pathState": "unknown"
+      }
+    ]
   },
   {
     "id": "uhf-2",
@@ -21,7 +41,8 @@
     "framesOut": 0,
     "degraded": [],
     "since": "2026-08-17T12:00:00+00:00",
-    "channelBusy": null
+    "channelBusy": null,
+    "ofdmFmLinks": null
   },
   {
     "id": "link-dn",
@@ -33,7 +54,8 @@
     "framesOut": 0,
     "degraded": [],
     "since": "2026-08-17T12:00:00+00:00",
-    "channelBusy": true
+    "channelBusy": true,
+    "ofdmFmLinks": null
   },
   {
     "id": "hf-300",
@@ -47,6 +69,7 @@
       "radio"
     ],
     "since": "2026-08-17T12:00:00+00:00",
-    "channelBusy": null
+    "channelBusy": null,
+    "ofdmFmLinks": null
   }
 ]

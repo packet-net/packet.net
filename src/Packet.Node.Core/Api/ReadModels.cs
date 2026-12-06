@@ -63,7 +63,23 @@ public sealed record PortStatus(
     long FramesOut,
     IReadOnlyList<string> Degraded,
     DateTimeOffset Since,
-    bool? ChannelBusy = null);
+    bool? ChannelBusy = null,
+    IReadOnlyList<OfdmFmLinkStatus>? OfdmFmLinks = null);
+
+/// <summary>
+/// One link on an <c>ofdm-fm</c> port, as the modem describes it and the tuner applied it
+/// (plan-962 A5). Rate is the modem's figure each way; <see cref="Window"/> and
+/// <see cref="T1Seconds"/> are what the port's <c>OfdmFmLinkTuning</c> last set on the
+/// session; <see cref="PathState"/> is up, being queried, gone or unknown.
+/// </summary>
+public sealed record OfdmFmLinkStatus(
+    string Local,
+    string Remote,
+    double? RateOutBitsPerSecond,
+    double? RateBackBitsPerSecond,
+    int? Window,
+    double? T1Seconds,
+    string PathState);
 
 /// <summary>
 /// One <b>live</b> circuit: the <c>/sessions</c> family projects every session the engine holds

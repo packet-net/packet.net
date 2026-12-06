@@ -624,6 +624,22 @@ export interface PortStatus {
   /** Port-level carrier sense (radio DCD or a channel-sensing transport such as the
    *  in-process soundmodem): true=busy, false=clear, null=no source / not running. */
   channelBusy: boolean | null;
+  /** An ofdm-fm port's links, one row per local and remote pair: the modem's rate each way,
+   *  the window and timer the tuner applied, and the path state. Absent/null for every
+   *  other kind (plan-962 A5). */
+  ofdmFmLinks?: OfdmFmLinkStatus[] | null;
+}
+
+/** One link on an ofdm-fm port: the modem's rate each way, the window and T1 the port's
+ *  tuner last set, and the modem's path state to the peer. */
+export interface OfdmFmLinkStatus {
+  local: string;
+  remote: string;
+  rateOutBitsPerSecond: number | null;
+  rateBackBitsPerSecond: number | null;
+  window: number | null;
+  t1Seconds: number | null;
+  pathState: string;
 }
 
 /** The two states in which a port is actually carrying traffic. */

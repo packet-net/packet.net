@@ -1,4 +1,6 @@
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
+using M0LTE.Radio.Audio;
 using Packet.Ax25;
 using Packet.Ax25.Session;
 using Packet.Ax25.Transport;
@@ -136,11 +138,74 @@ public sealed class OfdmFmSupervisorTests
         await supervisor.StartAsync();
         await Wait.ForAsync(() => supervisor.RunningPortIds.Count == 2, "both ports are up");
 
-        supervisor.LinkPolicyOf("ofdm").Should().BeNull(
-            "the station owns the link, so a link: block cannot change its dials");
+        PortLinkConfig? ofdmPolicy = supervisor.LinkPolicyOf("ofdm");
+        ofdmPolicy.Should().NotBeNull(
+            "the modem's fixed policy is handed to the diallers rather than the all-auto default");
+        ofdmPolicy!.Dial.Should().Be(LinkDialPreference.V22,
+            "the station's proven path is extended connect, so the operator's v20 is ignored");
+        ofdmPolicy.PreConnectXid.Should().Be(LinkPreConnectXid.Off,
+            "the station's proven path dials without a pre-connect XID, so the operator's on is ignored");
+        ofdmPolicy.PrefersExtendedConnect.Should().BeTrue(
+            "resolved, the policy dials SABME first");
+        ofdmPolicy.PreConnectXidNegotiatesSrej.Should().BeFalse(
+            "resolved, the policy dials with no pre-connect XID");
         PortLinkConfig? serialPolicy = supervisor.LinkPolicyOf("serial");
         serialPolicy.Should().NotBeNull("another kind still honours its declared policy");
         serialPolicy!.Dial.Should().Be(LinkDialPreference.V22);
+    }
+
+    [Fact]
+    public async Task A_live_ofdm_fm_port_has_the_link_monitor_and_the_fixed_policy()
+    {
+        var clock = new FakeTimeProvider();
+        var input = new SilentInput(OfdmFmPortTransport.SampleRate);
+        var output = new SilentOutput(OfdmFmPortTransport.SampleRate);
+        await using var port = new OfdmFmPortTransport(input, output, output, clock, random: new Random(3));
+
+        // One real transport on the in-memory media, adopted by the supervisor's factory: the
+        // monitor it builds must read this transport's own tuner.
+        var config = new TestConfigProvider(Config("NODE-1", Port() with
+        {
+            Link = new PortLinkConfig { Dial = LinkDialPreference.V20, PreConnectXid = LinkPreConnectXid.On },
+        }));
+        var transports = new FakeTransportFactory().Provide(Endpoint, port);
+        await using var supervisor = new PortSupervisor(
+            config, transports, clock, NullLoggerFactory.Instance);
+
+        await supervisor.StartAsync();
+        await Wait.ForAsync(() => supervisor.RunningPortIds.Count == 1, "the ofdm-fm port is up");
+        RunningPort running = supervisor.GetPort("ofdm")!;
+
+        running.OfdmFm.Should().NotBeNull("the port's sessions are attached to its tuner");
+        running.OfdmFm!.Tuning.Should().BeSameAs(port.Tuning,
+            "the monitor reads the transport's own tuner");
+
+        supervisor.LinkPolicyOf("ofdm")!.Dial.Should().Be(LinkDialPreference.V22);
+        supervisor.LinkPolicyOf("ofdm")!.PreConnectXid.Should().Be(LinkPreConnectXid.Off);
+
+        // A dial makes a session through the listener's ConfigureSession hook, so the link
+        // reaches the monitor without a second piece of wiring on the supervisor's side.
+        using var stop = new CancellationTokenSource();
+        Task<Ax25Session> dial = running.Listener.ConnectAsync(Callsign.Parse("G4ABC-2"), stop.Token);
+        await Wait.ForAsync(() => running.OfdmFm.Links().Count == 1, "the dialling link is attached");
+
+        var status = PortStatusProjector.Project(supervisor, config.Current.Ports[0], telemetry: null);
+        status.OfdmFmLinks.Should().ContainSingle("the status projection carries the port's links");
+        status.OfdmFmLinks![0].Local.Should().Be("NODE-1");
+        status.OfdmFmLinks[0].Remote.Should().Be("G4ABC-2");
+        await stop.CancelAsync();
+        try
+        {
+            await dial.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (InvalidOperationException)
+        {
+            // No identity: the station refuses the dial's frame; the session was built and
+            // attached all the same, which is what this test is about.
+        }
     }
 
     private static void Fixed(Ax25SessionParameters p)
@@ -204,6 +269,36 @@ public sealed class OfdmFmSupervisorTests
         {
             Interlocked.Increment(ref kissWrites);
             return Task.CompletedTask;
+        }
+    }
+
+    /// <summary>A capture device with nothing on it, for the real transport's receive pump.</summary>
+    private sealed class SilentInput(int rate) : IAudioInput
+    {
+        public int SampleRate => rate;
+
+        public int Read(Span<float> destination) => 0;
+    }
+
+    /// <summary>A playback device that takes everything and keys nothing.</summary>
+    private sealed class SilentOutput(int rate) : IAudioOutput, IPttControl
+    {
+        public int SampleRate => rate;
+
+        public void Write(ReadOnlySpan<float> samples)
+        {
+        }
+
+        public void Drain()
+        {
+        }
+
+        public void Key()
+        {
+        }
+
+        public void Unkey()
+        {
         }
     }
 }
