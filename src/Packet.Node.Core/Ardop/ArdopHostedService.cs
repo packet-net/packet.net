@@ -69,25 +69,37 @@ public sealed partial class ArdopHostedService : IHostedService, IAsyncDisposabl
                     next.Device, ArdopModulator.SampleRate, next.CaptureRate, next.Ptt, next.Flex,
                     SoundModemFlexDevice.ArdopBuffer, CancellationToken.None).ConfigureAwait(false);
 
-                // ARDOP owns the channel exclusively (single ARQ session) - disable the modem's
-                // p-persistent CSMA backoff, matching the daemon.
+                // ARDOP owns the channel's timing (single ARQ session): its bursts wait on neither
+                // the packet p-persistent CSMA roll nor another transmitter's turnaround hold. One
+                // stable identity per TNC means consecutive ARDOP bursts share a keyup, as they do
+                // in the daemon.
                 SoundModemChannel channel = _host.Channel;
-                channel.Csma.Persistence = 255;
 
-                var tnc = new ArdopHostTnc(captureDevice: next.Device, playbackDevice: next.Device)
+                var tnc = new ArdopHostTnc(captureDevice: next.Device, playbackDevice: next.Device);
+                tnc.Transmitter = async audio =>
                 {
                     // TX: the ARQ engine's modulated bursts (short PCM) are scaled to ±1 floats and
                     // pushed through the channel's transmit path (the daemon's binding).
-                    Transmitter = audio =>
+                    var floats = new float[audio.Length];
+                    for (int i = 0; i < audio.Length; i++)
                     {
-                        var floats = new float[audio.Length];
-                        for (int i = 0; i < audio.Length; i++)
-                        {
-                            floats[i] = audio[i] / 32768f;
-                        }
+                        floats[i] = audio[i] / 32768f;
+                    }
 
-                        return channel.EnqueueTransmit(_ => floats);
-                    },
+                    try
+                    {
+                        await channel.EnqueueTransmit(
+                            _ => floats,
+                            ownsChannelTiming: true,
+                            source: tnc).ConfigureAwait(false);
+                    }
+                    catch (Exception refused) when (refused is InvalidOperationException or ArgumentException or OperationCanceledException)
+                    {
+                        // The TNC's transmit worker does not survive a fault out of this delegate,
+                        // so a refused burst (a receive-only channel, teardown mid-turnaround) must
+                        // cost that burst only, not the whole ARDOP service.
+                        LogTransmitRefused(refused);
+                    }
                 };
 
                 // RX: the channel's receive audio feeds the ARDOP demodulator via a tap.
@@ -149,4 +161,7 @@ public sealed partial class ArdopHostedService : IHostedService, IAsyncDisposabl
 
     [LoggerMessage(Level = LogLevel.Error, Message = "ARDOP virtual TNC failed to start on {Device} port {Port}")]
     private partial void LogStartFailed(Exception exception, string device, int port);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "ARDOP transmission refused")]
+    private partial void LogTransmitRefused(Exception exception);
 }

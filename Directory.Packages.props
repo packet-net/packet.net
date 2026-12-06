@@ -55,13 +55,13 @@
 
     <!-- Soundmodem (GPL-3.0-or-later sibling repo packet-net/pdn-soundmodem; AGPL node
          combines with it under GPLv3 §13 / AGPLv3 §13) -->
-    <PackageVersion Include="pdn-soundmodem" Version="0.43.0" />
+    <PackageVersion Include="pdn-soundmodem" Version="0.109.0" />
     <!-- POCSAG paging codec (arrives transitively via pdn-soundmodem; referenced explicitly for
          the PagingHostedService's PocsagPolarity). -->
     <PackageVersion Include="M0LTE.Pocsag" Version="0.1.0" />
     <!-- ARDOP virtual TNC engine (arrives transitively via pdn-soundmodem; referenced explicitly
          for the ArdopHostedService's ArdopHostTnc/ArdopHostServer). -->
-    <PackageVersion Include="M0LTE.Ardop" Version="0.4.0" />
+    <PackageVersion Include="M0LTE.Ardop" Version="0.6.0" />
     <!-- Tait TM8100/TM8200 codeplug read/write over the serial programming interface
          (AGPL-3.0-or-later, sibling repo M0LTE/tait-codeplug - split out of this repo
          2026-08-20). Backs the port editor's "Program radio" panel: a live read-modify-write
@@ -81,7 +81,7 @@
     <PackageVersion Include="M0LTE.Rig.Flrig" Version="0.2.1" />
 
     <!-- Serial / IO -->
-    <PackageVersion Include="System.IO.Ports" Version="10.0.11" />
+    <PackageVersion Include="System.IO.Ports" Version="10.0.15" />
 
     <!-- MQTT (SP-001 spike - LinBPQ feed ingestion; the node's kissproxy-compatible
          frame emitter). MQTTnet 5 (#882, 2026-09-30): v5 dropped the ManagedClient
