@@ -10,18 +10,22 @@
 
 // ---- 6.1 NodeConfig tree -----------------------------------
 // Every `kind:` the server's TransportKinds declares (server:
-// Packet.Node.Core.Configuration.TransportKinds - all EIGHT arms). The two kinds the
-// Ports editor does not author (nino-tnc-tcp, tait-transparent) are still typed here:
-// they are created elsewhere (head-end adopt / the YAML file), and a port carrying one
-// must round-trip through the editor untouched rather than be dropped on save.
+// Packet.Node.Core.Configuration.TransportKinds - all NINE arms). The kinds the Ports
+// editor does not author (nino-tnc-tcp, tait-transparent, ofdm-fm) are still typed here:
+// they are created elsewhere (head-end adopt / the YAML file / a later release), and a
+// port carrying one must round-trip through the editor untouched rather than be dropped
+// on save.
 export type TransportKind =
   | "kiss-tcp" | "serial-kiss" | "nino-tnc" | "nino-tnc-tcp"
-  | "axudp" | "axudp-multipoint" | "tait-transparent" | "soundmodem";
+  | "axudp" | "axudp-multipoint" | "tait-transparent" | "soundmodem"
+  | "ofdm-fm";
 
 // The kinds a UI form can AUTHOR. nino-tnc-tcp is created by the head-end adopt flow (it binds a
-// device from a head-end's inventory) and tait-transparent by the config file, so no form offers
-// them - but a port carrying one is still edited, and saved, by the Ports screen.
-export type AuthorableTransportKind = Exclude<TransportKind, "nino-tnc-tcp" | "tait-transparent">;
+// device from a head-end's inventory), tait-transparent by the config file, and ofdm-fm by
+// neither yet (plan-962 A4 adds its converter, validator and form), so no form offers them - but
+// a port carrying one is still edited, and saved, by the Ports screen.
+export type AuthorableTransportKind =
+  Exclude<TransportKind, "nino-tnc-tcp" | "tait-transparent" | "ofdm-fm">;
 
 // Fields the SERVER computes and echoes on every GET, on top of what the operator authored.
 // System.Text.Json serialises a public get-only property, so these ride out with the config and
@@ -83,6 +87,14 @@ export interface SoundModemTransport extends TransportComputed {
   pskDetector?: "coherent" | "differential" | null;
   flex?: SoundModemFlex | null;
 }
+// Adaptive OFDM-FM station, in process over one audio device (server:
+// OfdmFmTransportConfig). The modem owns channel access, format, rate, burst length and
+// window, so the port carries only the device, the PTT line and - optionally - the
+// occupied-bandwidth cap. Config-file only for now: no converter, validator or form
+// reaches this kind yet (plan-962 A4).
+export interface OfdmFmTransport extends TransportComputed {
+  kind: "ofdm-fm"; device: string; ptt?: string; occupiedBandwidthKhz?: number | null;
+}
 export type TransportConfig =
   | KissTcpTransport
   | SerialKissTransport
@@ -91,7 +103,8 @@ export type TransportConfig =
   | AxudpTransport
   | AxudpMultipointTransport
   | TaitTransparentTransport
-  | SoundModemTransport;
+  | SoundModemTransport
+  | OfdmFmTransport;
 
 export interface Ax25PortParams {
   t1Ms?: number; t2Ms?: number; t3Ms?: number;

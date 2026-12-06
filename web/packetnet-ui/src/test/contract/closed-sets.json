@@ -10,7 +10,8 @@
     "axudp",
     "axudp-multipoint",
     "tait-transparent",
-    "soundmodem"
+    "soundmodem",
+    "ofdm-fm"
   ],
   "authScopes": [
     "read",

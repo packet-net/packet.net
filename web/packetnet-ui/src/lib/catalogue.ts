@@ -81,22 +81,26 @@ export function fmtBytes(n: number): string {
 }
 export function hex(n: number, w?: number): string { return n.toString(16).toUpperCase().padStart(w || 2, "0"); }
 // operator-facing config model ------------------------------
-// One label per server transport kind (TransportKinds - all eight). nino-tnc-tcp and
-// tait-transparent are authored elsewhere (head-end adopt / the config file) but reach the
-// Ports screen like any other port, so they need a badge and a descriptor of their own.
+// One label per server transport kind (TransportKinds - all nine). nino-tnc-tcp and
+// tait-transparent are authored elsewhere (head-end adopt / the config file), and ofdm-fm has
+// no editor or config arm yet (plan-962 A4); all three reach the Ports screen like any other
+// port once a config carries them, so they need a badge and a descriptor of their own.
 export const KIND_LABEL: Record<string, string> = {
   "kiss-tcp": "kiss-tcp", "serial-kiss": "serial-kiss", "nino-tnc": "ninotnc", "nino-tnc-tcp": "ninotnc-tcp",
   "axudp": "axudp", "axudp-multipoint": "axudp-mp", "tait-transparent": "tait-transparent", "soundmodem": "soundmodem",
+  "ofdm-fm": "ofdm-fm",
 };
 // soundmodem carries native AX.25 frames over a shared CSMA channel — the KISS TXDELAY/PERSIST/
 // SLOTTIME knobs drive the modem's own p-persistent channel access (server: ICsmaChannelParams),
 // so it uses the KISS param block like the other RF transports (true), unlike the UDP tunnels.
 // nino-tnc-tcp is a NinoTNC like any other (NinoTncSerialPort implements ICsmaChannelParams over
 // the head-end pipe); tait-transparent is NOT - TaitTransparentTransport exposes no CSMA params,
-// so the modem-keying knobs would be silently inert there.
+// so the modem-keying knobs would be silently inert there. ofdm-fm is the same: the adaptive
+// station owns channel access itself (plan-962), so no KISS knob reaches it.
 export const KIND_USES_KISS: Record<string, boolean> = {
   "kiss-tcp": true, "serial-kiss": true, "nino-tnc": true, "nino-tnc-tcp": true,
   "axudp": false, "axudp-multipoint": false, "tait-transparent": false, "soundmodem": true,
+  "ofdm-fm": false,
 };
 
 // The in-process soundmodem's accepted modem modes — mirrors the server's SoundModemValidator.

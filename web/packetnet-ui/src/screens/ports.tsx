@@ -44,7 +44,7 @@ const RADIO_CAPABLE_KINDS = new Set<TransportKind>(["serial-kiss", "nino-tnc"]);
 // head-end modem + radio, tait-transparent is config-file authored - and are shown read-only here:
 // the editor has no picker for a head-end device inventory, and re-typing such a port from this
 // screen would strand its radio. They still round-trip byte-for-byte through a save.
-const READ_ONLY_KINDS = new Set<TransportKind>(["nino-tnc-tcp", "tait-transparent"]);
+const READ_ONLY_KINDS = new Set<TransportKind>(["nino-tnc-tcp", "tait-transparent", "ofdm-fm"]);
 
 // What the ENGINE does with an unset (null) block - shown as placeholders so an operator can see
 // what a blank field means without the editor having to write a value to say it. AX.25:
@@ -157,6 +157,8 @@ function transportDesc(t: TransportConfig, ninoModes: NinoMode[] = NINO_MODES): 
         : t.device ?? "(unbound)";
       return `${bind}${t.baud ? ` @ ${t.baud}` : ""}`;
     }
+    case "ofdm-fm":
+      return `${t.device}${t.occupiedBandwidthKhz ? ` · ${t.occupiedBandwidthKhz} kHz cap` : ""}`;
   }
 }
 
