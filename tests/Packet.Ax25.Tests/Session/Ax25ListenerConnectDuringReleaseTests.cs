@@ -163,8 +163,8 @@ public sealed class Ax25ListenerConnectDuringReleaseTests
 
         var dial = b.ConnectAsync(CallA, CallB, extended: true, preConnectXidNegotiatesSrej: false);
 
-        // Hold the release's final transition between its DL-ERROR and its DL-DISCONNECT for
-        // several of the dial's 25 ms polls, then let A be heard again and the release finish.
+        // Hold the release's final transition between its DL-ERROR and its DL-DISCONNECT until
+        // the dial has started to wait, then let A be heard again and the release finish.
         await Task.Run(() => inGiveUp.Wait(TimeSpan.FromSeconds(10))).WithTimeout(TimeSpan.FromSeconds(15));
         onB.CurrentState.Should().Be("Disconnected", "the state moves on before the transition's signals are raised");
         wire.DropAToB = false;

@@ -1453,6 +1453,12 @@ Most recent first. Format:
 What changed, why, where to look for details.
 ```
 
+### 2026-12-06 - Ax25Listener dials on the listener's clock (plan-962 A1)
+
+`Ax25Listener.ConnectAsync` waited for DL-CONNECT-confirm by polling the session's signal queue with a real `Task.Delay(25)`, and the wait for a previous link to that peer to finish releasing (packet.net#844) polled the session's settled state the same way. Both now complete from the signal the session already offers: the dial takes a wake-up on the queue before draining it, so a confirm that lands between the drain and the wait cannot be missed, and the release wait wakes on the session's `TransitionFired` and then reads the settled state, which blocks until the release's dispatch is over. The two backstops stay: the connect's `(N2+1) x T1V` and the release's `(N2+1) x (2 x T1V + 125 x N2)`, both on the listener's `TimeProvider`, so a consumer's `FakeTimeProvider` can drive a whole dial. The pre-connect XID probe already waited on that clock and is unchanged.
+
+No public surface moves - the workspace and waiter plumbing are private to the listener's cached session - so there is no TS parity entry and no setting. New `Ax25ListenerDialClockTests`: a connect confirms with the fake clock never moving, an unanswered connect ends when the fake clock reaches its budget, a cancelled dial ends at once, a dial waiting for a release completes from the release's signal with the clock never moving, a released dial ends on the clock, and a source test that every `Task.Delay(` left in `Ax25Listener.cs` passes the listener's `timeProvider` (on unmodified main that last one fails and the other five pass, so the source test is the proof of the mechanism). Suites on precision3660-wsl, one project at a time, `Category!=HardwareLoop&Category!=Interop`: 5363 passed, 0 failed, 47 skipped across 15 projects; `Packet.Interop.Tests` has no non-interop test.
+
 ### 2026-12-06 - pdn-soundmodem 0.43.0 -> 0.109.0 (plan-962 A0)
 
 The node's `pdn-soundmodem` pin moves 66 releases, on its own. Central package management refuses the downgrade its dependency floors imply, so `M0LTE.Ardop` moves 0.4.0 -> 0.6.0 and `System.IO.Ports` 10.0.11 -> 10.0.15 with it; nothing else changes.

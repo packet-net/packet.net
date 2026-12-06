@@ -153,6 +153,52 @@ public sealed partial class Ax25Listener : IAsyncDisposable
             }
         }
 
+        // Wake-up edge for a dial parked on the queue above. The queue is the rendezvous;
+        // this only says that something arrived, so a dial takes no timer of its own while
+        // it waits (packet-net/packet.net#963 item 3). One waiter per drain, completed on
+        // the next offer; a dial that leaves early leaves its waiter behind, so
+        // DrainSignals clears them too.
+        private readonly object signalWaitGate = new();
+        private List<TaskCompletionSource<bool>> signalWaiters = new();
+
+        /// <summary>
+        /// Register to be woken by the next upward signal offered to this session. Take this
+        /// <b>before</b> draining: a signal offered after the call completes the wait, and one
+        /// offered before it is already in the queue, so none can slip between the two.
+        /// </summary>
+        public Task<bool> WaitForSignalAsync()
+        {
+            var waiter = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            lock (signalWaitGate)
+            {
+                signalWaiters.Add(waiter);
+            }
+            return waiter.Task;
+        }
+
+        private void WakeSignalWaiters()
+        {
+            List<TaskCompletionSource<bool>>? waking = null;
+            lock (signalWaitGate)
+            {
+                if (signalWaiters.Count != 0)
+                {
+                    waking = signalWaiters;
+                    signalWaiters = new();
+                }
+            }
+
+            if (waking is null)
+            {
+                return;
+            }
+
+            foreach (var waiter in waking)
+            {
+                waiter.TrySetResult(true);
+            }
+        }
+
         /// <summary>
         /// Offer an upward signal to a waiting dial. A no-op unless a dial is armed;
         /// DL-DATA indications are never queued (ConnectAsync only looks for the
@@ -163,12 +209,17 @@ public sealed partial class Ax25Listener : IAsyncDisposable
             if (Volatile.Read(ref connectWaiters) > 0 && signal is not DataLinkDataIndication)
             {
                 Signals.Enqueue(signal);
+                WakeSignalWaiters();
             }
         }
 
         private void DrainSignals()
         {
             while (Signals.TryDequeue(out _)) { }
+
+            // Nothing is left for anyone to find: complete any parked dial so it re-checks
+            // (and finds no dial armed), rather than holding a waiter for the session's life.
+            WakeSignalWaiters();
         }
 
         /// <summary>
@@ -517,10 +568,37 @@ public sealed partial class Ax25Listener : IAsyncDisposable
             (n2 + 1) * ((2 * cached.Session.Context.T1V.TotalMilliseconds) + (125 * n2)));
         using var budgetCts = new CancellationTokenSource(budget, timeProvider);
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct, budgetCts.Token);
+
+        // Complete from the release's own transitions rather than polling the state on a
+        // timer (packet-net/packet.net#963 item 3): every transition out of AwaitingRelease
+        // fires TransitionFired once its actions have run, including the DISC retries that
+        // leave it in place. The handler runs inside the session's dispatch, so it only
+        // completes the wait; the settled state is read here, on this thread, and blocks
+        // until that dispatch is over (the #844 gap).
         while (cached.Session.SettledState == "AwaitingRelease" && !cts.IsCancellationRequested)
         {
-            try { await Task.Delay(25, cts.Token).ConfigureAwait(false); }
-            catch (OperationCanceledException) { break; }
+            var moved = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            EventHandler<TransitionSpec> onTransition = (_, _) => moved.TrySetResult(true);
+            cached.Session.TransitionFired += onTransition;
+            try
+            {
+                // Subscribed before this check, so a release that finished in between is seen
+                // here rather than waited out to the budget.
+                if (cached.Session.SettledState != "AwaitingRelease")
+                {
+                    break;
+                }
+
+                await moved.Task.WaitAsync(cts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+            finally
+            {
+                cached.Session.TransitionFired -= onTransition;
+            }
         }
 
         ct.ThrowIfCancellationRequested();
@@ -702,22 +780,27 @@ public sealed partial class Ax25Listener : IAsyncDisposable
 
         while (!cts.IsCancellationRequested)
         {
+            // Take the wake-up before draining (packet-net/packet.net#963 item 3): a signal
+            // offered after the drain completes it, and one offered before is already in the
+            // queue, so a confirm can land between the two without being missed. Only the
+            // budget above is timed, and that is on the listener's clock.
+            var wake = cached.WaitForSignalAsync();
             if (DrainForConfirm() is { } connected)
             {
                 return connected;
             }
 
-            try { await Task.Delay(25, cts.Token).ConfigureAwait(false); }
+            try { await wake.WaitAsync(cts.Token).ConfigureAwait(false); }
             catch (OperationCanceledException) { break; }
         }
 
         // An explicit caller-cancel is a cancellation, not a timeout - honour it first.
         ct.ThrowIfCancellationRequested();
 
-        // Final drain before declaring failure: a DL-CONNECT-confirm enqueued in
-        // the last poll window - after the loop's inner drain, as the budget
-        // expired and Task.Delay was cancelled - would otherwise be lost to a
-        // spurious timeout even though the connect actually succeeded.
+        // Final drain before declaring failure: a DL-CONNECT-confirm offered in the last
+        // window - after the loop's inner drain, as the budget expired and the wait was
+        // cancelled - would otherwise be lost to a spurious timeout even though the connect
+        // actually succeeded.
         if (DrainForConfirm() is { } lateConfirm)
         {
             return lateConfirm;
