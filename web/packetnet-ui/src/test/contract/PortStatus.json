@@ -29,7 +29,10 @@
         "t1Seconds": 30,
         "pathState": "unknown"
       }
-    ]
+    ],
+    "ignoredSettingsCount": 3,
+    "audioLostCount": 0,
+    "burstsDropped": 1
   },
   {
     "id": "uhf-2",
@@ -42,7 +45,10 @@
     "degraded": [],
     "since": "2026-08-17T12:00:00+00:00",
     "channelBusy": null,
-    "ofdmFmLinks": null
+    "ofdmFmLinks": null,
+    "ignoredSettingsCount": null,
+    "audioLostCount": null,
+    "burstsDropped": null
   },
   {
     "id": "link-dn",
@@ -55,7 +61,10 @@
     "degraded": [],
     "since": "2026-08-17T12:00:00+00:00",
     "channelBusy": true,
-    "ofdmFmLinks": null
+    "ofdmFmLinks": null,
+    "ignoredSettingsCount": null,
+    "audioLostCount": null,
+    "burstsDropped": null
   },
   {
     "id": "hf-300",
@@ -70,6 +79,9 @@
     ],
     "since": "2026-08-17T12:00:00+00:00",
     "channelBusy": null,
-    "ofdmFmLinks": null
+    "ofdmFmLinks": null,
+    "ignoredSettingsCount": null,
+    "audioLostCount": null,
+    "burstsDropped": null
   }
 ]

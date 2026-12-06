@@ -159,7 +159,9 @@ The port's `ax25:`, `kiss:`, `profile:` and `link:` blocks are ignored: the stac
 runs the modem's own starting values (T1 30 s, T2 1 s, T3 120 s, N2 10, K 1,
 N1 256, extended connect, no pre-connect XID), and the per-link settings follow
 what the modem reports about each link. A config reseed does not put configured
-timings back.
+timings back. Each setting that is set and ignored is named once per port per
+start in the log, in the modem's words (`ofdm-fm vhf: frack ignored, set by the
+modem`), and the count is on the port's status as `ignoredSettingsCount`.
 
 The station transmits as the node callsign without its SSID, and identifies in
 band every fifteen minutes of activity. The node does not send audible Morse. The
@@ -172,7 +174,9 @@ Each link's window and acknowledgement timer follow what the modem reports for i
 and the node logs one line per change (`ofdm-fm vhf: M0LTE-1 to GB7WIN: window 8,
 T1 6.4 s`) and one per T1 expiry with the retry count and path state. The port's
 status carries one row per link: the rate each way, the window, T1 and path state,
-shown on the Ports screen and in `GET /api/v1/ports` as `ofdmFmLinks`.
+shown on the Ports screen and in `GET /api/v1/ports` as `ofdmFmLinks`. It also
+carries the station's loss counters, `audioLostCount` and `burstsDropped` (rising
+means the machine is behind the audio), and `ignoredSettingsCount`.
 
 ## Node-level services
 

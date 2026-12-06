@@ -1522,7 +1522,8 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
             ? new OfdmFmLinkMonitor(
                 port.Id,
                 ofdmTransport.Tuning,
-                loggerFactory.CreateLogger($"ofdm-fm.{port.Id}"))
+                loggerFactory.CreateLogger($"ofdm-fm.{port.Id}"),
+                ofdmTransport.Station)
             : null;
         Ax25SessionParameters parameters = SessionParametersFor(port);
         var options = BuildListenerOptions(
@@ -1682,6 +1683,21 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
 
         // Hoist the callsign too (CA1873) - endpointText is the one declared above.
         var callText = myCall.ToString();
+
+        // An ofdm-fm port ignores the operator's ax25:, kiss:, profile: and link: blocks: the
+        // station owns the link (plan-962 A6, story 2.7). Say each ignored setting once per port
+        // per start, in the daemon's words, so a value that does nothing is not silently believed
+        // to work. Here, not at the top of bring-up, so a port that keeps failing to open does not
+        // repeat the same lines on every retry; the status projection counts them meanwhile.
+        if (modemOwned)
+        {
+            ILogger ofdmLogger = loggerFactory.CreateLogger($"ofdm-fm.{port.Id}");
+            foreach (string line in NodeConfigWarnings.IgnoredOnOfdmFm(port))
+            {
+                LogOfdmFmLine(ofdmLogger, line);
+            }
+        }
+
         LogPortUp(port.Id, callText, endpointText);
 
         // Serving. A port that lost a non-data-path component on the way up (radio, rig, the
@@ -2352,6 +2368,11 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Port {Id} up as {Callsign} on {Endpoint}.")]
     private partial void LogPortUp(string id, string callsign, string endpoint);
+
+    // One ignored setting on an ofdm-fm port (plan-962 A6). The text is the daemon's own
+    // sentence, port prefix included, and goes on the port's ofdm-fm.<id> category.
+    [LoggerMessage(Level = LogLevel.Warning, Message = "{Message}")]
+    private static partial void LogOfdmFmLine(ILogger logger, string message);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Port {Id} down.")]
     private partial void LogPortDown(string id);

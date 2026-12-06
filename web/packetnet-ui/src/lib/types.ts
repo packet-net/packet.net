@@ -628,6 +628,16 @@ export interface PortStatus {
    *  the window and timer the tuner applied, and the path state. Absent/null for every
    *  other kind (plan-962 A5). */
   ofdmFmLinks?: OfdmFmLinkStatus[] | null;
+  /** How many settings in the port's ax25:/kiss:/profile:/link: blocks the station ignores
+   *  (each one is logged once per port per start). Known while the port is down too.
+   *  Absent/null for every other kind (plan-962 A6). */
+  ignoredSettingsCount?: number | null;
+  /** Times the audio device reported lost audio to the ofdm-fm station; null unless that port
+   *  is serving. Rising means the station's clock slipped and its timers run late. */
+  audioLostCount?: number | null;
+  /** Bursts the ofdm-fm station dropped because its decode queue was behind the audio; null
+   *  unless that port is serving. Rising means loss. */
+  burstsDropped?: number | null;
 }
 
 /** One link on an ofdm-fm port: the modem's rate each way, the window and T1 the port's

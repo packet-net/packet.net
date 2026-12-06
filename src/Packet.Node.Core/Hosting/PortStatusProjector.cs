@@ -61,6 +61,14 @@ public static class PortStatusProjector
         // timer last applied and the modem's path state (plan-962 A5). Null for every other kind.
         IReadOnlyList<OfdmFmLinkStatus>? ofdmLinks = running is { IsAlive: true } ? running.OfdmFm?.Links() : null;
 
+        // The rest of an ofdm-fm port's own figures (plan-962 A6): the ignored-settings count,
+        // which is a fact about the config and so known while the port is down too, and the
+        // station's two loss counters, which exist only while it is serving. Null elsewhere.
+        bool ofdmFm = port.Transport is OfdmFmTransportConfig;
+        int? ignoredSettings = ofdmFm ? NodeConfigWarnings.IgnoredOnOfdmFm(port).Count : null;
+        long? audioLost = running is { IsAlive: true } ? running.OfdmFm?.AudioLostCount : null;
+        long? burstsDropped = running is { IsAlive: true } ? running.OfdmFm?.BurstsDropped : null;
+
         return new PortStatus(
             Id: port.Id,
             Enabled: port.Enabled,
@@ -76,7 +84,10 @@ public static class PortStatusProjector
             Degraded: health.Degraded,
             Since: health.Since,
             ChannelBusy: running is { IsAlive: true } ? running.CarrierSense?.ChannelBusy : null,
-            OfdmFmLinks: ofdmLinks);
+            OfdmFmLinks: ofdmLinks,
+            IgnoredSettingsCount: ignoredSettings,
+            AudioLostCount: audioLost,
+            BurstsDropped: burstsDropped);
     }
 
     /// <summary>
