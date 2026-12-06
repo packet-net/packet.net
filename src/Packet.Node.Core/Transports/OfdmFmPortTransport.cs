@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using M0LTE.OfdmFm;
 using M0LTE.Radio.Audio;
 using Packet.Ax25.Transport;
@@ -23,13 +24,18 @@ namespace Packet.Node.Core.Transports;
 /// <para><b>Identity.</b> The station only listens until <see cref="SetIdentity"/> accepts a
 /// callsign; a send before that faults with the station's <c>NoIdentityException</c> and keys
 /// nothing. The callsign is the licence callsign, not an address, so the SSID is dropped by the
-/// caller.</para>
+/// caller. A callsign change is a different station, so the port is restarted.</para>
+/// <para><b>Identification.</b> In band only: the node does not send audible Morse, so the
+/// station's Morse interval is forced to zero here whatever the caller's options say. The time of
+/// the last identification is kept in an <see cref="IdentificationNote"/> under
+/// <c>ofdm-fm/</c> in the node's states directory, read before the station is built (so a node
+/// restarted inside the interval does not identify again) and written when the station starts one,
+/// off the host's thread.</para>
 /// <para><b>Threads.</b> The station raises its events on the receive thread inside its lock. The
 /// frame port and the AX.25 transport follow the pdn-soundmodem rule that a handler only copies
-/// what it was given and never calls the host; this class adds no handler of its own beyond what
-/// those two install.</para>
+/// what it was given and never calls the host; this class's handlers do the same.</para>
 /// </remarks>
-public sealed class OfdmFmPortTransport : IAx25Transport, ITxCompletionTransport
+public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionTransport
 {
     /// <summary>The station's DSP and audio rate, fixed by the modem.</summary>
     public const int SampleRate = 48_000;
@@ -37,13 +43,24 @@ public sealed class OfdmFmPortTransport : IAx25Transport, ITxCompletionTransport
     /// <summary>The station's sub-channel on its channel. A port has the channel to itself.</summary>
     private const int SubChannel = 0;
 
+    /// <summary>Test seam: where <see cref="OpenAsync(OfdmFmTransportConfig, string?, string?, TimeProvider?, ILogger?, CancellationToken)"/>
+    /// gets its device. Null: the real prepared ALSA or Flex open. A test sets a fake here and
+    /// calls the public open, so the whole production path is exercised - including the choice of
+    /// a host that has not been started, which the constructor starts once.</summary>
+    internal static Func<OfdmFmTransportConfig, TimeProvider?, CancellationToken, Task<SoundModemChannelHost>>? DeviceOpener { get; set; }
+
     private readonly SoundModemChannelHost _channelHost;
     private readonly OfdmFmStationHost _host;
     private readonly OfdmFmFramePort _port;
     private readonly OfdmFmAx25Transport _frames;
     private readonly OfdmFmLinkTuning _tuning;
+    private readonly IdentificationNote? _note;
+    private readonly string _endpoint;
+    private readonly ILogger? _logger;
     private readonly TimeProvider _time;
     private readonly Lock _gate = new();
+    private readonly TaskCompletionSource<DateTimeOffset> _noteWritten =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
     private bool _disposed;
 
     /// <summary>
@@ -55,18 +72,34 @@ public sealed class OfdmFmPortTransport : IAx25Transport, ITxCompletionTransport
     /// <param name="ptt">The transmitter's keying line.</param>
     /// <param name="timeProvider">The clock the station, the channel and the frame times use. Null:
     /// the system's.</param>
-    /// <param name="options">Station settings. The transport sets the clock and the sub-channel;
-    /// everything else is the caller's.</param>
+    /// <param name="options">Station settings. The transport sets the clock, the sub-channel and
+    /// the Morse off; everything else is the caller's.</param>
     /// <param name="random">The station's source of random choices. Null: a fresh unseeded one. A
     /// test passes a seeded one.</param>
+    /// <param name="callsign">The station's callsign, base only, for the identification note. Null:
+    /// no note is kept.</param>
+    /// <param name="stateDirectory">The states directory the note lives under. Null: the process's
+    /// working directory, which is the node's state directory on the packaged service.</param>
+    /// <param name="logger">Where a refused frame and a failed note write are said. Null: nowhere.</param>
     public OfdmFmPortTransport(
         IAudioInput input,
         IAudioOutput output,
         IPttControl ptt,
         TimeProvider? timeProvider = null,
         OfdmFmStationHostOptions? options = null,
-        Random? random = null)
-        : this(SoundModemChannelHost.Prepare(SampleRate, input, output, ptt, timeProvider), timeProvider, options, random)
+        Random? random = null,
+        string? callsign = null,
+        string? stateDirectory = null,
+        ILogger? logger = null)
+        : this(
+            SoundModemChannelHost.Prepare(SampleRate, input, output, ptt, timeProvider),
+            timeProvider,
+            options,
+            random,
+            callsign,
+            device: "test",
+            stateDirectory,
+            logger)
     {
     }
 
@@ -76,11 +109,26 @@ public sealed class OfdmFmPortTransport : IAx25Transport, ITxCompletionTransport
         SoundModemChannelHost channelHost,
         TimeProvider? timeProvider,
         OfdmFmStationHostOptions? options,
-        Random? random)
+        Random? random,
+        string? callsign,
+        string device,
+        string? stateDirectory,
+        ILogger? logger)
     {
         ArgumentNullException.ThrowIfNull(channelHost);
         _channelHost = channelHost;
         _time = timeProvider ?? TimeProvider.System;
+        _logger = logger;
+        _endpoint = $"ofdm-fm:{device}";
+        _note = callsign is { Length: > 0 }
+            ? new IdentificationNote(
+                Path.Combine(
+                    stateDirectory ?? Directory.GetCurrentDirectory(),
+                    "ofdm-fm",
+                    IdentificationNote.FileName(callsign, device)),
+                _time,
+                Say)
+            : null;
 
         OfdmFmStationHost? host = null;
         OfdmFmLinkTuning? tuning = null;
@@ -90,7 +138,7 @@ public sealed class OfdmFmPortTransport : IAx25Transport, ITxCompletionTransport
         {
             // The tuning goes before the frame port and the transport, so the timer for a burst is
             // set before the port's report of that burst completes the send the stack awaits.
-            host = new OfdmFmStationHost(channelHost.Channel, random ?? new Random(), Settings(options, _time));
+            host = new OfdmFmStationHost(channelHost.Channel, random ?? new Random(), Settings(options, _time, _note));
             tuning = new OfdmFmLinkTuning(host);
             port = OfdmFmFramePort.Attach(channelHost.Channel, SubChannel, host);
             frames = new OfdmFmAx25Transport(port, host, channelHost.Channel, SubChannel, _time);
@@ -114,31 +162,90 @@ public sealed class OfdmFmPortTransport : IAx25Transport, ITxCompletionTransport
         _tuning = tuning!;
         _port = port!;
         _frames = frames!;
+        _host.IdentificationStarted += OnIdentificationStarted;
+        _frames.Refused += OnRefused;
     }
 
     /// <summary>
     /// Opens an <c>ofdm-fm</c> port's audio device (ALSA) and starts the station over it. The
     /// capture rate is fixed at 48 kHz, which is what the modem runs at.
     /// </summary>
-    public static async Task<OfdmFmPortTransport> OpenAsync(
+    /// <param name="config">The port's settings.</param>
+    /// <param name="callsign">The node callsign, base only. Null: the station listens only, as a
+    /// program that has not given it an identity.</param>
+    /// <param name="stateDirectory">The states directory the identification note lives under.
+    /// Null: the process's working directory.</param>
+    /// <param name="timeProvider">The clock the station and the note use. Null: the system's.</param>
+    /// <param name="logger">Where a refused frame and a failed note write are said.</param>
+    /// <param name="cancellationToken">Cancels the device open.</param>
+    /// <remarks>A failure during construction releases the audio device. The constructor owns it
+    /// from the moment it is built, so it must not be disposed here as well. The device open
+    /// returns a host that has NOT been started: the transport finishes its own construction first
+    /// and then starts the pumps once, so the host never sees a second start.</remarks>
+    public static Task<OfdmFmPortTransport> OpenAsync(
         OfdmFmTransportConfig config,
+        string? callsign = null,
+        string? stateDirectory = null,
         TimeProvider? timeProvider = null,
+        ILogger? logger = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(config);
-        SoundModemChannelHost channel = await SoundModemChannelHost
-            .OpenAsync(config.Device, SampleRate, SampleRate, config.Ptt, flex: null, flexPacketBuffer: 0, cancellationToken, timeProvider)
-            .ConfigureAwait(false);
-        try
+        return OpenAsync(
+            config,
+            callsign,
+            stateDirectory,
+            timeProvider,
+            logger,
+            token => DeviceOpener is { } opener
+                ? opener(config, timeProvider, token)
+                : SoundModemChannelHost.PrepareAsync(
+                    config.Device,
+                    SampleRate,
+                    SampleRate,
+                    config.Ptt,
+                    flex: null,
+                    flexPacketBuffer: 0,
+                    token,
+                    timeProvider),
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// The open path with its device-open seam exposed, so a test can drive the real
+    /// OpenAsync-and-constructor path through a fake audio device: the seam returns a prepared
+    /// (not started) channel host, exactly as the device open does.
+    /// </summary>
+    private static async Task<OfdmFmPortTransport> OpenAsync(
+        OfdmFmTransportConfig config,
+        string? callsign,
+        string? stateDirectory,
+        TimeProvider? timeProvider,
+        ILogger? logger,
+        Func<CancellationToken, Task<SoundModemChannelHost>> prepareChannel,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(prepareChannel);
+        SoundModemChannelHost channel = await prepareChannel(cancellationToken).ConfigureAwait(false);
+
+        var transport = new OfdmFmPortTransport(
+            channel,
+            timeProvider,
+            new OfdmFmStationHostOptions { OccupiedBandwidthKhz = config.OccupiedBandwidthKhz },
+            random: null,
+            callsign,
+            config.Device,
+            stateDirectory,
+            logger);
+
+        if (callsign is { Length: > 0 } && transport.SetIdentity(callsign) != IdentityResult.Accepted)
         {
-            var options = new OfdmFmStationHostOptions { OccupiedBandwidthKhz = config.OccupiedBandwidthKhz };
-            return new OfdmFmPortTransport(channel, timeProvider, options, random: null);
+            await transport.DisposeAsync().ConfigureAwait(false);
+            throw new InvalidOperationException($"the station refused the callsign {callsign}");
         }
-        catch
-        {
-            await channel.DisposeAsync().ConfigureAwait(false);
-            throw;
-        }
+
+        return transport;
     }
 
     /// <summary>The channel the station listens on, for a test that sets the access parameters or
@@ -157,13 +264,24 @@ public sealed class OfdmFmPortTransport : IAx25Transport, ITxCompletionTransport
     /// wiring lands (plan-962 A5); the node reads it from outside a host event.</summary>
     internal OfdmFmLinkTuning Tuning => _tuning;
 
+    /// <summary>The identification note, for a test. Null when the transport was built without a
+    /// callsign. Not part of the port's surface.</summary>
+    internal IdentificationNote? Note => _note;
+
+    /// <summary>Completes when the note has been written, with the time written. A test waits on
+    /// this instead of polling the file. Never completes when there is no note. Not part of the
+    /// port's surface.</summary>
+    internal Task<DateTimeOffset> NoteWritten => _noteWritten.Task;
+
     /// <summary>
-    /// The station's settings with this transport's clock and sub-channel forced. The station's
-    /// options are a class and not a record, so every setting is copied by hand: a setting added
-    /// to <see cref="OfdmFmStationHostOptions"/> must be added here too, or a caller's value is
+    /// The station's settings with this transport's clock and sub-channel forced, the Morse
+    /// switched off, and the last identification time read from the note. The station's options
+    /// are a class and not a record, so every setting is copied by hand: a setting added to
+    /// <see cref="OfdmFmStationHostOptions"/> must be added here too, or a caller's value is
     /// silently lost.
     /// </summary>
-    private static OfdmFmStationHostOptions Settings(OfdmFmStationHostOptions? options, TimeProvider time)
+    private static OfdmFmStationHostOptions Settings(
+        OfdmFmStationHostOptions? options, TimeProvider time, IdentificationNote? note)
     {
         options ??= new OfdmFmStationHostOptions();
         return new OfdmFmStationHostOptions
@@ -176,13 +294,49 @@ public sealed class OfdmFmPortTransport : IAx25Transport, ITxCompletionTransport
             MorseWordsPerMinute = options.MorseWordsPerMinute,
             MorseAmplitude = options.MorseAmplitude,
             BurstLevelDb = options.BurstLevelDb,
-            LastIdentification = options.LastIdentification,
-            LastMorseIdentification = options.LastMorseIdentification,
+            LastIdentification = note?.Read() ?? options.LastIdentification,
+            LastMorseIdentification = null,
             IdentificationInterval = options.IdentificationInterval,
-            MorseIdentificationInterval = options.MorseIdentificationInterval,
+            // In band only. The node never sends audible Morse, whatever a caller's options ask
+            // for: zero is the host's own switch for it.
+            MorseIdentificationInterval = TimeSpan.Zero,
             TimeProvider = time,
             OccupiedBandwidthKhz = options.OccupiedBandwidthKhz,
         };
+    }
+
+    private void OnIdentificationStarted(DateTimeOffset when)
+    {
+        IdentificationNote? note = _note;
+        if (note is null)
+        {
+            return;
+        }
+
+        // Raised inside the host's lock on the receive thread. The note is a small file write, so
+        // it goes to the pool rather than holding the station while the disk turns. The test seam
+        // completes only after the write has finished.
+        _ = Task.Run(() =>
+        {
+            note.Write(when);
+            _noteWritten.TrySetResult(when);
+        });
+    }
+
+    private void OnRefused(string reason)
+    {
+        if (_logger is not null)
+        {
+            LogRefused(_logger, _endpoint, reason);
+        }
+    }
+
+    private void Say(string message)
+    {
+        if (_logger is not null)
+        {
+            LogLine(_logger, message);
+        }
     }
 
     /// <summary>
@@ -218,12 +372,21 @@ public sealed class OfdmFmPortTransport : IAx25Transport, ITxCompletionTransport
             _disposed = true;
         }
 
-        // The stack's side first (it unsubscribes from the host), then the port, the tuning and the
-        // station, and the audio device last: the transmitter may still be keyed until it stops.
+        // Unsubscribe before the things that raise them go, then the stack's side (it unsubscribes
+        // from the host), the port, the tuning and the station, and the audio device last: the
+        // transmitter may still be keyed until it stops.
+        _host.IdentificationStarted -= OnIdentificationStarted;
+        _frames.Refused -= OnRefused;
         await _frames.DisposeAsync().ConfigureAwait(false);
         _port.Dispose();
         _tuning.Dispose();
         _host.Dispose();
         await _channelHost.DisposeAsync().ConfigureAwait(false);
     }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "ofdm-fm {Endpoint}: refused a frame: {Reason}")]
+    private static partial void LogRefused(ILogger logger, string endpoint, string reason);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "{Message}")]
+    private static partial void LogLine(ILogger logger, string message);
 }

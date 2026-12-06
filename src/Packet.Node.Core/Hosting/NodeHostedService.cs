@@ -44,6 +44,10 @@ public sealed partial class NodeHostedService : BackgroundService
     private readonly Rigs.RigTelemetry rigTelemetry;
     private readonly Rigs.IRigControlFactory? rigFactory;
     private readonly BeaconService beacons;
+    // The node's writable state directory (DI passes where pdn.db lives). Per-port persistent
+    // files that are not in the database live under it; null in older tests, which then fall back
+    // to the process working directory.
+    private readonly NodeStateDirectory? stateDirectory;
     // Optional over-RF sysop dependencies (DI passes the registered user store + TOTP
     // verifier). Null in older tests / a node without them - the console then has no SYSOP
     // capability (the default-off contract). The SysopContext is assembled once at start.
@@ -83,10 +87,12 @@ public sealed partial class NodeHostedService : BackgroundService
         PeerCapabilityCache? capabilityCache = null,
         Heard.HeardLog? heardLog = null,
         HeadEnd.IHeadEndDiscovery? headEndDiscovery = null,
-        Rigs.IRigControlFactory? rigFactory = null)
+        Rigs.IRigControlFactory? rigFactory = null,
+        NodeStateDirectory? stateDirectory = null)
     {
         this.config = config ?? throw new ArgumentNullException(nameof(config));
         this.headEndDiscovery = headEndDiscovery;
+        this.stateDirectory = stateDirectory;
         // Optional rig-control factory seam: DI-registered fakes (integration tests) flow
         // through to the port supervisor; null lets the supervisor use the production factory.
         this.rigFactory = rigFactory;
@@ -217,7 +223,7 @@ public sealed partial class NodeHostedService : BackgroundService
         var host = new ApplicationHost(config, loggerFactory, appPackages);
         applicationHost = host;
 
-        supervisor = new PortSupervisor(config, transportFactory, timeProvider, loggerFactory, netRom, telemetry, beacons, sysopContext, applicationHost, capabilityCache, radioFactory: null, headEndDiscovery: headEndDiscovery, rigFactory: rigFactory, rigTelemetry: rigTelemetry, heardLog: heardLog);
+        supervisor = new PortSupervisor(config, transportFactory, timeProvider, loggerFactory, netRom, telemetry, beacons, sysopContext, applicationHost, capabilityCache, radioFactory: null, headEndDiscovery: headEndDiscovery, rigFactory: rigFactory, rigTelemetry: rigTelemetry, heardLog: heardLog, stateDirectory: stateDirectory?.Path);
         // The supervisor IS the live app-callsign registry; wire it back into the host now it exists
         // so a bare command verb reaches a self-deriving app that bound a non-PDN_APP_CALLSIGN SSID
         // (packet.net#476). Built after the host (its per-connection consoles need the host), so this

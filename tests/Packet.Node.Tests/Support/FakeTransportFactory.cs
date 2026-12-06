@@ -23,7 +23,11 @@ public sealed class FakeTransportFactory : ITransportFactory
     private readonly ConcurrentDictionary<string, TaskCompletionSource> stalls = new();
     private readonly HashSet<string> exclusive = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, byte> leased = new(StringComparer.Ordinal);
+    private readonly ConcurrentQueue<TransportOpenContext> contexts = new();
     private int stalledOpens;
+
+    /// <summary>Every identity context an open was given, in order.</summary>
+    public IReadOnlyList<TransportOpenContext> Contexts => contexts.ToArray();
 
     /// <summary>Supply the transport(s) an endpoint will receive, in order.
     /// The key is the transport's <c>DescribeEndpoint()</c> (e.g.
@@ -102,8 +106,7 @@ public sealed class FakeTransportFactory : ITransportFactory
         TimeProvider? timeProvider = null,
         HeadEndDeviceResolver? headEndResolver = null,
         CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(transport);
+    {        ArgumentNullException.ThrowIfNull(transport);
         var key = transport.DescribeEndpoint();
         if (stalls.TryGetValue(key, out var gate))
         {
@@ -136,6 +139,21 @@ public sealed class FakeTransportFactory : ITransportFactory
         throw new InvalidOperationException(
             $"FakeTransportFactory has no transport registered for endpoint '{key}'. " +
             "Register it with Provide(endpoint, transport).");
+    }
+
+    /// <summary>The identity-aware overload: the node supplies the callsign and states directory at
+    /// bring-up. Recorded so a test can prove what the ofdm-fm port was given, then the open is
+    /// the same as the plain one.</summary>
+    public Task<IAx25Transport> CreateAsync(
+        TransportConfig transport,
+        TransportOpenContext context,
+        TimeProvider? timeProvider = null,
+        HeadEndDeviceResolver? headEndResolver = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        contexts.Enqueue(context);
+        return CreateAsync(transport, timeProvider, headEndResolver, cancellationToken);
     }
 }
 

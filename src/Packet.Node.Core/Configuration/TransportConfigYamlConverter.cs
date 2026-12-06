@@ -78,7 +78,7 @@ public sealed class TransportConfigYamlConverter : IYamlTypeConverter
         if (!fields.TryGetValue("kind", out var kind) || string.IsNullOrWhiteSpace(kind))
         {
             throw new YamlException(start, start, "a transport must declare a 'kind' (one of: " +
-                $"{TransportKinds.SerialKiss}, {TransportKinds.NinoTnc}, {TransportKinds.NinoTncTcp}, {TransportKinds.KissTcp}, {TransportKinds.Axudp}, {TransportKinds.AxudpMultipoint}, {TransportKinds.TaitTransparent}, {TransportKinds.SoundModem}).");
+                $"{TransportKinds.SerialKiss}, {TransportKinds.NinoTnc}, {TransportKinds.NinoTncTcp}, {TransportKinds.KissTcp}, {TransportKinds.Axudp}, {TransportKinds.AxudpMultipoint}, {TransportKinds.TaitTransparent}, {TransportKinds.SoundModem}, {TransportKinds.OfdmFm}).");
         }
 
         return Normalise(kind) switch
@@ -133,6 +133,12 @@ public sealed class TransportConfigYamlConverter : IYamlTypeConverter
                 Ptt = fields.GetValueOrDefault("ptt") ?? "",
                 Flex = flex,
             },
+            "ofdmfm" => new OfdmFmTransportConfig
+            {
+                Device = fields.GetValueOrDefault("device") ?? "default",
+                Ptt = fields.GetValueOrDefault("ptt") ?? "",
+                OccupiedBandwidthKhz = NullableDouble(fields, "occupiedbandwidthkhz", start),
+            },
             "taittransparent" => new TaitTransparentTransportConfig
             {
                 Device = fields.GetValueOrDefault("device") ?? "",
@@ -148,7 +154,7 @@ public sealed class TransportConfigYamlConverter : IYamlTypeConverter
             },
             _ => throw new YamlException(start, start,
                 $"unknown transport kind '{kind}' (expected one of: " +
-                $"{TransportKinds.SerialKiss}, {TransportKinds.NinoTnc}, {TransportKinds.NinoTncTcp}, {TransportKinds.KissTcp}, {TransportKinds.Axudp}, {TransportKinds.AxudpMultipoint}, {TransportKinds.TaitTransparent}, {TransportKinds.SoundModem})."),
+                $"{TransportKinds.SerialKiss}, {TransportKinds.NinoTnc}, {TransportKinds.NinoTncTcp}, {TransportKinds.KissTcp}, {TransportKinds.Axudp}, {TransportKinds.AxudpMultipoint}, {TransportKinds.TaitTransparent}, {TransportKinds.SoundModem}, {TransportKinds.OfdmFm})."),
         };
     }
 
@@ -308,6 +314,18 @@ public sealed class TransportConfigYamlConverter : IYamlTypeConverter
                     EmitField(emitter, "mode", flex.Mode);
                     EmitField(emitter, "daxChannel", flex.DaxChannel);
                     emitter.Emit(new MappingEnd());
+                }
+                break;
+            case OfdmFmTransportConfig fm:
+                EmitField(emitter, "kind", fm.Kind);
+                EmitField(emitter, "device", fm.Device);
+                if (!string.IsNullOrWhiteSpace(fm.Ptt))
+                {
+                    EmitField(emitter, "ptt", fm.Ptt);
+                }
+                if (fm.OccupiedBandwidthKhz is { } occupied)
+                {
+                    EmitField(emitter, "occupiedBandwidthKhz", occupied.ToString(CultureInfo.InvariantCulture));
                 }
                 break;
             case TaitTransparentTransportConfig t:

@@ -42,6 +42,8 @@ public sealed class PortConfigValidator : AbstractValidator<PortConfig>
             RuleFor(p => (TaitTransparentTransportConfig)p.Transport).SetValidator(new TaitTransparentValidator()));
         When(p => p.Transport is SoundModemTransportConfig, () =>
             RuleFor(p => (SoundModemTransportConfig)p.Transport).SetValidator(new SoundModemValidator()));
+        When(p => p.Transport is OfdmFmTransportConfig, () =>
+            RuleFor(p => (OfdmFmTransportConfig)p.Transport).SetValidator(new OfdmFmValidator()));
 
         When(p => p.Ax25 is not null, () =>
             RuleFor(p => p.Ax25!).SetValidator(new Ax25ParamsValidator()));
@@ -733,7 +735,7 @@ public sealed class SoundModemValidator : AbstractValidator<SoundModemTransportC
 
     private static int DspRate(string mode) => ModemCatalog.DspRateFor(mode.ToLowerInvariant());
 
-    private static bool ValidPttSpec(string spec)
+    internal static bool ValidPttSpec(string spec)
     {
         if (string.IsNullOrWhiteSpace(spec))
         {
@@ -750,5 +752,37 @@ public sealed class SoundModemValidator : AbstractValidator<SoundModemTransportC
                 !string.IsNullOrWhiteSpace(device) && int.TryParse(gpio, out int pin) && pin is >= 1 and <= 8,
             _ => false,
         };
+    }
+}
+
+/// <summary>
+/// Validates an <see cref="OfdmFmTransportConfig"/>: an audio device, a parseable PTT spec, and -
+/// when set - an occupied-bandwidth cap no narrower than the station's narrowest burst.
+/// </summary>
+/// <remarks>
+/// The cap is the one modem setting the port carries. The station refuses a cap below
+/// <see cref="M0LTE.OfdmFm.Station.MinimumOccupiedBandwidthKhz"/> or a non-positive one at
+/// construction, which would fault the port at bring-up; refusing it as a config error says what
+/// to do instead.
+/// </remarks>
+public sealed class OfdmFmValidator : AbstractValidator<OfdmFmTransportConfig>
+{
+    public OfdmFmValidator()
+    {
+        RuleFor(t => t.Device)
+            .NotEmpty()
+            .WithMessage("ofdm-fm transport requires `device` (an ALSA device such as `default` or `plughw:1,0`).");
+
+        RuleFor(t => t.Ptt)
+            .Must(SoundModemValidator.ValidPttSpec)
+            .WithMessage("ofdm-fm `ptt` must be empty (VOX), `serial:<device>[:rts|:dtr]`, or `cm108:<hidraw>[:gpio]`.");
+
+        RuleFor(t => t.OccupiedBandwidthKhz!.Value)
+            .Must(khz => double.IsFinite(khz) && khz >= M0LTE.OfdmFm.Station.MinimumOccupiedBandwidthKhz)
+            .When(t => t.OccupiedBandwidthKhz.HasValue)
+            .WithMessage(t =>
+                $"ofdm-fm `occupiedBandwidthKhz` {t.OccupiedBandwidthKhz} is too narrow: the station's narrowest burst " +
+                $"occupies {M0LTE.OfdmFm.Station.MinimumOccupiedBandwidthKhz.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)} kHz. " +
+                "Set a wider cap, or leave it out for no cap.");
     }
 }

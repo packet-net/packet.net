@@ -55,6 +55,7 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
     private readonly TimeProvider timeProvider;
     private readonly ILoggerFactory loggerFactory;
     private readonly ILogger<PortSupervisor> logger;
+    private readonly string stateDirectory;
     private readonly NetRomService? netRom;
     private readonly NodeTelemetry? telemetry;
     private readonly BeaconService? beacons;
@@ -133,7 +134,8 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
         HeadEnd.IHeadEndDiscovery? headEndDiscovery = null,
         IRigControlFactory? rigFactory = null,
         RigTelemetry? rigTelemetry = null,
-        Heard.HeardLog? heardLog = null)
+        Heard.HeardLog? heardLog = null,
+        string? stateDirectory = null)
     {
         this.config = config ?? throw new ArgumentNullException(nameof(config));
         this.transportFactory = transportFactory ?? throw new ArgumentNullException(nameof(transportFactory));
@@ -161,6 +163,11 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
         this.capabilityCache = capabilityCache;
         // The same heard log the telnet/web/sysop consoles read, so MH works for RF and NET/ROM users (#933).
         this.heardLog = heardLog;
+        // The node's own writable state directory (the directory pdn.db lives in). Port-specific
+        // persistent state that is not in the database - the OFDM-FM identification notes - goes
+        // under it; a node built without one keeps them under the process's working directory,
+        // which is what the packaged unit's WorkingDirectory is.
+        this.stateDirectory = stateDirectory ?? Directory.GetCurrentDirectory();
         logger = this.loggerFactory.CreateLogger<PortSupervisor>();
         // Optional live telemetry: when present, each port that comes up has its
         // frame-trace tap subscribed (and unsubscribed on teardown) so the node's
@@ -1207,7 +1214,12 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
         // Resolve the port's named channel profile (if any) into effective AX.25 +
         // KISS params - explicit values win, the profile fills the gaps, no profile
         // = spec defaults. Opt-in tuning at the node-host layer (see ChannelProfiles).
-        var (effectiveAx25, effectiveKiss) = ChannelProfiles.Resolve(port);
+        var (_, effectiveKiss) = ChannelProfiles.Resolve(port);
+
+        // An ofdm-fm port's stack options are the modem's, not the operator's. The kind forces
+        // its listener options (OfdmFmLinkSettings) and skips the KISS-param apply, the pacing
+        // wrapper and the carrier-sense gate that a KISS-speaking transport takes.
+        bool modemOwned = port.Transport is OfdmFmTransportConfig;
 
         // Resolves a head-end-bound radio / nino-tnc-tcp transport (split-station topology) to its
         // raw TCP pipe via the head-end's inventory. Built from the LIVE head-end fleet so a
@@ -1224,7 +1236,7 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
         {
             try
             {
-                transport = await transportFactory.CreateAsync(port.Transport, timeProvider, headEndResolver, ct).ConfigureAwait(false);
+                transport = await transportFactory.CreateAsync(port.Transport, ContextFor(identity), timeProvider, headEndResolver, ct).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -1290,7 +1302,7 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
         // fire-and-forget. The wrapper owns the transport it wraps, so RunningPort.DisposeAsync
         // (which disposes Transport) tears the whole chain down. (See PacingKissModem +
         // KissParams.AckMode.)
-        if (effectiveKiss?.AckMode == true && transport is ITxCompletionTransport txCapable)
+        if (!modemOwned && effectiveKiss?.AckMode == true && transport is ITxCompletionTransport txCapable)
         {
             transport = new PacingKissModem(
                 txCapable,
@@ -1495,17 +1507,19 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
         // A transport that IS its own carrier-sense source (the in-process soundmodem's
         // native DCD; a future Nino KISS DCD extension) plugs into the same gate - probe
         // the modem chain, not the decorators, which don't forward optional facets.
-        ICarrierSense? carrierSense = radio is not null && radio.Capabilities.HasFlag(RadioCapabilities.CarrierSense)
-            ? new RadioCarrierSense(radio)
-            : modemTransport as ICarrierSense;
+        ICarrierSense? carrierSense = modemOwned
+            ? null
+            : radio is not null && radio.Capabilities.HasFlag(RadioCapabilities.CarrierSense)
+                ? new RadioCarrierSense(radio)
+                : modemTransport as ICarrierSense;
         // TX-complete→T1 (kiss.t1FromTxComplete): construction-time, like the
         // PacingKissModem wrap above - see KissParams.T1FromTxComplete.
+        Ax25SessionParameters parameters = SessionParametersFor(port);
         var options = BuildListenerOptions(
-            effectiveAx25, port.Compat, myCall,
-            restartT1OnTxComplete: effectiveKiss?.T1FromTxComplete == true,
+            parameters, myCall,
+            restartT1OnTxComplete: modemOwned || effectiveKiss?.T1FromTxComplete == true,
             carrierSense: carrierSense,
-            portName: endpointText,
-            link: port.Link);
+            portName: endpointText);
         // The transport speaks the neutral IAx25Transport seam the listener consumes directly.
         var listener = new Ax25Listener(transport, options, timeProvider, loggerFactory.CreateLogger<Ax25Listener>());
 
@@ -1515,7 +1529,7 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
         // has no N1 - so reseed once now with the full MapAx25Params (which carries N1)
         // so this freshly-built listener's NEW sessions pick up the configured PACLEN. A
         // null N1 leaves the context default (256) - byte-for-byte today's behaviour.
-        listener.UpdateSessionParameters(MapAx25Params(effectiveAx25, port.Compat, port.Link));
+        listener.UpdateSessionParameters(parameters);
         var connector = new Ax25OutboundConnector(
             port.Id, listener, r => ClaimOutbound(port.Id, listener.MyCall, r), localOverride: null, cache: capabilityCache,
             linkPolicy: LinkPolicyFor(port.Id), timeProvider: timeProvider,
@@ -1530,7 +1544,12 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
             await listener.StartAsync(ct).ConfigureAwait(false);
             // Target the modem chain, not the (possibly radio-tagged) outermost
             // transport - the tagging wrapper doesn't forward ICsmaChannelParams.
-            await ApplyKissParamsToModemAsync(modemTransport, effectiveKiss, ct).ConfigureAwait(false);
+            // An ofdm-fm port's modem has no CSMA knobs to drive: its channel access is
+            // the station's own, so no KISS parameter is ever sent to it.
+            if (!modemOwned)
+            {
+                await ApplyKissParamsToModemAsync(modemTransport, effectiveKiss, ct).ConfigureAwait(false);
+            }
         }
         catch (Exception ex)
         {
@@ -1848,6 +1867,14 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
             return;   // not up (e.g. faulted) - nothing live to tune
         }
 
+        // An ofdm-fm port has no KISS parameters: the modem owns channel access, and the
+        // kind's ax25:/kiss: blocks are ignored (plan-962 A4/A6). Nothing to send.
+        if (port.Transport is OfdmFmTransportConfig)
+        {
+            RebaselineConfig(port);
+            return;
+        }
+
         // Resolve the profile here too so a live KISS re-apply uses the same
         // effective values a fresh bring-up would (explicit wins, profile fills).
         // ModemTransport, not Transport: on a radio-tagged port the CSMA-capable
@@ -1868,11 +1895,10 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
 
         // Resolve the profile here too so a live AX.25 reseed uses the same
         // effective values a fresh bring-up would (explicit wins, profile fills).
-        var (effectiveAx25, _) = ChannelProfiles.Resolve(port);
-
         // Live-reseed: new sessions on this listener pick up the new AX.25 params;
-        // existing sessions keep their identity and their in-flight state.
-        running.Listener.UpdateSessionParameters(MapAx25Params(effectiveAx25, port.Compat, port.Link));
+        // existing sessions keep their identity and their in-flight state. An ofdm-fm
+        // port reseeds with the modem's fixed set whatever the config says.
+        running.Listener.UpdateSessionParameters(SessionParametersFor(port));
         RebaselineConfig(port);
         LogAx25ParamsApplied(port.Id);
     }
@@ -1885,12 +1911,10 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
             return;   // not up (e.g. faulted) - the next bring-up reads the new config
         }
 
-        var (effectiveAx25, _) = ChannelProfiles.Resolve(port);
-
         // Same live reseed as ApplyAx25Params - the parameter record carries the
         // compat values. Parse options apply from the next inbound frame; quirks
         // seed sessions built from now on. Existing sessions untouched.
-        running.Listener.UpdateSessionParameters(MapAx25Params(effectiveAx25, port.Compat, port.Link));
+        running.Listener.UpdateSessionParameters(SessionParametersFor(port));
         RebaselineConfig(port);
         LogCompatApplied(port.Id);
     }
@@ -1903,14 +1927,20 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
             return;   // not up (e.g. faulted) - the next bring-up reads the new config
         }
 
-        var (effectiveAx25, _) = ChannelProfiles.Resolve(port);
-
         // Same live reseed as ApplyAx25Params - the parameter record carries the listener's dial
         // defaults. The connector reads the policy itself per dial (LinkPolicyFor), so this reseed
         // is what covers the paths that dial the listener directly. Existing sessions untouched:
         // the policy gates what a FUTURE connect offers, not a link already negotiated.
-        running.Listener.UpdateSessionParameters(MapAx25Params(effectiveAx25, port.Compat, port.Link));
+        running.Listener.UpdateSessionParameters(SessionParametersFor(port));
         RebaselineConfig(port);
+
+        // An ofdm-fm port has no declared link policy: LinkPolicyOf yields null for it whatever
+        // the config says, and the fixed set already is the reseed above. Nothing to say.
+        if (port.Transport is OfdmFmTransportConfig)
+        {
+            return;
+        }
+
         var declared = PortLinkConfig.Resolve(port.Link);
         LogLinkPolicyApplied(port.Id, declared.Dial, declared.PreConnectXid);
     }
@@ -1986,15 +2016,21 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
     // captured snapshot, so it needs no reconcile of its own beyond the listener reseed.
     private Func<PortLinkConfig?> LinkPolicyFor(string portId) => () => LinkPolicyOf(portId);
 
-    private PortLinkConfig? LinkPolicyOf(string portId) =>
-        config.Current.Ports.FirstOrDefault(p => string.Equals(p.Id, portId, StringComparison.Ordinal))?.Link;
+    // The port's declared link policy, or null for a kind whose modem owns the link's settings.
+    // An ofdm-fm station negotiates its own format and rate and the stack's dial version is fixed
+    // by OfdmFmLinkSettings, so a link: block must not reach a dial on this port.
+    internal PortLinkConfig? LinkPolicyOf(string portId)
+    {
+        PortConfig? port = config.Current.Ports.FirstOrDefault(
+            p => string.Equals(p.Id, portId, StringComparison.Ordinal));
+        return port?.Transport is OfdmFmTransportConfig ? null : port?.Link;
+    }
 
     private static Ax25ListenerOptions BuildListenerOptions(
-        Ax25PortParams? ax25, PortCompatConfig? compat, Callsign myCall,
+        Ax25SessionParameters p, Callsign myCall,
         bool restartT1OnTxComplete = false, ICarrierSense? carrierSense = null,
-        string? portName = null, PortLinkConfig? link = null)
+        string? portName = null)
     {
-        var p = MapAx25Params(ax25, compat, link);
         return new Ax25ListenerOptions
         {
             MyCall = myCall,
@@ -2018,6 +2054,31 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
             // (always-clear gate) when no carrier-sense-capable radio is attached.
             CarrierSense = carrierSense,
         };
+    }
+
+    // The parameters a port's listener is seeded with, and reseeded with after a config change.
+    // An ofdm-fm port always gets the modem's fixed set: its ax25:, profile: and link: blocks
+    // are ignored, so a reseed must not put configured values back (plan-962 A4).
+    private static Ax25SessionParameters SessionParametersFor(PortConfig port)
+    {
+        if (port.Transport is OfdmFmTransportConfig)
+        {
+            return OfdmFmLinkSettings.Sessions();
+        }
+
+        var (effectiveAx25, _) = ChannelProfiles.Resolve(port);
+        return MapAx25Params(effectiveAx25, port.Compat, port.Link);
+    }
+
+    // The identity an ofdm-fm transport needs before it can identify: the node callsign without
+    // its SSID (the transmitter identifier is the licence callsign, not an address), plus the
+    // states directory the identification note lives under.
+    private TransportOpenContext ContextFor(Identity identity)
+    {
+        string callsign = Callsign.TryParse(identity.Callsign, out Callsign call)
+            ? call.Base
+            : identity.Callsign;
+        return new TransportOpenContext(callsign, stateDirectory);
     }
 
     // Map the config's AX.25 knobs (+ the compat profile) to the engine's

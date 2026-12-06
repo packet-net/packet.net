@@ -639,7 +639,7 @@ public sealed partial class PortSupervisor : IPortHealthView
                     try
                     {
                         opened = await transportFactory
-                            .CreateAsync(port.Transport, timeProvider, BuildHeadEndResolver(), attemptCts.Token)
+                            .CreateAsync(port.Transport, ContextFor(current.Identity), timeProvider, BuildHeadEndResolver(), attemptCts.Token)
                             .ConfigureAwait(false);
                     }
                     catch (Exception ex) when (!ct.IsCancellationRequested)

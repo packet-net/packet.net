@@ -104,6 +104,11 @@ var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 // migrate a hand-tuned config across the 0.17 upgrade) and is vestigial thereafter; edit
 // config via the web UI / API / `pdn config import`. See docs/config-in-db.md.
 using var bootstrapLoggers = LoggerFactory.Create(b => b.AddConsole());
+// The node's own writable state directory: the directory pdn.db lives in - the packaged unit's
+// WorkingDirectory (/var/lib/packetnet) or wherever an operator's --db / PACKETNET_DB points.
+// Per-port files that are not in the database (the OFDM-FM identification notes) live under it.
+string stateDirectory = Path.GetDirectoryName(Path.GetFullPath(dbPath))!;
+builder.Services.AddSingleton(new Packet.Node.Core.Hosting.NodeStateDirectory(stateDirectory));
 var configStore = new SqliteConfigStore(
     dbPath,
     TimeProvider.System,
@@ -113,7 +118,7 @@ var configProvider = new SqliteConfigProvider(
     configPath,                                            // the legacy YAML to import on first boot
     seedPath,                                              // PACKETNET_CONFIG_SEED (headless image bootstrap)
     templatePath,                                          // /usr/share/packetnet/packetnet.yaml.example
-    markerDir: Path.GetDirectoryName(Path.GetFullPath(dbPath)),
+    markerDir: stateDirectory,
     TimeProvider.System,
     bootstrapLoggers.CreateLogger<SqliteConfigProvider>());
 builder.Services.AddSingleton<IConfigProvider>(configProvider);

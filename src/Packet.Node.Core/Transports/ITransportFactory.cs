@@ -38,4 +38,34 @@ public interface ITransportFactory
         TimeProvider? timeProvider = null,
         HeadEndDeviceResolver? headEndResolver = null,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Open the transport with the node identity it must know at construction. Only a port whose
+    /// modem identifies itself needs this: an <c>ofdm-fm</c> station is given the node's
+    /// transmitter callsign at bring-up and keeps its identification note under
+    /// <see cref="TransportOpenContext.StateDirectory"/>. Every other kind ignores the context,
+    /// so the default implementation forwards to the overload above.
+    /// </summary>
+    /// <param name="transport">The transport to open.</param>
+    /// <param name="context">The node identity and states directory.</param>
+    /// <param name="timeProvider">Clock for transport-internal timers and frame times.</param>
+    /// <param name="headEndResolver">Resolves a head-end-bound transport's pipe.</param>
+    /// <param name="cancellationToken">Cancels the open/connect.</param>
+    Task<IAx25Transport> CreateAsync(
+        TransportConfig transport,
+        TransportOpenContext context,
+        TimeProvider? timeProvider = null,
+        HeadEndDeviceResolver? headEndResolver = null,
+        CancellationToken cancellationToken = default)
+        => CreateAsync(transport, timeProvider, headEndResolver, cancellationToken);
 }
+
+/// <summary>
+/// What a transport that identifies on air needs to know before it is constructed: the node's
+/// callsign without its SSID (the transmitter identifier is the licence callsign, not an address)
+/// and the writable state directory the identification note lives under.
+/// </summary>
+/// <param name="Callsign">The node callsign, base only (for example <c>M0LTE</c>).</param>
+/// <param name="StateDirectory">The node's writable state directory (for example
+/// <c>/var/lib/packetnet</c>).</param>
+public sealed record TransportOpenContext(string Callsign, string StateDirectory);

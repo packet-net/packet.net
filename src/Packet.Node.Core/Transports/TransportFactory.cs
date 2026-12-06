@@ -53,11 +53,31 @@ public sealed class TransportFactory : ITransportFactory
     }
 
     /// <inheritdoc/>
-    public async Task<IAx25Transport> CreateAsync(
+    public Task<IAx25Transport> CreateAsync(
         TransportConfig transport,
         TimeProvider? timeProvider = null,
         HeadEndDeviceResolver? headEndResolver = null,
         CancellationToken cancellationToken = default)
+        => CreateCoreAsync(transport, context: null, timeProvider, headEndResolver, cancellationToken);
+
+    /// <inheritdoc/>
+    public Task<IAx25Transport> CreateAsync(
+        TransportConfig transport,
+        TransportOpenContext context,
+        TimeProvider? timeProvider = null,
+        HeadEndDeviceResolver? headEndResolver = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        return CreateCoreAsync(transport, context, timeProvider, headEndResolver, cancellationToken);
+    }
+
+    private async Task<IAx25Transport> CreateCoreAsync(
+        TransportConfig transport,
+        TransportOpenContext? context,
+        TimeProvider? timeProvider,
+        HeadEndDeviceResolver? headEndResolver,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(transport);
 
@@ -161,9 +181,16 @@ public sealed class TransportFactory : ITransportFactory
             case OfdmFmTransportConfig fm:
                 // In-process adaptive OFDM-FM station: the modem owns channel access, so the
                 // transport offers no carrier sense and no KISS/CSMA parameters - only the
-                // AX.25 frames and a completion at the end of the burst. No config file or
-                // editor reaches this kind yet (plan-962 A4).
-                return await OfdmFmPortTransport.OpenAsync(fm, timeProvider, cancellationToken).ConfigureAwait(false);
+                // AX.25 frames and a completion at the end of the burst. The station identifies
+                // on air, so it is given the node's callsign and states directory before it is
+                // constructed (plan-962 A4); without an identity it only listens.
+                return await OfdmFmPortTransport.OpenAsync(
+                    fm,
+                    context?.Callsign,
+                    context?.StateDirectory,
+                    timeProvider,
+                    loggerFactory?.CreateLogger<OfdmFmPortTransport>(),
+                    cancellationToken).ConfigureAwait(false);
 
             case TaitTransparentTransportConfig t:
                 {
