@@ -163,10 +163,10 @@ timings back.
 
 The station transmits as the node callsign without its SSID, and identifies in
 band every fifteen minutes of activity. The node does not send audible Morse. The
-time of the last identification is kept in
-`/var/lib/packetnet/ofdm-fm/` (one file per callsign and device), so a node
-restarted inside the interval does not identify again. A callsign change restarts
-the port.
+time of the last identification is kept under `ofdm-fm/` in the node's own state
+directory (the directory `pdn.db` lives in, usually `/var/lib/packetnet`; one file
+per callsign and device), so a node restarted inside the interval does not identify
+again. A callsign change restarts the port.
 
 ## Node-level services
 

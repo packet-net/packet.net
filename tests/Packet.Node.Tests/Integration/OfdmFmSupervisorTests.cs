@@ -47,9 +47,11 @@ public sealed class OfdmFmSupervisorTests
                 kiss: new KissParams { AckMode = true, T1FromTxComplete = false, TxDelay = 30, TxTail = 5 })));
         var modem = new ManagedModem(new SharedRadioBus().Attach());
         var transports = new FakeTransportFactory().Provide(Endpoint, modem);
+        string stateDirectory = TestPaths.NewDirectory("ofdm-state");
 
         await using var supervisor = new PortSupervisor(
-            config, transports, TimeProvider.System, NullLoggerFactory.Instance);
+            config, transports, TimeProvider.System, NullLoggerFactory.Instance,
+            stateDirectory: stateDirectory);
         await supervisor.StartAsync();
         await Wait.ForAsync(() => supervisor.RunningPortIds.Count == 1, "the ofdm-fm port is up");
 
@@ -60,7 +62,8 @@ public sealed class OfdmFmSupervisorTests
         modem.KissWrites.Should().Be(0, "no KISS parameter reaches an ofdm-fm modem");
         Fixed(running.Listener.CurrentSessionParameters);
         transports.Contexts.Should().ContainSingle()
-            .Which.Should().Be(new TransportOpenContext("NODE", OfdmFmPortTransport.DefaultStateDirectory));
+            .Which.Should().Be(new TransportOpenContext("NODE", stateDirectory),
+                "the node's own state directory, not a packaged path");
 
         // A config reseed that changes ax25: and kiss: must not put the operator's values back,
         // and must not start driving the modem's KISS knobs.
@@ -103,6 +106,41 @@ public sealed class OfdmFmSupervisorTests
         first.DisposeCount.Should().Be(1, "the old station is torn down before the new one");
         transports.Contexts.Select(c => c.Callsign).Should().Equal("NODE", "G4ABC");
         supervisor.GetPort("ofdm")!.Listener.MyCall.ToString().Should().Be("G4ABC-2");
+    }
+
+    [Fact]
+    public async Task A_link_block_on_an_ofdm_fm_port_never_reaches_a_dial()
+    {
+        PortConfig ofdm = Port() with
+        {
+            Link = new PortLinkConfig { Dial = LinkDialPreference.V20, PreConnectXid = LinkPreConnectXid.On },
+        };
+        var serial = new PortConfig
+        {
+            Id = "serial",
+            Enabled = true,
+            Transport = new SerialKissTransport { Device = "/dev/pty-a" },
+            Link = new PortLinkConfig { Dial = LinkDialPreference.V22, PreConnectXid = LinkPreConnectXid.Off },
+        };
+        var config = new TestConfigProvider(new NodeConfig
+        {
+            Identity = new Identity { Callsign = "NODE-1" },
+            Ports = [ofdm, serial],
+        });
+        var transports = new FakeTransportFactory()
+            .Provide(Endpoint, new ManagedModem(new SharedRadioBus().Attach()))
+            .Provide("serial-kiss:/dev/pty-a", new SharedRadioBus().Attach());
+
+        await using var supervisor = new PortSupervisor(
+            config, transports, TimeProvider.System, NullLoggerFactory.Instance);
+        await supervisor.StartAsync();
+        await Wait.ForAsync(() => supervisor.RunningPortIds.Count == 2, "both ports are up");
+
+        supervisor.LinkPolicyOf("ofdm").Should().BeNull(
+            "the station owns the link, so a link: block cannot change its dials");
+        PortLinkConfig? serialPolicy = supervisor.LinkPolicyOf("serial");
+        serialPolicy.Should().NotBeNull("another kind still honours its declared policy");
+        serialPolicy!.Dial.Should().Be(LinkDialPreference.V22);
     }
 
     private static void Fixed(Ax25SessionParameters p)

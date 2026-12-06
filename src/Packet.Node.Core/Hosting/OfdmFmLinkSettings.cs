@@ -1,5 +1,4 @@
 using Packet.Ax25.Session;
-using Packet.Core;
 
 namespace Packet.Node.Core.Hosting;
 
@@ -54,22 +53,5 @@ internal static class OfdmFmLinkSettings
         N1 = Paclen,
         PreferExtendedConnect = true,
         PreConnectXidNegotiatesSrej = false,
-    };
-
-    /// <summary>The listener options, always these values. No carrier sense: the modem keeps the
-    /// channel for itself.</summary>
-    public static Ax25ListenerOptions Options(Callsign myCall, string portName) => new()
-    {
-        MyCall = myCall,
-        PortName = portName,
-        T1V = T1,
-        T2 = T2,
-        T3 = T3,
-        N2 = Retries,
-        K = FirstContactWindow,
-        PreferExtendedConnect = true,
-        PreConnectXidNegotiatesSrej = false,
-        RestartT1OnTxComplete = true,
-        CarrierSense = null,
     };
 }

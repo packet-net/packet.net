@@ -40,12 +40,14 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
     /// <summary>The station's DSP and audio rate, fixed by the modem.</summary>
     public const int SampleRate = 48_000;
 
-    /// <summary>The node's writable state directory, where the identification note lives under
-    /// <c>ofdm-fm/</c>.</summary>
-    public const string DefaultStateDirectory = "/var/lib/packetnet";
-
     /// <summary>The station's sub-channel on its channel. A port has the channel to itself.</summary>
     private const int SubChannel = 0;
+
+    /// <summary>Test seam: where <see cref="OpenAsync(OfdmFmTransportConfig, string?, string?, TimeProvider?, ILogger?, CancellationToken)"/>
+    /// gets its device. Null: the real prepared ALSA or Flex open. A test sets a fake here and
+    /// calls the public open, so the whole production path is exercised - including the choice of
+    /// a host that has not been started, which the constructor starts once.</summary>
+    internal static Func<OfdmFmTransportConfig, TimeProvider?, CancellationToken, Task<SoundModemChannelHost>>? DeviceOpener { get; set; }
 
     private readonly SoundModemChannelHost _channelHost;
     private readonly OfdmFmStationHost _host;
@@ -57,6 +59,8 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
     private readonly ILogger? _logger;
     private readonly TimeProvider _time;
     private readonly Lock _gate = new();
+    private readonly TaskCompletionSource<DateTimeOffset> _noteWritten =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
     private bool _disposed;
 
     /// <summary>
@@ -74,8 +78,8 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
     /// test passes a seeded one.</param>
     /// <param name="callsign">The station's callsign, base only, for the identification note. Null:
     /// no note is kept.</param>
-    /// <param name="stateDirectory">The states directory the note lives under. Null: the node's
-    /// packaged states directory.</param>
+    /// <param name="stateDirectory">The states directory the note lives under. Null: the process's
+    /// working directory, which is the node's state directory on the packaged service.</param>
     /// <param name="logger">Where a refused frame and a failed note write are said. Null: nowhere.</param>
     public OfdmFmPortTransport(
         IAudioInput input,
@@ -119,7 +123,7 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
         _note = callsign is { Length: > 0 }
             ? new IdentificationNote(
                 Path.Combine(
-                    stateDirectory ?? DefaultStateDirectory,
+                    stateDirectory ?? Directory.GetCurrentDirectory(),
                     "ofdm-fm",
                     IdentificationNote.FileName(callsign, device)),
                 _time,
@@ -170,13 +174,15 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
     /// <param name="callsign">The node callsign, base only. Null: the station listens only, as a
     /// program that has not given it an identity.</param>
     /// <param name="stateDirectory">The states directory the identification note lives under.
-    /// Null: <see cref="DefaultStateDirectory"/>.</param>
+    /// Null: the process's working directory.</param>
     /// <param name="timeProvider">The clock the station and the note use. Null: the system's.</param>
     /// <param name="logger">Where a refused frame and a failed note write are said.</param>
     /// <param name="cancellationToken">Cancels the device open.</param>
     /// <remarks>A failure during construction releases the audio device. The constructor owns it
-    /// from the moment it is built, so it must not be disposed here as well.</remarks>
-    public static async Task<OfdmFmPortTransport> OpenAsync(
+    /// from the moment it is built, so it must not be disposed here as well. The device open
+    /// returns a host that has NOT been started: the transport finishes its own construction first
+    /// and then starts the pumps once, so the host never sees a second start.</remarks>
+    public static Task<OfdmFmPortTransport> OpenAsync(
         OfdmFmTransportConfig config,
         string? callsign = null,
         string? stateDirectory = null,
@@ -185,9 +191,43 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(config);
-        SoundModemChannelHost channel = await SoundModemChannelHost
-            .OpenAsync(config.Device, SampleRate, SampleRate, config.Ptt, flex: null, flexPacketBuffer: 0, cancellationToken, timeProvider)
-            .ConfigureAwait(false);
+        return OpenAsync(
+            config,
+            callsign,
+            stateDirectory,
+            timeProvider,
+            logger,
+            token => DeviceOpener is { } opener
+                ? opener(config, timeProvider, token)
+                : SoundModemChannelHost.PrepareAsync(
+                    config.Device,
+                    SampleRate,
+                    SampleRate,
+                    config.Ptt,
+                    flex: null,
+                    flexPacketBuffer: 0,
+                    token,
+                    timeProvider),
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// The open path with its device-open seam exposed, so a test can drive the real
+    /// OpenAsync-and-constructor path through a fake audio device: the seam returns a prepared
+    /// (not started) channel host, exactly as the device open does.
+    /// </summary>
+    private static async Task<OfdmFmPortTransport> OpenAsync(
+        OfdmFmTransportConfig config,
+        string? callsign,
+        string? stateDirectory,
+        TimeProvider? timeProvider,
+        ILogger? logger,
+        Func<CancellationToken, Task<SoundModemChannelHost>> prepareChannel,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(prepareChannel);
+        SoundModemChannelHost channel = await prepareChannel(cancellationToken).ConfigureAwait(false);
 
         var transport = new OfdmFmPortTransport(
             channel,
@@ -227,6 +267,11 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
     /// <summary>The identification note, for a test. Null when the transport was built without a
     /// callsign. Not part of the port's surface.</summary>
     internal IdentificationNote? Note => _note;
+
+    /// <summary>Completes when the note has been written, with the time written. A test waits on
+    /// this instead of polling the file. Never completes when there is no note. Not part of the
+    /// port's surface.</summary>
+    internal Task<DateTimeOffset> NoteWritten => _noteWritten.Task;
 
     /// <summary>
     /// The station's settings with this transport's clock and sub-channel forced, the Morse
@@ -269,8 +314,13 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
         }
 
         // Raised inside the host's lock on the receive thread. The note is a small file write, so
-        // it goes to the pool rather than holding the station while the disk turns.
-        _ = Task.Run(() => note.Write(when));
+        // it goes to the pool rather than holding the station while the disk turns. The test seam
+        // completes only after the write has finished.
+        _ = Task.Run(() =>
+        {
+            note.Write(when);
+            _noteWritten.TrySetResult(when);
+        });
     }
 
     private void OnRefused(string reason)

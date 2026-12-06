@@ -55,6 +55,7 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
     private readonly TimeProvider timeProvider;
     private readonly ILoggerFactory loggerFactory;
     private readonly ILogger<PortSupervisor> logger;
+    private readonly string stateDirectory;
     private readonly NetRomService? netRom;
     private readonly NodeTelemetry? telemetry;
     private readonly BeaconService? beacons;
@@ -133,7 +134,8 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
         HeadEnd.IHeadEndDiscovery? headEndDiscovery = null,
         IRigControlFactory? rigFactory = null,
         RigTelemetry? rigTelemetry = null,
-        Heard.HeardLog? heardLog = null)
+        Heard.HeardLog? heardLog = null,
+        string? stateDirectory = null)
     {
         this.config = config ?? throw new ArgumentNullException(nameof(config));
         this.transportFactory = transportFactory ?? throw new ArgumentNullException(nameof(transportFactory));
@@ -161,6 +163,11 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
         this.capabilityCache = capabilityCache;
         // The same heard log the telnet/web/sysop consoles read, so MH works for RF and NET/ROM users (#933).
         this.heardLog = heardLog;
+        // The node's own writable state directory (the directory pdn.db lives in). Port-specific
+        // persistent state that is not in the database - the OFDM-FM identification notes - goes
+        // under it; a node built without one keeps them under the process's working directory,
+        // which is what the packaged unit's WorkingDirectory is.
+        this.stateDirectory = stateDirectory ?? Directory.GetCurrentDirectory();
         logger = this.loggerFactory.CreateLogger<PortSupervisor>();
         // Optional live telemetry: when present, each port that comes up has its
         // frame-trace tap subscribed (and unsubscribed on teardown) so the node's
@@ -1926,6 +1933,14 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
         // the policy gates what a FUTURE connect offers, not a link already negotiated.
         running.Listener.UpdateSessionParameters(SessionParametersFor(port));
         RebaselineConfig(port);
+
+        // An ofdm-fm port has no declared link policy: LinkPolicyOf yields null for it whatever
+        // the config says, and the fixed set already is the reseed above. Nothing to say.
+        if (port.Transport is OfdmFmTransportConfig)
+        {
+            return;
+        }
+
         var declared = PortLinkConfig.Resolve(port.Link);
         LogLinkPolicyApplied(port.Id, declared.Dial, declared.PreConnectXid);
     }
@@ -2001,8 +2016,15 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
     // captured snapshot, so it needs no reconcile of its own beyond the listener reseed.
     private Func<PortLinkConfig?> LinkPolicyFor(string portId) => () => LinkPolicyOf(portId);
 
-    private PortLinkConfig? LinkPolicyOf(string portId) =>
-        config.Current.Ports.FirstOrDefault(p => string.Equals(p.Id, portId, StringComparison.Ordinal))?.Link;
+    // The port's declared link policy, or null for a kind whose modem owns the link's settings.
+    // An ofdm-fm station negotiates its own format and rate and the stack's dial version is fixed
+    // by OfdmFmLinkSettings, so a link: block must not reach a dial on this port.
+    internal PortLinkConfig? LinkPolicyOf(string portId)
+    {
+        PortConfig? port = config.Current.Ports.FirstOrDefault(
+            p => string.Equals(p.Id, portId, StringComparison.Ordinal));
+        return port?.Transport is OfdmFmTransportConfig ? null : port?.Link;
+    }
 
     private static Ax25ListenerOptions BuildListenerOptions(
         Ax25SessionParameters p, Callsign myCall,
@@ -2051,12 +2073,12 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
     // The identity an ofdm-fm transport needs before it can identify: the node callsign without
     // its SSID (the transmitter identifier is the licence callsign, not an address), plus the
     // states directory the identification note lives under.
-    private static TransportOpenContext ContextFor(Identity identity)
+    private TransportOpenContext ContextFor(Identity identity)
     {
         string callsign = Callsign.TryParse(identity.Callsign, out Callsign call)
             ? call.Base
             : identity.Callsign;
-        return new TransportOpenContext(callsign, OfdmFmPortTransport.DefaultStateDirectory);
+        return new TransportOpenContext(callsign, stateDirectory);
     }
 
     // Map the config's AX.25 knobs (+ the compat profile) to the engine's

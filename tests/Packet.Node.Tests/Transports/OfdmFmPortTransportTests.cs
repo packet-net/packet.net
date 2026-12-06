@@ -5,6 +5,7 @@ using M0LTE.Radio.Audio;
 using Packet.Ax25;
 using Packet.Ax25.Transport;
 using Packet.Core;
+using Packet.Node.Core.Configuration;
 using Packet.Node.Core.Transports;
 using Packet.SoundModem.Channel;
 using Packet.SoundModem.Modems.OfdmFmStation;
@@ -153,67 +154,116 @@ public class OfdmFmPortTransportTests
     }
 
     [Fact]
+    public async Task OpenAsync_accepts_a_prepared_device_and_sets_the_identity()
+    {
+        var clock = new FakeTimeProvider();
+        var input = new Pipe(capacitySamples: 4 * Rate);
+        var audio = new Sink();
+        string directory = TestPaths.NewDirectory("ofdm-open");
+        var config = new OfdmFmTransportConfig { Device = "test" };
+        OfdmFmPortTransport? port = null;
+        try
+        {
+            // The production open path, with the device open replaced by this fake. It returns a
+            // host that has NOT been started, exactly as the real prepared open does; a transport
+            // that started it again would throw "the channel host is already running".
+            OfdmFmPortTransport.DeviceOpener = (_, _, _) => Task.FromResult(
+                SoundModemChannelHost.Prepare(Rate, input, audio, audio, clock));
+            port = await OfdmFmPortTransport.OpenAsync(config, "M0LTE", directory, clock);
+
+            port.Note.Should().NotBeNull();
+            port.SetIdentity("G4ABC").Should().Be(
+                IdentityResult.Different,
+                "the open path gave the station the node callsign; a different one is refused");
+            clock.Advance(BlockTime);
+        }
+        finally
+        {
+            OfdmFmPortTransport.DeviceOpener = null;
+            input.Dispose();
+            if (port is not null)
+            {
+                await port.DisposeAsync();
+            }
+        }
+    }
+
+    [Fact]
     public async Task A_recent_identification_note_stops_the_first_identification()
     {
         var clock = new FakeTimeProvider();
-        using var input = new Pipe(capacitySamples: 4 * Rate);
+        var input = new Pipe(capacitySamples: 4 * Rate);
         var audio = new Sink();
         string callsign = "M0LTE";
         string directory = TestPaths.NewDirectory("ofdm-note");
         string notePath = Path.Combine(directory, "ofdm-fm", IdentificationNote.FileName(callsign, "test"));
         new IdentificationNote(notePath, clock, _ => { }).Write(clock.GetUtcNow());
 
-        await using var port = new OfdmFmPortTransport(
+        var port = new OfdmFmPortTransport(
             input, audio, audio, clock, NoteOptions(clock), random: new Random(3),
             callsign: callsign, stateDirectory: directory);
-        port.SetIdentity(callsign).Should().Be(IdentityResult.Accepted);
-        Pace(port);
-        int identifications = 0;
-        port.Station.IdentificationStarted += _ => Interlocked.Increment(ref identifications);
+        try
+        {
+            port.SetIdentity(callsign).Should().Be(IdentityResult.Accepted);
+            Pace(port);
+            int identifications = 0;
+            port.Station.IdentificationStarted += _ => Interlocked.Increment(ref identifications);
 
-        Task send = port.SendAsync(Frame(to: "G4ABC-2", from: "M0LTE-1", text: "note"));
-        await PumpOneAsync(clock, input, until: () => send.IsCompleted && audio.Keys > 0, blocks: 200);
-        await send;
+            Task send = port.SendAsync(Frame(to: "G4ABC-2", from: "M0LTE-1", text: "note"));
+            await PumpOneAsync(clock, input, until: () => send.IsCompleted && audio.Keys > 0, blocks: 200);
+            await send;
 
-        identifications.Should().Be(0, "the note is inside the fifteen-minute interval");
-        audio.Keys.Should().BeGreaterThan(0, "the frame went out, so the run is not vacuous");
+            identifications.Should().Be(0, "the note is inside the fifteen-minute interval");
+            audio.Keys.Should().BeGreaterThan(0, "the frame went out, so the run is not vacuous");
+        }
+        finally
+        {
+            input.Dispose();
+            await port.DisposeAsync();
+        }
     }
 
     [Fact]
     public async Task An_identification_writes_the_note_and_never_sends_morse()
     {
         var clock = new FakeTimeProvider();
-        using var input = new Pipe(capacitySamples: 4 * Rate);
+        var input = new Pipe(capacitySamples: 4 * Rate);
         var audio = new Sink();
         string callsign = "M0LTE";
         string directory = TestPaths.NewDirectory("ofdm-ident");
         string notePath = Path.Combine(directory, "ofdm-fm", IdentificationNote.FileName(callsign, "test"));
 
         // The caller asks for Morse once an hour: the transport must still never send it.
-        await using var port = new OfdmFmPortTransport(
+        var port = new OfdmFmPortTransport(
             input, audio, audio, clock, NoteOptions(clock, TimeSpan.FromHours(1)), random: new Random(4),
             callsign: callsign, stateDirectory: directory);
-        port.SetIdentity(callsign).Should().Be(IdentityResult.Accepted);
-        Pace(port);
-        var starts = new ConcurrentQueue<DateTimeOffset>();
-        int morses = 0;
-        port.Station.IdentificationStarted += starts.Enqueue;
-        port.Station.MorseIdentSent += _ => Interlocked.Increment(ref morses);
+        try
+        {
+            port.SetIdentity(callsign).Should().Be(IdentityResult.Accepted);
+            Pace(port);
+            var starts = new ConcurrentQueue<DateTimeOffset>();
+            int morses = 0;
+            port.Station.IdentificationStarted += starts.Enqueue;
+            port.Station.MorseIdentSent += _ => Interlocked.Increment(ref morses);
 
-        Task send = port.SendAsync(Frame(to: "G4ABC-2", from: "M0LTE-1", text: "identify"));
-        await PumpOneAsync(
-            clock, input, until: () => !starts.IsEmpty && send.IsCompleted && audio.Unkeys >= 2, blocks: 400);
-        await send;
-        // A Morse, were one queued, would follow the identification's keyup; give it room to go.
-        await FeedOneAsync(clock, input, blocks: 300);
+            Task send = port.SendAsync(Frame(to: "G4ABC-2", from: "M0LTE-1", text: "identify"));
+            await PumpOneAsync(
+                clock, input, until: () => !starts.IsEmpty && send.IsCompleted && audio.Unkeys >= 2, blocks: 400);
+            await send;
+            // A Morse, were one queued, would follow the identification's keyup; give it room to go.
+            await FeedOneAsync(clock, input, blocks: 300);
 
-        starts.Should().NotBeEmpty("an empty note means the station identifies before its first frame");
-        await Wait.ForAsync(
-            () => File.Exists(notePath) && new IdentificationNote(notePath, clock, _ => { }).Read() is not null,
-            "the identification time is written",
-            TimeSpan.FromSeconds(10));
-        new IdentificationNote(notePath, clock, _ => { }).Read().Should().Be(starts.First());
-        morses.Should().Be(0, "the node identifies in band only");
+            starts.Should().NotBeEmpty("an empty note means the station identifies before its first frame");
+            DateTimeOffset written = await port.NoteWritten.WaitAsync(TimeSpan.FromSeconds(10));
+            written.Should().Be(starts.First());
+            new IdentificationNote(notePath, clock, _ => { }).Read().Should().Be(written);
+            morses.Should().Be(0, "the node identifies in band only");
+        }
+        finally
+        {
+            input.Dispose();
+            await port.DisposeAsync();
+        }
     }
 
     /// <summary>The station's settings with no identification record and no seeded Morse.</summary>

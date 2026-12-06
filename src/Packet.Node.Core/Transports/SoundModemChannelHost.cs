@@ -75,7 +75,7 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
     /// <summary>Opens the device backend (ALSA, or a <c>flex:</c> FlexRadio slice) and starts the
     /// channel host at <paramref name="dspRate"/>. On any failure the partially-opened device is
     /// released before the exception propagates.</summary>
-    public static async Task<SoundModemChannelHost> OpenAsync(
+    public static Task<SoundModemChannelHost> OpenAsync(
         string device,
         int dspRate,
         int captureRate,
@@ -84,6 +84,34 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
         int flexPacketBuffer,
         CancellationToken cancellationToken,
         TimeProvider? time = null)
+        => OpenCoreAsync(device, dspRate, captureRate, pttSpec, flex, flexPacketBuffer, start: true, time: time, cancellationToken: cancellationToken);
+
+    /// <summary>
+    /// Opens the device backend and builds the host WITHOUT starting its pumps. A consumer that
+    /// owns the start (the OFDM-FM transport finishes its own construction first, then starts
+    /// once) uses this; <see cref="OpenAsync"/> is this plus the start.
+    /// </summary>
+    internal static Task<SoundModemChannelHost> PrepareAsync(
+        string device,
+        int dspRate,
+        int captureRate,
+        string pttSpec,
+        SoundModemFlexConfig? flex,
+        int flexPacketBuffer,
+        CancellationToken cancellationToken,
+        TimeProvider? time = null)
+        => OpenCoreAsync(device, dspRate, captureRate, pttSpec, flex, flexPacketBuffer, start: false, time: time, cancellationToken: cancellationToken);
+
+    private static async Task<SoundModemChannelHost> OpenCoreAsync(
+        string device,
+        int dspRate,
+        int captureRate,
+        string pttSpec,
+        SoundModemFlexConfig? flex,
+        int flexPacketBuffer,
+        bool start,
+        TimeProvider? time,
+        CancellationToken cancellationToken)
     {
         if (SoundModemFlexDevice.IsFlex(device))
         {
@@ -94,7 +122,7 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
                     .OpenAsync(device, dspRate, flex, flexPacketBuffer, cancellationToken)
                     .ConfigureAwait(false);
                 // The FlexRuntime owns Input/Output/Ptt and keys the radio itself.
-                return Started(dspRate, runtime.Input, runtime.Output, runtime.Ptt, deviceOwner: runtime, time);
+                return Started(dspRate, runtime.Input, runtime.Output, runtime.Ptt, deviceOwner: runtime, time, start);
             }
             catch
             {
@@ -119,7 +147,7 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
                 ? new AlsaAudioOutput(device, dspRate)
                 : new UpsamplingAudioOutput(new AlsaAudioOutput(device, captureRate), dspRate);
             ptt = SoundModemPtt.Create(pttSpec);
-            return Started(dspRate, input, output, ptt, deviceOwner: null, time);
+            return Started(dspRate, input, output, ptt, deviceOwner: null, time, start);
         }
         catch
         {
@@ -130,12 +158,17 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
         }
     }
 
-    /// <summary>Builds over a device that is open, then runs it. A start-up failure disposes the endpoints here.</summary>
+    /// <summary>Builds over a device that is open, and starts it when the caller asked. A start-up failure disposes the endpoints here.</summary>
     private static SoundModemChannelHost Started(
         int dspRate, IAudioInput input, IAudioOutput output, IPttControl ptt, IAsyncDisposable? deviceOwner,
-        TimeProvider? time)
+        TimeProvider? time, bool start)
     {
         var host = new SoundModemChannelHost(dspRate, input, output, ptt, deviceOwner, time);
+        if (!start)
+        {
+            return host;
+        }
+
         try
         {
             host.Start();
