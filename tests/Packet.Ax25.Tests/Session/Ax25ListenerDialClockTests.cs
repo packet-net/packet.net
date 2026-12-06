@@ -49,10 +49,15 @@ public sealed class Ax25ListenerDialClockTests
     [Fact]
     public async Task A_connect_with_no_answer_ends_when_the_listener_clock_reaches_its_budget()
     {
-        // N2 = 1 and T1V = 200 ms: the dial's own backstop is (N2+1) x T1V from the request,
-        // and the SDL's Awaiting Connection gives up after one retry of the same length. Either
-        // ends the dial, and both are on the listener's clock, so the test steps that clock and
-        // shows the dial ends there rather than at the test's guard.
+        // N2 = 1 and T1V = 200 ms. Awaiting Connection sends the SABM with RC = 1 and gives up
+        // on the T1 expiry that finds RC == N2, so its own retry budget - N2 x T1V from the
+        // request - ends the dial on the listener's clock, one T1V before the listener's
+        // (N2+1) x T1V backstop. The test steps the clock to the retry budget: nothing on that
+        // clock is due before it, so the dial must still be waiting at the step below, and once
+        // the clock reaches the budget the test waits on the dial itself rather than looking at
+        // IsCompleted. That makes the verdict independent of when the dial's continuation is
+        // scheduled: a check taken after an expiry may race the expiry's own continuation, and
+        // on a busy runner it found the dial already ended at the first T1 expiry.
         var time = new FakeTimeProvider();
         var modem = new LoopbackModem();
         await using var listener = new Ax25Listener(modem, new Ax25ListenerOptions
@@ -64,22 +69,28 @@ public sealed class Ax25ListenerDialClockTests
         }, time);
         await listener.StartAsync();
 
+        var started = time.GetUtcNow();
         var dial = listener.ConnectAsync(PeerCall, LocalCall, extended: false, preConnectXidNegotiatesSrej: false);
         await modem.SentFrames.WaitForCountAsync(1, TimeSpan.FromSeconds(2));   // SABM
 
         dial.IsCompleted.Should().BeFalse("nothing has answered and the listener's clock has not moved");
 
-        var budget = TimeSpan.FromMilliseconds((1 + 1) * 200);
+        var retryBudget = TimeSpan.FromMilliseconds(1 * 200);   // N2 x T1V
 
-        // Step to one step short of the listener's budget: the dial must still be waiting, so
-        // it ends because that budget is reached on the listener's clock and not for any other
-        // reason. The check tolerates a continuation that has not run yet; it cannot pass a
-        // dial that ended at the budget.
-        await StepUntilAsync(time, dial, budget - Step);
-        dial.IsCompleted.Should().BeFalse("the listener's (N2+1) x T1V budget has not been reached on its clock");
+        // One step short of the first expiry the listener's clock will run. Nothing is due
+        // before then, so the dial is still waiting whatever order its continuations run in;
+        // a check any later would race the expiry itself, which may run between the Advance
+        // and the look.
+        time.Advance(Step);
+        dial.IsCompleted.Should().BeFalse("the listener's clock has not reached its N2 x T1V retry budget");
 
+        // Reach the budget and wait on the dial: its completion is the signal that the session
+        // has run the expiry on the listener's clock, so there is nothing to poll.
         time.Advance(Step);
         await AssertNoAnswerAsync(dial, PeerCall);
+
+        time.GetUtcNow().Should().Be(started + retryBudget,
+            "the dial ended at the listener's retry budget on its clock, one T1V before the listener's own backstop");
     }
 
     [Fact]
@@ -165,6 +176,14 @@ public sealed class Ax25ListenerDialClockTests
         }, time);
         var session = await BringUpInboundLinkAsync(listener, modem);
 
+        // The dial starts its own connect only after it has observed that the release is over,
+        // and arms its connect budget there. Take the seam's signal - the dial reaches it only
+        // after arming that budget - so the step below cannot be spent before the budget is on
+        // the listener's clock. Without it the test could finish every step before the dial's
+        // continuation ran, and the budget would then expire after the clock had stopped.
+        var connectArmed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        listener.OnDialBetweenDrainAndWait = () => connectArmed.TrySetResult();
+
         session.PostEvent(new DlDisconnectRequest());
         await WaitFor(() => session.CurrentState == "AwaitingRelease", TimeSpan.FromSeconds(5), "the previous link is releasing");
         var sentForRelease = modem.OutboundFrameCount;
@@ -180,10 +199,17 @@ public sealed class Ax25ListenerDialClockTests
         var connectBudget = TimeSpan.FromMilliseconds((1 + 1) * 200);
 
         await StepUntilAsync(time, dial, releaseBudget);
-        session.CurrentState.Should().NotBe("AwaitingRelease",
+
+        // The dial reaches the seam only after it has seen the release end and armed its own
+        // budget, so this is the signal that the release ended within its budget on the
+        // listener's clock, rather than at the test's guard.
+        await connectArmed.Task.WithTimeout(TimeSpan.FromSeconds(5));
+        session.SettledState.Should().NotBe("AwaitingRelease",
             "the release ends within the listener's budget on its clock, not at the test's guard");
 
-        await StepUntilAsync(time, dial, connectBudget);
+        // The dial is parked on its own budget: spend that budget on the clock and wait on the
+        // dial itself rather than on a poll of IsCompleted.
+        time.Advance(connectBudget);
         await AssertNoAnswerAsync(dial, PeerCall);
     }
 
