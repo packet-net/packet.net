@@ -90,6 +90,10 @@ public sealed class NetRomCircuit
     /// frame that expands past this is treated as corrupt and dropped.</summary>
     private const int MaxDecompressedFrame = 8192;
 
+    // The retransmit timeout this circuit runs at. Starts as the options' figure and the host
+    // raises it for a circuit whose first hop is a slow link (plan-962 A7); read under `gate`.
+    private TimeSpan retransmitTimeout;
+
     // Connect/disconnect retransmit bookkeeping (Information uses per-message timers
     // inside `unacked`). The control frame is rebuilt on each retry, so no bytes
     // are cached.
@@ -140,6 +144,7 @@ public sealed class NetRomCircuit
         this.remoteNode = remoteNode;
         this.options = options ?? NetRomCircuitOptions.Default;
         this.time = time ?? TimeProvider.System;
+        retransmitTimeout = this.options.RetransmitTimeout;
         window = this.options.WindowSize;
     }
 
@@ -162,6 +167,53 @@ public sealed class NetRomCircuit
 
     /// <summary>The negotiated send-window size (after connect).</summary>
     public int Window { get { lock (gate) { return window; } } }
+
+    /// <summary>
+    /// How long to wait for an acknowledgement before retransmitting, for this circuit. Starts at
+    /// <see cref="NetRomCircuitOptions.RetransmitTimeout"/> (5 s); the host raises it - never
+    /// lowers it below the options' figure - for a circuit whose first hop is a slow link, so a
+    /// level 4 retransmission cannot beat the link's own T1 (plan-962 A7). Raising it also
+    /// stretches a connect or disconnect deadline that is already running by the increase, so a
+    /// link learned slower mid-dial is waited for. Lowering it is refused while a frame sent under
+    /// the higher figure is still outstanding, or a connect/disconnect deadline is running: that
+    /// frame left on the slower link and must keep that link's deadline. Set it from outside a
+    /// tick.
+    /// </summary>
+    public TimeSpan RetransmitTimeout
+    {
+        get { lock (gate) { return retransmitTimeout; } }
+        set
+        {
+            if (value <= TimeSpan.Zero)
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), "a retransmit timeout must be positive");
+            }
+
+            lock (gate)
+            {
+                if (value > retransmitTimeout)
+                {
+                    TimeSpan increase = value - retransmitTimeout;
+                    retransmitTimeout = value;
+                    if (controlTimerArmed)
+                    {
+                        // The deadline was armed from the old figure; move it out by the increase
+                        // so the running connect/disconnect wait becomes the new timeout from its
+                        // own arm time, rather than firing at the old one.
+                        controlDeadline += increase;
+                    }
+
+                    return;
+                }
+
+                // A lower figure is only safe when nothing went out under the higher one.
+                if (unacked.Count == 0 && !controlTimerArmed)
+                {
+                    retransmitTimeout = value;
+                }
+            }
+        }
+    }
 
     /// <summary>True once the circuit is connected and <em>both</em> ends negotiated
     /// LinBPQ-style L4 payload compression - i.e. outbound data on this circuit is being
@@ -468,7 +520,7 @@ public sealed class NetRomCircuit
                 if (state == NetRomCircuitState.Connected && unacked.Count > 0)
                 {
                     var oldest = unacked[0];
-                    if (now >= oldest.SentAt + options.RetransmitTimeout)
+                    if (now >= oldest.SentAt + retransmitTimeout)
                     {
                         if (oldest.Retries >= options.MaxRetries)
                         {
@@ -1043,7 +1095,7 @@ public sealed class NetRomCircuit
 
     private void ArmControlTimer()
     {
-        controlDeadline = time.GetUtcNow() + options.RetransmitTimeout;
+        controlDeadline = time.GetUtcNow() + retransmitTimeout;
         controlTimerArmed = true;
     }
 

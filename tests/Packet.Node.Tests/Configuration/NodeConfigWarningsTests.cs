@@ -94,6 +94,7 @@ public sealed class NodeConfigWarningsTests
         Ax25PortParams? ax25 = null,
         KissParams? kiss = null,
         string? profile = null,
+        PortCompatConfig? compat = null,
         PortLinkConfig? link = null) => new()
     {
         Id = "vhf",
@@ -101,6 +102,7 @@ public sealed class NodeConfigWarningsTests
         Ax25 = ax25,
         Kiss = kiss,
         Profile = profile,
+        Compat = compat,
         Link = link,
     };
 
@@ -111,6 +113,7 @@ public sealed class NodeConfigWarningsTests
             ax25: new Ax25PortParams { T1Ms = 6000, T2Ms = 3000, T3Ms = 300_000, N2 = 10, WindowSize = 4, N1 = 256, MaxCachedPeers = 8 },
             kiss: new KissParams { TxDelay = 30, Persistence = 63, SlotTime = 10, TxTail = 0, AckMode = true },
             profile: "slow-afsk1200",
+            compat: new PortCompatConfig { Preset = "bpq" },
             link: new PortLinkConfig { Dial = LinkDialPreference.V20, PreConnectXid = LinkPreConnectXid.On }));
 
         warnings.Should().Equal(
@@ -127,6 +130,7 @@ public sealed class NodeConfigWarningsTests
             "ofdm-fm vhf: txtail ignored, set by the modem",
             "ofdm-fm vhf: ackmode ignored, set by the modem",
             "ofdm-fm vhf: profile ignored, set by the modem",
+            "ofdm-fm vhf: compat ignored, set by the modem",
             "ofdm-fm vhf: dial ignored, set by the modem",
             "ofdm-fm vhf: preconnectxid ignored, set by the modem");
     }

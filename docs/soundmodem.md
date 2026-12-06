@@ -155,13 +155,14 @@ may not exceed, not a channel spacing: 11 on 12.5 kHz channel spacing, 16 on 25 
 Leave it out for no cap. A cap below the narrowest burst the station can send
 (about 8.4 kHz) is refused at config load.
 
-The port's `ax25:`, `kiss:`, `profile:` and `link:` blocks are ignored: the stack
+The port's `ax25:`, `kiss:`, `profile:`, `compat:` and `link:` blocks are ignored: the stack
 runs the modem's own starting values (T1 30 s, T2 1 s, T3 120 s, N2 10, K 1,
 N1 256, extended connect, no pre-connect XID), and the per-link settings follow
 what the modem reports about each link. A config reseed does not put configured
-timings back. Each setting that is set and ignored is named once per port per
-start in the log, in the modem's words (`ofdm-fm vhf: frack ignored, set by the
-modem`), and the count is on the port's status as `ignoredSettingsCount`.
+timings back. Each setting that is set and ignored is named in the log, in the
+modem's words (`ofdm-fm vhf: frack ignored, set by the modem`), once per program
+run (a restart names them again) and a live edit names only what it adds; the
+count is on the port's status as `ignoredSettingsCount`.
 
 The station transmits as the node callsign without its SSID, and identifies in
 band every fifteen minutes of activity. The node does not send audible Morse. The
@@ -177,6 +178,10 @@ status carries one row per link: the rate each way, the window, T1 and path stat
 shown on the Ports screen and in `GET /api/v1/ports` as `ofdmFmLinks`. It also
 carries the station's loss counters, `audioLostCount` and `burstsDropped` (rising
 means the machine is behind the audio), and `ignoredSettingsCount`.
+
+The same figures feed NET/ROM. A level 4 circuit whose first hop is this port
+keeps its retransmit timeout at or above that link's T1 instead of the fixed five
+seconds, and the routing snapshot shows the rate each way beside the neighbour.
 
 ## Node-level services
 

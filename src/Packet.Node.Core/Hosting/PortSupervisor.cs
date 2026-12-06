@@ -101,6 +101,12 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
     // The value is the owning connection's token, so an owner clears only its own entry: a late
     // clean-up from a previous owner must not remove the entry a restarted link's new owner holds.
     private readonly ConcurrentDictionary<Ax25Session, object> consoleSessions = new();
+    // The ofdm-fm ignored settings already named in the log, per port, for the life of the
+    // current port start: a setting is said once per start, a live edit names only what it adds,
+    // and a setting removed then added back is named again (plan-962 A6). Guarded by its own
+    // lock; the dictionary holds one set per configured port id.
+    private readonly object ignoredSettingsGate = new();
+    private readonly Dictionary<string, HashSet<string>> saidIgnoredSettings = new(StringComparer.Ordinal);
     // Links a connect-OUT is dialling right now, keyed by (PORT, local, remote) with a refcount
     // (two console sessions could dial the same call on the same port). SessionAccepted for a
     // claimed key is the outbound session we are opening - one session per (local, remote) - NOT
@@ -1669,7 +1675,12 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
         // quality assumed for a neighbour heard here, MINQUAL the route-keep floor, and
         // NODESPACLEN the size cap on our NODES broadcast on this port, and nodesBroadcast
         // whether that broadcast is sent here at all (default off, #929).
-        netRom?.AttachPort(port.Id, myCall, listener, port.NetRomQuality, port.NetRomMinQuality, port.NodesPaclen, port.NodesBroadcast);
+        // The modem chain's link figures, when it has any: NET/ROM keeps a level 4 circuit's
+        // retransmit timeout above the first hop's T1 and shows the rate beside a neighbour
+        // (plan-962 A7). An ofdm-fm transport implements it; every other kind passes null.
+        netRom?.AttachPort(
+            port.Id, myCall, listener, port.NetRomQuality, port.NetRomMinQuality, port.NodesPaclen, port.NodesBroadcast,
+            rateSource: modemTransport as ILinkRateSource);
 
         // Live telemetry: tap the same frame trace for the node's frame/byte counters
         // + the monitor SSE feed. Also observation-only; detached on teardown. The radio
@@ -1684,19 +1695,11 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
         // Hoist the callsign too (CA1873) - endpointText is the one declared above.
         var callText = myCall.ToString();
 
-        // An ofdm-fm port ignores the operator's ax25:, kiss:, profile: and link: blocks: the
-        // station owns the link (plan-962 A6, story 2.7). Say each ignored setting once per port
-        // per start, in the daemon's words, so a value that does nothing is not silently believed
-        // to work. Here, not at the top of bring-up, so a port that keeps failing to open does not
-        // repeat the same lines on every retry; the status projection counts them meanwhile.
-        if (modemOwned)
-        {
-            ILogger ofdmLogger = loggerFactory.CreateLogger($"ofdm-fm.{port.Id}");
-            foreach (string line in NodeConfigWarnings.IgnoredOnOfdmFm(port))
-            {
-                LogOfdmFmLine(ofdmLogger, line);
-            }
-        }
+        // An ofdm-fm port ignores the operator's ax25:, kiss:, profile:, compat: and link:
+        // blocks: the station owns the link (plan-962 A6, story 2.7). Name each ignored setting
+        // in the daemon's words, once per port start, here rather than at the top of bring-up so
+        // a port that keeps failing to open does not repeat itself on every retry.
+        LogIgnoredSettings(port, started: true);
 
         LogPortUp(port.Id, callText, endpointText);
 
@@ -1888,6 +1891,51 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
         }
     }
 
+    // Says an ofdm-fm port's ignored settings in the daemon's words (plan-962 A6): all of them on
+    // a start, and after a live reseed only the ones the edit added. A setting removed and later
+    // added back is named again, and a restart names the whole set. A port that is not ofdm-fm
+    // has nothing to say.
+    private void LogIgnoredSettings(PortConfig port, bool started = false)
+    {
+        if (port.Transport is not OfdmFmTransportConfig)
+        {
+            return;
+        }
+
+        IReadOnlyList<string> lines = NodeConfigWarnings.IgnoredOnOfdmFm(port);
+        List<string> toSay = [];
+        lock (ignoredSettingsGate)
+        {
+            if (started || !saidIgnoredSettings.TryGetValue(port.Id, out HashSet<string>? said))
+            {
+                said = new HashSet<string>(StringComparer.Ordinal);
+                saidIgnoredSettings[port.Id] = said;
+            }
+
+            foreach (string line in lines)
+            {
+                if (said.Add(line))
+                {
+                    toSay.Add(line);
+                }
+            }
+
+            // Forget the ones no longer set, so one removed and added back is named again.
+            said.IntersectWith(lines);
+        }
+
+        if (toSay.Count == 0)
+        {
+            return;
+        }
+
+        ILogger ofdmLogger = loggerFactory.CreateLogger($"ofdm-fm.{port.Id}");
+        foreach (string line in toSay)
+        {
+            LogOfdmFmLine(ofdmLogger, line);
+        }
+    }
+
     private async Task ApplyKissParamsAsync(PortConfig port, CancellationToken ct)
     {
         var running = TryGetRunning(port.Id);
@@ -1901,6 +1949,7 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
         if (port.Transport is OfdmFmTransportConfig)
         {
             RebaselineConfig(port);
+            LogIgnoredSettings(port);   // a kiss: edit may have added one
             return;
         }
 
@@ -1929,6 +1978,7 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
         // port reseeds with the modem's fixed set whatever the config says.
         running.Listener.UpdateSessionParameters(SessionParametersFor(port));
         RebaselineConfig(port);
+        LogIgnoredSettings(port);   // an ax25: or compat: edit may have added one
         LogAx25ParamsApplied(port.Id);
     }
 
@@ -1945,6 +1995,7 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
         // seed sessions built from now on. Existing sessions untouched.
         running.Listener.UpdateSessionParameters(SessionParametersFor(port));
         RebaselineConfig(port);
+        LogIgnoredSettings(port);   // a compat: edit may have added one
         LogCompatApplied(port.Id);
     }
 
@@ -1964,9 +2015,11 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
         RebaselineConfig(port);
 
         // An ofdm-fm port has no declared link policy: LinkPolicyOf yields null for it whatever
-        // the config says, and the fixed set already is the reseed above. Nothing to say.
+        // the config says, and the fixed set already is the reseed above. A link: edit may have
+        // added an ignored setting, so name any new one and say nothing else.
         if (port.Transport is OfdmFmTransportConfig)
         {
+            LogIgnoredSettings(port);
             return;
         }
 

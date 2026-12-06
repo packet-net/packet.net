@@ -9,6 +9,7 @@ using Packet.Core;
 using Packet.Node.Core.Api;
 using Packet.Node.Core.Configuration;
 using Packet.Node.Core.Hosting;
+using Packet.Node.Core.NetRom;
 using Packet.Node.Core.Transports;
 using Packet.Node.Tests.Support;
 
@@ -171,8 +172,10 @@ public sealed class OfdmFmSupervisorTests
             Link = new PortLinkConfig { Dial = LinkDialPreference.V20, PreConnectXid = LinkPreConnectXid.On },
         }));
         var transports = new FakeTransportFactory().Provide(Endpoint, port);
+        await using var netRom = new NetRomService(
+            new NetRomConfig { Enabled = true, Connect = true }, clock, NullLogger<NetRomService>.Instance);
         await using var supervisor = new PortSupervisor(
-            config, transports, clock, NullLoggerFactory.Instance);
+            config, transports, clock, NullLoggerFactory.Instance, netRom);
 
         await supervisor.StartAsync();
         await Wait.ForAsync(() => supervisor.RunningPortIds.Count == 1, "the ofdm-fm port is up");
@@ -181,6 +184,8 @@ public sealed class OfdmFmSupervisorTests
         running.OfdmFm.Should().NotBeNull("the port's sessions are attached to its tuner");
         running.OfdmFm!.Tuning.Should().BeSameAs(port.Tuning,
             "the monitor reads the transport's own tuner");
+        netRom.RateSourceForTest("ofdm").Should().BeSameAs(port,
+            "the transport's link figures reach NET/ROM as this port's rate source (plan-962 A7)");
 
         supervisor.LinkPolicyOf("ofdm")!.Dial.Should().Be(LinkDialPreference.V22);
         supervisor.LinkPolicyOf("ofdm")!.PreConnectXid.Should().Be(LinkPreConnectXid.Off);
@@ -215,7 +220,7 @@ public sealed class OfdmFmSupervisorTests
     }
 
     [Fact]
-    public async Task Ignored_settings_are_logged_once_per_start_and_not_again_on_a_reseed()
+    public async Task Ignored_settings_are_logged_once_per_port_start_and_a_live_edit_names_what_it_adds()
     {
         PortConfig before = Port(
             ax25: new Ax25PortParams { T1Ms = 1000, WindowSize = 4 },
@@ -227,7 +232,10 @@ public sealed class OfdmFmSupervisorTests
         var config = new TestConfigProvider(Config("NODE-1", before));
         var log = new CapturingLoggerFactory();
         var transports = new FakeTransportFactory()
-            .Provide(Endpoint, new ManagedModem(new SharedRadioBus().Attach()));
+            .Provide(
+                Endpoint,
+                new ManagedModem(new SharedRadioBus().Attach()),
+                new ManagedModem(new SharedRadioBus().Attach()));   // the restart below takes the second
 
         await using var supervisor = new PortSupervisor(
             config, transports, TimeProvider.System, log);
@@ -245,14 +253,66 @@ public sealed class OfdmFmSupervisorTests
         lines.Should().OnlyContain(l => l.Level == LogLevel.Warning);
         // t1FromTxComplete is honoured by this kind (T1 starts at Transmitted), so it is not named.
 
-        // A reconcile that reseeds the port live - an ax25: edit, not a restart - says nothing
-        // more: the lines belong to the port's start, and this is not one.
-        PortConfig after = before with { Ax25 = new Ax25PortParams { T1Ms = 2000, WindowSize = 8 } };
-        NodeConfig afterConfig = Config("NODE-1", after);
-        (await supervisor.ApplyAsync(ReconcilePlanner.Plan(config.Current, afterConfig), afterConfig))
+        // A reconcile that reseeds the port live - an ax25: edit, not a restart - with the same
+        // settings says nothing more: each is named once per port start.
+        PortConfig reseeded = before with { Ax25 = new Ax25PortParams { T1Ms = 2000, WindowSize = 8 } };
+        NodeConfig reseededConfig = Config("NODE-1", reseeded);
+        (await supervisor.ApplyAsync(ReconcilePlanner.Plan(config.Current, reseededConfig), reseededConfig))
             .WasRefused.Should().BeFalse();
         supervisor.GetPort("ofdm").Should().NotBeNull("the port was reseeded, not restarted");
         log.Messages.Count(m => m.Category == "ofdm-fm.ofdm").Should().Be(lines.Count);
+
+        // A live edit that ADDS an ignored setting names just the new ones, here paclen and
+        // compat; the settings already said stay quiet.
+        PortConfig added = reseeded with
+        {
+            Ax25 = new Ax25PortParams { T1Ms = 2000, WindowSize = 8, N1 = 80 },
+            Compat = new PortCompatConfig { Preset = "bpq" },
+        };
+        NodeConfig addedConfig = Config("NODE-1", added);
+        (await supervisor.ApplyAsync(ReconcilePlanner.Plan(reseededConfig, addedConfig), addedConfig))
+            .WasRefused.Should().BeFalse();
+        List<string> afterAdd = Lines();
+        afterAdd.Should().Equal(
+            lines.Select(l => l.Text).Concat(
+            [
+                "ofdm-fm ofdm: paclen ignored, set by the modem",
+                "ofdm-fm ofdm: compat ignored, set by the modem",
+            ]));
+
+        // Removing a setting says nothing; adding it back names it again.
+        PortConfig withoutPaclen = added with { Ax25 = new Ax25PortParams { T1Ms = 2000, WindowSize = 8 } };
+        NodeConfig withoutPaclenConfig = Config("NODE-1", withoutPaclen);
+        (await supervisor.ApplyAsync(
+            ReconcilePlanner.Plan(addedConfig, withoutPaclenConfig), withoutPaclenConfig)).WasRefused.Should().BeFalse();
+        Lines().Should().Equal(afterAdd, "a setting taken away has nothing to say");
+
+        NodeConfig backConfig = Config("NODE-1", added);
+        (await supervisor.ApplyAsync(
+            ReconcilePlanner.Plan(withoutPaclenConfig, backConfig), backConfig)).WasRefused.Should().BeFalse();
+        Lines().Should().Equal(afterAdd.Concat(["ofdm-fm ofdm: paclen ignored, set by the modem"]));
+
+        // A restart names the whole current set again (once per port start).
+        NodeConfig restarted = Config("G4ABC-2", added);
+        (await supervisor.ApplyAsync(
+            ReconcilePlanner.Plan(backConfig, restarted), restarted)).WasRefused.Should().BeFalse();
+        await Wait.ForAsync(() => supervisor.GetPort("ofdm") is not null, "the port is up again");
+
+        Lines().Should().Equal(afterAdd
+            .Concat(["ofdm-fm ofdm: paclen ignored, set by the modem"])
+            .Concat(
+            [
+                "ofdm-fm ofdm: frack ignored, set by the modem",
+                "ofdm-fm ofdm: maxframe ignored, set by the modem",
+                "ofdm-fm ofdm: paclen ignored, set by the modem",
+                "ofdm-fm ofdm: txdelay ignored, set by the modem",
+                "ofdm-fm ofdm: profile ignored, set by the modem",
+                "ofdm-fm ofdm: compat ignored, set by the modem",
+                "ofdm-fm ofdm: dial ignored, set by the modem",
+                "ofdm-fm ofdm: preconnectxid ignored, set by the modem",
+            ]));
+
+        List<string> Lines() => [.. log.Messages.Where(m => m.Category == "ofdm-fm.ofdm").Select(m => m.Text)];
     }
 
     [Fact]

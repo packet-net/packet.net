@@ -21,6 +21,11 @@ namespace Packet.Node.Core.Transports;
 /// <see cref="OfdmFmLinkTuning"/> the node attaches its sessions to. Nothing else: the modem owns
 /// channel access, so this class deliberately does not implement <c>ICarrierSense</c> or
 /// <c>ICsmaChannelParams</c>, and there is no KISS modem in the path.</para>
+/// <para><b>What it tells the layers above.</b> It is an <see cref="ILinkRateSource"/>: the
+/// station's rate each way and reply wait for a neighbour, which NET/ROM uses to keep its level 4
+/// retransmit timeout above the link's own T1 and to show the rate beside a neighbour (plan-962
+/// A7). A read comes from the tuning's own copy of the last link state, never from the station,
+/// and a change is announced from the station's link-state event with the peer's callsign.</para>
 /// <para><b>Identity.</b> The station only listens until <see cref="SetIdentity"/> accepts a
 /// callsign; a send before that faults with the station's <c>NoIdentityException</c> and keys
 /// nothing. The callsign is the licence callsign, not an address, so the SSID is dropped by the
@@ -35,7 +40,7 @@ namespace Packet.Node.Core.Transports;
 /// frame port and the AX.25 transport follow the pdn-soundmodem rule that a handler only copies
 /// what it was given and never calls the host; this class's handlers do the same.</para>
 /// </remarks>
-public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionTransport
+public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionTransport, ILinkRateSource
 {
     /// <summary>The station's DSP and audio rate, fixed by the modem.</summary>
     public const int SampleRate = 48_000;
@@ -163,6 +168,7 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
         _port = port!;
         _frames = frames!;
         _host.IdentificationStarted += OnIdentificationStarted;
+        _host.LinkState += OnLinkStateForRates;
         _frames.Refused += OnRefused;
     }
 
@@ -347,6 +353,34 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
     public IdentityResult SetIdentity(string callsign) => _host.SetIdentity(callsign);
 
     /// <inheritdoc />
+    public LinkRate? RateFor(string callsign)
+    {
+        ArgumentNullException.ThrowIfNull(callsign);
+        if (_tuning.LinkStateFor(callsign) is not { } state)
+        {
+            return null;
+        }
+
+        return new LinkRate(state.RateBitsPerSecond, state.RecommendedRateBitsPerSecond, state.ReplyWaitUpperSeconds);
+    }
+
+    /// <inheritdoc />
+    public event Action<string>? Changed;
+
+    // Raised inside the station's lock: name the peer from the event's own address, hand the text
+    // out and return. Never calls the station.
+    private void OnLinkStateForRates(LinkStateEvent state)
+    {
+        Action<string>? changed = Changed;
+        if (changed is null || state.Address.IsEveryone || state.Address.IsKeyOnly || state.Address.Bytes.IsEmpty)
+        {
+            return;
+        }
+
+        changed(System.Text.Encoding.ASCII.GetString(state.Address.Bytes));
+    }
+
+    /// <inheritdoc />
     public Task SendAsync(ReadOnlyMemory<byte> ax25, CancellationToken cancellationToken = default)
         => _frames.SendAsync(ax25, cancellationToken);
 
@@ -376,6 +410,7 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
         // from the host), the port, the tuning and the station, and the audio device last: the
         // transmitter may still be keyed until it stops.
         _host.IdentificationStarted -= OnIdentificationStarted;
+        _host.LinkState -= OnLinkStateForRates;
         _frames.Refused -= OnRefused;
         await _frames.DisposeAsync().ConfigureAwait(false);
         _port.Dispose();

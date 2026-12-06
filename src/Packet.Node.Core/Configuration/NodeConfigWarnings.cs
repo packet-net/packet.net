@@ -127,20 +127,20 @@ public static class NodeConfigWarnings
     /// <para>
     /// On this kind the station owns the link - its format, rate, burst length, window and channel
     /// access - so the port runs the fixed starting set (<c>OfdmFmLinkSettings</c>) and the
-    /// per-link tuner, and the operator's <c>ax25:</c>, <c>kiss:</c>, <c>profile:</c> and
-    /// <c>link:</c> blocks cannot reach the stack. Every value that is set and would have done
+    /// per-link tuner, and the operator's <c>ax25:</c>, <c>kiss:</c>, <c>profile:</c>,
+    /// <c>compat:</c> and <c>link:</c> blocks cannot reach the stack. Every value that is set and would have done
     /// something on another kind is named once, with the word the daemon uses for it: the BPQ names
     /// the modem's design uses (<c>frack</c>, <c>resptime</c>, <c>t3</c>, <c>maxframe</c>,
     /// <c>paclen</c>, <c>retries</c>), the KISS names the daemon already prints (<c>txdelay</c>,
     /// <c>persistence</c>, <c>slottime</c>, <c>txtail</c>), and the block's own name for
-    /// <c>profile</c> and the two <c>link:</c> choices. The cache cap is named too: the fixed
-    /// parameter record carries the engine's own.
+    /// <c>profile</c>, <c>compat</c> and the two <c>link:</c> choices. The cache cap is named too:
+    /// the fixed parameter record carries the engine's own.
     /// </para>
     /// <para>
-    /// The supervisor logs these once per port per start, as the port comes up, and the status
-    /// projection counts them. A value set twice - an explicit timer and a profile that would also
-    /// set it, say - is one line. The line names the setting and nothing more, as the daemon does
-    /// for a KISS parameter it ignores.
+    /// The supervisor logs these once per setting per port per program run - as the port comes up
+    /// and again when a live edit adds one - and the status projection counts them all. A value set
+    /// twice - an explicit timer and a profile that would also set it, say - is one line. The line
+    /// names the setting and nothing more, as the daemon does for a KISS parameter it ignores.
     /// </para>
     /// </remarks>
     public static IReadOnlyList<string> IgnoredOnOfdmFm(PortConfig port)
@@ -184,6 +184,10 @@ public static class NodeConfigWarnings
         }
 
         Add("profile", !string.IsNullOrWhiteSpace(port.Profile));
+
+        // The compat block's parse preset and quirks never reach this kind either: the port runs
+        // the modem's own stack options, so both halves are ignored like the rest.
+        Add("compat", port.Compat is not null);
 
         if (port.Link is { } link)
         {
