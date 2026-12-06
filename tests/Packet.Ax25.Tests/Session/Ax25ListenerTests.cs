@@ -361,11 +361,12 @@ public class Ax25ListenerTests
         // Regression for the connect-ack lost-wakeup: ConnectAsync polled
         // cached.Signals and, on budget expiry, broke out and threw a
         // TimeoutException WITHOUT a final drain - so a DL-CONNECT-confirm enqueued
-        // in the last poll window (after the loop's inner drain, as the budget
-        // fired) was dropped, and a connect that actually succeeded reported a
-        // spurious timeout. The budget runs on the listener's FakeTimeProvider, so
-        // we expire it deterministically with the confirm freshly queued and the
-        // real 25 ms poll loop parked.
+        // in the last window (after the loop's inner drain, as the budget fired) was
+        // dropped, and a connect that actually succeeded reported a spurious timeout.
+        // The budget runs on the listener's FakeTimeProvider, so we expire it
+        // deterministically with the confirm freshly queued. The dial is woken by the
+        // offer now rather than by a poll, so it may drain the confirm before the
+        // clock advances; the final drain covers the window either way.
         //
         // "Freshly queued" is observed, not assumed (#626): the listener offers each
         // upward signal to the waiting dial's queue and then raises the session's
@@ -388,7 +389,7 @@ public class Ax25ListenerTests
         await listener.StartAsync();
 
         var connectTask = listener.ConnectAsync(PeerCallA);
-        await modem.SentFrames.WaitForCountAsync(1, TimeSpan.FromSeconds(2)); // SABM out; loop now polling
+        await modem.SentFrames.WaitForCountAsync(1, TimeSpan.FromSeconds(2)); // SABM out; dial now waiting
         var dialling = listener.ActiveSessions.Should().ContainSingle().Subject;
         var confirmQueued = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         dialling.DataLinkSignalEmitted += (_, sig) =>
@@ -400,10 +401,10 @@ public class Ax25ListenerTests
         };
 
         // Deliver the UA, wait until the inbound pump has queued the DL-CONNECT-confirm
-        // for the dial, then expire the fake-clock budget so the poll loop breaks with
-        // the confirm still queued - the exact lost-wakeup window. (Should the 25 ms
-        // poll happen to run between the two, it drains the confirm itself and the
-        // connect completes the ordinary way; the assertion holds either way.)
+        // for the dial, then expire the fake-clock budget - the exact lost-wakeup window.
+        // (The offer may wake the dial and have it drain the confirm before the clock
+        // advances, in which case the connect completes the ordinary way; the assertion
+        // holds either way.)
         modem.InjectInbound(Ax25Frame.Ua(LocalCall, PeerCallA, finalBit: true));
         await confirmQueued.Task.WithTimeout(TimeSpan.FromSeconds(2));
         time.Advance(TimeSpan.FromSeconds(16));
