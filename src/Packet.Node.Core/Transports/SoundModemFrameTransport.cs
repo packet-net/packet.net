@@ -30,8 +30,9 @@ public interface ISoundModemCapture : IDisposable
 /// an audio device. Implements the full optional-facet set the seam anticipates -
 /// <see cref="ICarrierSense"/> (native DCD + energy busy into the listener's
 /// carrier-sense gate, the OQ-012 shape), <see cref="ITxCompletionTransport"/>
-/// (sample-accurate: the completion task resolves when the audio has fully left the
-/// device), and <see cref="ICsmaChannelParams"/> (the KISS channel-access knobs drive the
+/// (the completion task resolves when the audio has been handed to the device, at most
+/// one card buffer ahead of the air - pdn-soundmodem's completion semantics since 0.100.0),
+/// and <see cref="ICsmaChannelParams"/> (the KISS channel-access knobs drive the
 /// modem's own p-persistent CSMA).
 /// </summary>
 public sealed class SoundModemFrameTransport : IAx25Transport, ICarrierSense, ITxCompletionTransport, ICsmaChannelParams

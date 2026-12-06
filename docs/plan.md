@@ -1453,6 +1453,14 @@ Most recent first. Format:
 What changed, why, where to look for details.
 ```
 
+### 2026-12-06 - pdn-soundmodem 0.43.0 -> 0.109.0 (plan-962 A0)
+
+The node's `pdn-soundmodem` pin moves 66 releases, on its own. Central package management refuses the downgrade its dependency floors imply, so `M0LTE.Ardop` moves 0.4.0 -> 0.6.0 and `System.IO.Ports` 10.0.11 -> 10.0.15 with it; nothing else changes.
+
+The solution compiled at the new pin with no source changes except ARDOP: its bursts now declare that they own the channel's timing (the daemon's arrangement, replacing the persistence-255 workaround), so an ARQ turnaround waits on neither the packet CSMA roll nor another transmitter's hold, and a refused burst is logged rather than killing the TNC's transmit worker. Two package behaviours move on purpose and are followed: the CM108 PTT release writes data before direction, so the pin is driven low instead of floating, and TX completion now means the audio was handed to the card, at most one card buffer ahead of the air (0.100.0). C4FSK transmits at each mode's published deviation without clipping. `SoundModemFrameTransportTests` is unchanged.
+
+The nightly package-upgrades run is still all-or-nothing with `Packet.Ax25.Sdl` 0.13.2, which no longer generates `Ax25Guard.RCEqNM201` or `Ax25ActionVerb.ApplyNegotiatedParameters`; filed as #977, the build-break half of #969. One test project at a time on precision3660-wsl, `Category!=HardwareLoop&Category!=Interop`: 5357 passed, 0 failed, 47 skipped across 15 projects; Packet.Interop.Tests matched no non-interop test.
+
 ### 2026-11-11 - Packet.Aprs pin moves to 1.0.0
 
 The `Packet.Aprs` pin goes from 0.55.0 to 1.0.0 (frozen API). Only the interop tests, `Packet.Fuzz` and `Packet.AprsIs.Spike` use it, and none needed a code change; test and tooling only, no release impact.
