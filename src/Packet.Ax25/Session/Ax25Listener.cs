@@ -461,6 +461,14 @@ public sealed partial class Ax25Listener : IAsyncDisposable
     /// (<see cref="Ax25ConnectFailure.NoAnswer"/>), or anything else
     /// (<see cref="Ax25ConnectFailure.LinkReset"/>).
     /// </returns>
+    /// <summary>
+    /// Test seam (<c>InternalsVisibleTo</c> <c>Packet.Ax25.Tests</c>): invoked by a dial after its
+    /// queue drain has found nothing decisive and before it parks on the wake-up, so a test can
+    /// place a signal in exactly that window and prove the wait was registered first. Null unless
+    /// a test sets it; a production dial pays one null check.
+    /// </summary>
+    internal Action? OnDialBetweenDrainAndWait { get; set; }
+
     public Task<Ax25Session> ConnectAsync(Callsign remote, CancellationToken ct = default)
         => ConnectAsync(remote, MyCall, ct);
 
@@ -789,6 +797,11 @@ public sealed partial class Ax25Listener : IAsyncDisposable
             {
                 return connected;
             }
+
+            // Test seam only (see OnDialBetweenDrainAndWait): a signal offered here lands in
+            // the window between the drain and the wait, where only a wait that is already
+            // registered can see it.
+            OnDialBetweenDrainAndWait?.Invoke();
 
             try { await wake.WaitAsync(cts.Token).ConfigureAwait(false); }
             catch (OperationCanceledException) { break; }

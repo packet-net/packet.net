@@ -17,6 +17,13 @@
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Ax25Listener.OnDialBetweenDrainAndWait: the one seam a test needs to place a signal in
+         the window between a dial's queue drain and its wait, and prove the wait was already
+         registered (packet-net/packet.net#963 item 3). No public surface moves. -->
+    <InternalsVisibleTo Include="Packet.Ax25.Tests" />
+  </ItemGroup>
+
   <PropertyGroup>
     <PackageId>Packet.Ax25</PackageId>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>

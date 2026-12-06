@@ -50,9 +50,9 @@ public sealed class Ax25ListenerDialClockTests
     public async Task A_connect_with_no_answer_ends_when_the_listener_clock_reaches_its_budget()
     {
         // N2 = 1 and T1V = 200 ms: the dial's own backstop is (N2+1) x T1V from the request,
-        // and the SDL's Awaiting Connection gives up after one retry of the same length.
-        // Either ends the dial, and both are on the listener's clock, so the test advances
-        // that clock rather than waiting for anything.
+        // and the SDL's Awaiting Connection gives up after one retry of the same length. Either
+        // ends the dial, and both are on the listener's clock, so the test steps that clock and
+        // shows the dial ends there rather than at the test's guard.
         var time = new FakeTimeProvider();
         var modem = new LoopbackModem();
         await using var listener = new Ax25Listener(modem, new Ax25ListenerOptions
@@ -69,12 +69,17 @@ public sealed class Ax25ListenerDialClockTests
 
         dial.IsCompleted.Should().BeFalse("nothing has answered and the listener's clock has not moved");
 
-        time.Advance(TimeSpan.FromSeconds(30));
+        var budget = TimeSpan.FromMilliseconds((1 + 1) * 200);
 
-        var act = async () => await dial.WithTimeout(TimeSpan.FromSeconds(5));
-        var ex = (await act.Should().ThrowAsync<Exception>()).Which;
-        (ex is TimeoutException || ex is Ax25ConnectFailedException { Failure: Ax25ConnectFailure.NoAnswer })
-            .Should().BeTrue("an unanswered dial ends on the listener's clock, as its own backstop or as the SDL's retry exhaustion");
+        // Step to one step short of the listener's budget: the dial must still be waiting, so
+        // it ends because that budget is reached on the listener's clock and not for any other
+        // reason. The check tolerates a continuation that has not run yet; it cannot pass a
+        // dial that ended at the budget.
+        await StepUntilAsync(time, dial, budget - Step);
+        dial.IsCompleted.Should().BeFalse("the listener's (N2+1) x T1V budget has not been reached on its clock");
+
+        time.Advance(Step);
+        await AssertNoAnswerAsync(dial, PeerCall);
     }
 
     [Fact]
@@ -147,7 +152,8 @@ public sealed class Ax25ListenerDialClockTests
     {
         // The peer never answers the DISC, so the release ends the way the SDL bounds it: T1
         // runs out N2 times and the link is declared gone. Only then does the dial go on the
-        // air, and with no answer there either it ends too. Nothing waits on the wall.
+        // air, and with no answer there either it ends too. The clock is stepped, so the test
+        // shows the wait ends on the listener's budget rather than at its own guard.
         var time = new FakeTimeProvider();
         var modem = new LoopbackModem();
         await using var listener = new Ax25Listener(modem, new Ax25ListenerOptions
@@ -167,37 +173,168 @@ public sealed class Ax25ListenerDialClockTests
         dial.IsCompleted.Should().BeFalse("the previous link has not finished releasing");
         modem.OutboundFrameCount.Should().Be(sentForRelease, "a dial waiting for the release sends nothing of its own");
 
-        time.Advance(TimeSpan.FromSeconds(30));
+        // The release backstop is (N2+1) x (2 x T1V + 125 x N2) from the dial's start, and the
+        // dial that follows it has its own (N2+1) x T1V. Step through both on the listener's
+        // clock: the release must be over by its budget, and the dial must end by the pair.
+        var releaseBudget = TimeSpan.FromMilliseconds((1 + 1) * ((2 * 200) + (125 * 1)));
+        var connectBudget = TimeSpan.FromMilliseconds((1 + 1) * 200);
 
-        var act = async () => await dial.WithTimeout(TimeSpan.FromSeconds(5));
-        var ex = (await act.Should().ThrowAsync<Exception>()).Which;
-        (ex is TimeoutException || ex is Ax25ConnectFailedException { Failure: Ax25ConnectFailure.NoAnswer })
-            .Should().BeTrue("once the release ends the dial runs to its own end, all of it on the listener's clock");
+        await StepUntilAsync(time, dial, releaseBudget);
+        session.CurrentState.Should().NotBe("AwaitingRelease",
+            "the release ends within the listener's budget on its clock, not at the test's guard");
+
+        await StepUntilAsync(time, dial, connectBudget);
+        await AssertNoAnswerAsync(dial, PeerCall);
     }
 
     [Fact]
-    public void The_listener_source_has_no_Task_Delay_that_ignores_the_listener_clock()
+    public async Task A_confirm_offered_between_the_dial_s_drain_and_its_wait_is_not_lost()
+    {
+        // The dial registers its wake-up before it drains, so a signal that lands after the
+        // drain has found nothing still completes the wait. The seam places the UA exactly in
+        // that window and waits there until the listener has offered the confirm: a dial that
+        // registered its wait after the drain would then park with the confirm already queued
+        // and never woken, and the listener's clock is never advanced, so it would fail at the
+        // guard.
+        var time = new FakeTimeProvider();
+        var modem = new LoopbackModem();
+        await using var listener = new Ax25Listener(modem, new Ax25ListenerOptions
+        {
+            MyCall = LocalCall,
+            N2 = 10,
+            T1V = TimeSpan.FromSeconds(5),
+            PreConnectXidNegotiatesSrej = false,
+        }, time);
+        await listener.StartAsync();
+
+        var offered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int taken = 0;
+        listener.OnDialBetweenDrainAndWait = () =>
+        {
+            if (Interlocked.Exchange(ref taken, 1) != 0)
+            {
+                return;
+            }
+
+            var dialling = listener.ActiveSessions.Should().ContainSingle().Subject;
+            dialling.DataLinkSignalEmitted += (_, sig) =>
+            {
+                if (sig is DataLinkConnectConfirm)
+                {
+                    offered.TrySetResult();
+                }
+            };
+            modem.InjectInbound(Ax25Frame.Ua(LocalCall, PeerCall, finalBit: true));
+            offered.Task.Wait(TimeSpan.FromSeconds(5))
+                .Should().BeTrue("the confirm reaches the dial while it is between drain and wait");
+        };
+
+        var before = time.GetUtcNow();
+        var dial = listener.ConnectAsync(PeerCall, LocalCall, extended: false, preConnectXidNegotiatesSrej: false);
+
+        var session = await dial.WithTimeout(TimeSpan.FromSeconds(5));
+
+        session.CurrentState.Should().Be("Connected", "a confirm offered after the drain still completes the dial");
+        time.GetUtcNow().Should().Be(before, "the dial needed no clock movement, so nothing about it waits on a timer");
+    }
+
+    [Fact]
+    public void The_listener_source_has_no_wall_clock_wait()
     {
         var file = Path.Combine(RepoRoot(), "src", "Packet.Ax25", "Session", "Ax25Listener.cs");
         File.Exists(file).Should().BeTrue($"the listener's source must be found at {file}");
 
         var text = File.ReadAllText(file);
         var offenders = new List<string>();
+
+        // Task.Delay must take the listener's provider: Task.Delay(ms, token) is real time.
         var at = 0;
         while ((at = text.IndexOf("Task.Delay(", at, StringComparison.Ordinal)) >= 0)
         {
-            var call = DelayCallAt(text, at);
+            var call = CallAt(text, at, "Task.Delay");
             if (!call.Contains("timeProvider", StringComparison.Ordinal))
             {
-                offenders.Add(call.Replace('\n', ' '));
+                offenders.Add(Where(text, at) + ": " + Flatten(call));
             }
             at += "Task.Delay(".Length;
         }
 
+        // And nothing else that waits on real time, however it is written.
+        foreach (var token in new[] { "Thread.Sleep", "SpinWait", "SpinUntil", "Thread.Yield", "PeriodicTimer", "new Timer" })
+        {
+            var index = 0;
+            while ((index = text.IndexOf(token, index, StringComparison.Ordinal)) >= 0)
+            {
+                offenders.Add(Where(text, index) + ": " + Flatten(CallAt(text, index, token)));
+                index += token.Length;
+            }
+        }
+
         offenders.Should().BeEmpty(
-            "every Task.Delay in the listener must run on the listener's TimeProvider so a consumer's " +
-            "FakeTimeProvider can drive it; a real-time wait cannot be driven by the consumer's clock. " +
+            "every wait in the listener must run on the listener's TimeProvider so a consumer's " +
+            "FakeTimeProvider can drive it; a wall-clock wait cannot be driven by the consumer's clock. " +
             "Offenders: " + string.Join("; ", offenders));
+    }
+
+    /// <summary>Advance a fake clock in fixed steps until a task ends, or for at most <paramref name="limit"/>.</summary>
+    private static async Task StepUntilAsync(FakeTimeProvider time, Task task, TimeSpan limit)
+    {
+        var stepped = TimeSpan.Zero;
+        while (!task.IsCompleted && stepped < limit)
+        {
+            time.Advance(Step);
+            stepped += Step;
+            await Task.Yield();   // let the task's continuation run before the next step
+        }
+    }
+
+    /// <summary>
+    /// The two ways an unanswered dial ends on the listener's clock: its own timeout, or the
+    /// SDL's retry exhaustion. Anything else, including the test guard's own TimeoutException,
+    /// fails.
+    /// </summary>
+    private static async Task AssertNoAnswerAsync(Task<Ax25Session> dial, Callsign remote)
+    {
+        var act = async () => await dial.WithTimeout(TimeSpan.FromSeconds(5));
+        var ex = (await act.Should().ThrowAsync<Exception>()).Which;
+        if (ex is TimeoutException)
+        {
+            ex.Message.Should().StartWith(
+                $"outbound connect to {remote}",
+                "the listener's own timeout on its clock, not the test guard's");
+            return;
+        }
+
+        ex.Should().BeOfType<Ax25ConnectFailedException>("an unanswered dial ends as the listener's timeout or the SDL's retry exhaustion");
+        ((Ax25ConnectFailedException)ex).Failure.Should().Be(Ax25ConnectFailure.NoAnswer);
+    }
+
+    private static readonly TimeSpan Step = TimeSpan.FromMilliseconds(100);
+
+    private static string Where(string text, int index) => $"Ax25Listener.cs:{text.AsSpan(0, index).Count('\n') + 1}";
+
+    private static string Flatten(string call) => string.Join(' ', call.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries));
+
+    /// <summary>The whole <paramref name="name"/>(...) call starting at <paramref name="start"/>.</summary>
+    private static string CallAt(string text, int start, string name)
+    {
+        int depth = 0;
+        for (int i = start + name.Length; i < text.Length; i++)
+        {
+            if (text[i] == '(')
+            {
+                depth++;
+            }
+            else if (text[i] == ')')
+            {
+                depth--;
+                if (depth == 0)
+                {
+                    return text[start..(i + 1)];
+                }
+            }
+        }
+        return text[start..];
     }
 
     /// <summary>
@@ -215,28 +352,6 @@ public sealed class Ax25ListenerDialClockTests
         await modem.SentFrames.WaitForCountAsync(1, TimeSpan.FromSeconds(2));   // UA
         await WaitFor(() => session.CurrentState == "Connected", TimeSpan.FromSeconds(5), "the link is up");
         return session;
-    }
-
-    /// <summary>The whole <c>Task.Delay(...)</c> call starting at <paramref name="start"/>.</summary>
-    private static string DelayCallAt(string text, int start)
-    {
-        int depth = 0;
-        for (int i = start + "Task.Delay".Length; i < text.Length; i++)
-        {
-            if (text[i] == '(')
-            {
-                depth++;
-            }
-            else if (text[i] == ')')
-            {
-                depth--;
-                if (depth == 0)
-                {
-                    return text[start..(i + 1)];
-                }
-            }
-        }
-        return text[start..];
     }
 
     /// <summary>Walk up from the test assembly to the repository root (the dir holding src/Packet.Ax25).</summary>
