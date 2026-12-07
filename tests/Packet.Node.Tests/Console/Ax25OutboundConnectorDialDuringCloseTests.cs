@@ -207,6 +207,8 @@ public sealed class Ax25OutboundConnectorDialDuringCloseTests
         await conn.WriteAsync(Encoding.ASCII.GetBytes("last words\r"));
         await conn.DisposeAsync();
         rig.NodeSession.CurrentState.Should().Be("Connected", "the DISC waits for the peer's acknowledgement");
+        // The write's I-frame goes out asynchronously: wait until it has, so it is lost, not acked.
+        await Wait.ForAsync(() => rig.NodeFrames.Exists(f => f.FrameType == Ax25FrameType.I), "the I-frame is on the air");
 
         var entered = new ManualResetEventSlim();
         var release = new ManualResetEventSlim();
