@@ -273,9 +273,10 @@ public sealed class Ax25OutboundConnectorDialDuringCloseTests
         rig.Advisor!.SetBusy(true);
         var (entered, release) = await CloseWithUnackedDataAsync(rig);
         var dial = rig.Connector.ConnectAsync(PeerCall, CancellationToken.None);
-        rig.PeerSilent = false;
 
+        // The peer stays silent through this advance: its own delayed ack (T2) is on the same clock.
         rig.Time.Advance(TimeSpan.FromSeconds(3));
+        rig.PeerSilent = false;
         entered.IsSet.Should().BeFalse("T1 is held while the channel is busy: " + string.Join(",", rig.NodeFrames.Select(f => f.FrameType.ToString())));
 
         rig.Time.Advance(TimeSpan.FromSeconds(3));   // past the ceiling: T1 runs again and polls
