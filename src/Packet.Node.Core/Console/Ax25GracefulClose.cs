@@ -287,7 +287,19 @@ internal sealed class Ax25GracefulClose
         if (disconnect)
         {
             PostDisconnect(session);
+            // From inside a dispatch the DL-DISCONNECT request is only queued, so completing now
+            // would let a dial waiting on this close read the link as still Connected and refuse
+            // it as already up (packet.net#999). The read below takes the session's dispatch lock,
+            // which is held until the queue has drained, so the close finishes once the DISC has
+            // been taken (the session is then Awaiting Release, and a dial waits for that).
+            _ = Task.Run(() =>
+            {
+                _ = session.AllSentDataAcknowledged;
+                finished.TrySetResult();
+            });
+            return true;
         }
+
         finished.TrySetResult();
         return true;
     }
