@@ -1318,8 +1318,9 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
         }
 
         // The modem chain as it stands here (before the optional RSSI-tagging wrap):
-        // the transport ICsmaChannelParams / ITxCompletionTransport feature-detection
-        // must target, because the tagging wrapper deliberately doesn't forward those.
+        // the transport ICsmaChannelParams feature-detection must target, because the
+        // tagging wrapper deliberately doesn't forward that. (It does forward
+        // ITxCompletionTransport and ILinkAdvisor when the modem has them.)
         var modemTransport = transport;
 
         // In-process soundmodem: attach the per-frame receive-quality early-warning log (#635).

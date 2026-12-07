@@ -461,10 +461,10 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
         await _channelHost.DisposeAsync().ConfigureAwait(false);
     }
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "ofdm-fm {Endpoint}: refused a frame: {Reason}")]
+    [LoggerMessage(Level = LogLevel.Warning, Message = "{Endpoint}: refused a frame: {Reason}")]
     private static partial void LogRefused(ILogger logger, string endpoint, string reason);
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "ofdm-fm {Endpoint}: {Message}")]
+    [LoggerMessage(Level = LogLevel.Warning, Message = "{Endpoint}: {Message}")]
     private static partial void LogBound(ILogger logger, string endpoint, string message);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "{Message}")]

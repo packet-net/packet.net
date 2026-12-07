@@ -66,6 +66,49 @@ public class RssiTaggingTransportTests
     }
 
     [Fact]
+    public async Task A_Wrapped_Transport_Tags_Frames_Like_A_Constructed_One()
+    {
+        var time = new SamplerClock();
+        var radio = new FakeRadio { ChannelBusy = false, RssiDbm = -128f };
+        var transport = new FakeTransport();
+        await using var tagged = RssiTaggingTransport.Wrap(transport, radio, Options, time);
+
+        // Two idle polls establish the noise floor at -128.
+        await time.WaitUntilParkedAsync();
+        await time.TickAsync(TimeSpan.FromMilliseconds(400));
+
+        // Carrier rises; the channel now reads -90. (Nudge the clock so the rise instant is
+        // strictly after the last idle sample - inclusive window boundaries.)
+        time.AdvanceWithoutSampling(TimeSpan.FromMilliseconds(1));
+        var rise = time.GetUtcNow();
+        radio.RssiDbm = -90f;
+        radio.RaiseCarrierSense(true, rise);
+        for (int i = 0; i < 5; i++)
+        {
+            await time.TickAsync(TimeSpan.FromMilliseconds(400)); // covers whichever period is pending
+        }
+
+        // 147-byte frame at 1200 bd -> (147+3)*8/1200 = 1.0 s estimated airtime.
+        var receivedAt = time.GetUtcNow();
+        transport.Push(new Ax25InboundFrame(new byte[147], 0, receivedAt));
+
+        var frame = await ReadOneAsync(tagged);
+
+        frame.Radio.Should().NotBeNull();
+        var radioMeta = frame.Radio!.Value;
+        radioMeta.RssiDbm.Should().BeApproximately(-90f, 0.01f);
+        radioMeta.NoiseFloorDbm.Should().BeApproximately(-128f, 0.01f);
+        radioMeta.SnrDb.Should().BeApproximately(38f, 0.01f);
+        radioMeta.RssiMinDbm.Should().BeApproximately(-90f, 0.01f);
+        radioMeta.RssiMaxDbm.Should().BeApproximately(-90f, 0.01f);
+        radioMeta.RssiSampleCount.Should().BeGreaterThanOrEqualTo(3);
+        radioMeta.CarrierRiseAt.Should().Be(rise);
+        radioMeta.BurstIndex.Should().Be(0);
+        radioMeta.EstimatedAirtime.Should().Be(TimeSpan.FromSeconds(1));
+        radioMeta.PreDataCarrier.Should().Be(receivedAt - TimeSpan.FromSeconds(1) - rise);
+    }
+
+    [Fact]
     public async Task Later_Frames_In_The_Same_Window_Get_Burst_Indices_And_No_PreDataCarrier()
     {
         var time = new SamplerClock();

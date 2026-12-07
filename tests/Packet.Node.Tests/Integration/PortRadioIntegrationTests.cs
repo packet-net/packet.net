@@ -56,7 +56,7 @@ public sealed class PortRadioIntegrationTests
             await Wait.ForAsync(() => supervisor.RunningPortIds.Contains("a"), "port a up");
 
             var port = supervisor.GetPort("a")!;
-            port.Transport.Should().BeOfType<InboundRadioTap>(
+            port.Transport.Should().BeAssignableTo<InboundRadioTap>(
                 "a port with a radio block runs over the node radio tap (outside the tagging wrapper)");
             port.Radio.Should().BeSameAs(radio, "the running port owns the opened radio");
             port.RadioStatus.Should().NotBeNull("an attached radio gets a status/health monitor");
@@ -115,7 +115,7 @@ public sealed class PortRadioIntegrationTests
         await Wait.ForAsync(() => supervisor.RunningPortIds.Contains("a"), "port a up despite the radio fault");
 
         var port = supervisor.GetPort("a")!;
-        port.Transport.Should().NotBeOfType<RssiTaggingTransport>("the radio failed — no tagging wrapper");
+        port.Transport.Should().NotBeAssignableTo<RssiTaggingTransport>("the radio failed — no tagging wrapper");
         port.Radio.Should().BeNull();
         port.InnerTransport.Should().BeNull();
         radios.Requests.Should().HaveCount(PortSupervisor.RadioOpenAttempts,

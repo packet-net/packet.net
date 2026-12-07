@@ -309,6 +309,11 @@ public class OfdmFmPortTransportTests
             await pair.A.SendAsync(Ax25Frame.Sabm(node, peer).ToBytes());
             await pair.PumpAsync(() => heardByA.Any(h => h.Frame.FrameType == Ax25FrameType.Ua) && pair.Quiet);
 
+            // Let the node's stack finish with the connection before the next frame goes: two transmitters on one channel lose both bursts.
+            int settle = 0;
+            await pair.PumpAsync(() => ++settle > 50);
+            await pair.PumpAsync(() => pair.Quiet);
+
             await pair.A.SendAsync(Ax25Frame.I(node, peer, nr: 0, ns: 0, new byte[100]).ToBytes());
             await pair.PumpAsync(() => heardByA.Any(h => h.Frame.FrameType == Ax25FrameType.Rr && h.Frame.Nr == 1), blocks: 600);
 
@@ -400,6 +405,11 @@ public class OfdmFmPortTransportTests
         {
             await pair.A.SendAsync(Ax25Frame.Sabm(node, peer).ToBytes());
             await pair.PumpAsync(() => heardByA.Any(h => h.Frame.FrameType == Ax25FrameType.Ua) && pair.Quiet);
+
+            // Let the node's stack finish with the connection before the next frame goes: two transmitters on one channel lose both bursts.
+            int settle = 0;
+            await pair.PumpAsync(() => ++settle > 50);
+            await pair.PumpAsync(() => pair.Quiet);
             await pair.A.SendAsync(Ax25Frame.I(node, peer, nr: 0, ns: 0, new byte[100]).ToBytes());
             await pair.PumpAsync(() => heardByA.Any(h => h.Frame.FrameType == Ax25FrameType.Rr && h.Frame.Nr == 1), blocks: 600);
 

@@ -106,7 +106,7 @@ public sealed class PortRigRadioIntegrationTests
 
             var port = supervisor.GetPort("hf")!;
             port.Radio.Should().BeOfType<RigRadioControl>("kind rig re-presents the rig through the radio seam");
-            port.Transport.Should().BeOfType<InboundRadioTap>(
+            port.Transport.Should().BeAssignableTo<InboundRadioTap>(
                 "a strength-capable rig-backed radio gets the RSSI-tagging wrap like any other radio");
             // The rig-status side is undisturbed: its own connection, its own poller.
             rigs.Requests.Should().HaveCount(2, "the radio arm and the status poller each dial a dedicated connection");
@@ -217,7 +217,7 @@ public sealed class PortRigRadioIntegrationTests
         port.Radio.Should().BeOfType<RigRadioControl>();
         port.Radio!.Capabilities.Should().Be(RadioCapabilities.CarrierSense, "DcdRead maps to carrier-sense only");
         // No RSSI ⇒ no tagging wrap: the inbound path is wired exactly as a no-radio port's.
-        port.Transport.Should().NotBeOfType<InboundRadioTap>("a DCD-only radio cannot feed the RSSI tagger");
+        port.Transport.Should().NotBeAssignableTo<InboundRadioTap>("a DCD-only radio cannot feed the RSSI tagger");
         port.InnerTransport.Should().BeNull("without the wrap, Transport IS the modem chain");
 
         // And the port still carries traffic (the gate is clear - the fake's DCD reads false).
