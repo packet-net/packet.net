@@ -280,7 +280,17 @@ public sealed class Ax25OutboundConnectorDialDuringCloseTests
         rig.Time.Advance(TimeSpan.FromSeconds(3));
         entered.IsSet.Should().BeFalse("T1 is held while the channel is busy: " + string.Join(",", rig.NodeFrames.Select(f => f.FrameType.ToString())));
 
-        rig.Time.Advance(TimeSpan.FromSeconds(10));   // past the ceiling (4 s): T1 runs again and polls
+        // Past the ceiling (4 s) T1 runs again and polls. One step at a time, stopping at the poll:
+        // the clock is never advanced once the reply is on its way to the blocking handler.
+        await Wait.ForAsync(() =>
+        {
+            if (rig.NodeFrames.Exists(f => f.FrameType != Ax25FrameType.I))
+            {
+                return true;
+            }
+            rig.Time.Advance(TimeSpan.FromSeconds(1));
+            return false;
+        }, "the poll goes out once the hold ceiling has passed");
         await Wait.ForAsync(() => entered.IsSet, "the hold ceiling passes and the poll is answered");
         release.Set();
 
