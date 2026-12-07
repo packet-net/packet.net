@@ -179,6 +179,8 @@ shown on the Ports screen and in `GET /api/v1/ports` as `ofdmFmLinks`. It also
 carries the station's loss counters, `audioLostCount` and `burstsDropped` (rising
 means the machine is behind the audio), and `ignoredSettingsCount`.
 
+The port also tells the AX.25 stack when the channel is busy or a received burst is still being decoded, and when a burst has finished: the stack holds its timers over the first and acknowledges at the second, so a reply that has begun is never cut short and an acknowledgement does not wait for its own timer. Nothing is set for this.
+
 The same figures feed NET/ROM. A level 4 circuit whose first hop is this port
 keeps its retransmit timeout at or above that link's T1 instead of the fixed five
 seconds, and the routing snapshot shows the rate each way beside the neighbour.

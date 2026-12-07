@@ -12,7 +12,7 @@ namespace Packet.Node.Core.Transports;
 /// The <c>kind: ofdm-fm</c> port: the adaptive OFDM-FM station (pdn-soundmodem's
 /// <see cref="OfdmFmStationHost"/>) hosted in the node's own process over one audio device, with
 /// the station's frame port presented to the AX.25 stack as a plain
-/// <see cref="IAx25Transport"/> and <see cref="ITxCompletionTransport"/>.
+/// <see cref="IAx25Transport"/>, <see cref="ITxCompletionTransport"/> and <see cref="ILinkAdvisor"/>.
 /// </summary>
 /// <remarks>
 /// <para><b>What it owns.</b> A <see cref="SoundModemChannelHost"/> at 48 kHz (the RX pump and the
@@ -36,11 +36,16 @@ namespace Packet.Node.Core.Transports;
 /// <c>ofdm-fm/</c> in the node's states directory, read before the station is built (so a node
 /// restarted inside the interval does not identify again) and written when the station starts one,
 /// off the host's thread.</para>
+/// <para><b>The link advisor.</b> The frame transport's <see cref="ILinkAdvisor"/> facet (busy, burst finished,
+/// per-peer advice) is forwarded as it is, so the AX.25 listener, which looks for the facet on the transport
+/// it is given, holds its timers while the channel is busy or a burst is still being decoded and acknowledges
+/// when a burst has finished. A wrapper that hid it would turn all of that off. The transport's one warning (a
+/// received burst the stack never finished with, released at its bound) is logged as one line.</para>
 /// <para><b>Threads.</b> The station raises its events on the receive thread inside its lock. The
 /// frame port and the AX.25 transport follow the pdn-soundmodem rule that a handler only copies
 /// what it was given and never calls the host; this class's handlers do the same.</para>
 /// </remarks>
-public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionTransport, ILinkRateSource
+public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionTransport, ILinkAdvisor, ILinkRateSource
 {
     /// <summary>The station's DSP and audio rate, fixed by the modem.</summary>
     public const int SampleRate = 48_000;
@@ -170,6 +175,7 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
         _host.IdentificationStarted += OnIdentificationStarted;
         _host.LinkState += OnLinkStateForRates;
         _frames.Refused += OnRefused;
+        _frames.Warning += OnBoundReleased;
     }
 
     /// <summary>
@@ -337,6 +343,14 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
         }
     }
 
+    private void OnBoundReleased(string message)
+    {
+        if (_logger is not null)
+        {
+            LogBound(_logger, _endpoint, message);
+        }
+    }
+
     private void Say(string message)
     {
         if (_logger is not null)
@@ -381,6 +395,33 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
     }
 
     /// <inheritdoc />
+    public bool Busy => _frames.Busy;
+
+    /// <inheritdoc />
+    public event Action? BusyChanged
+    {
+        add => _frames.BusyChanged += value;
+        remove => _frames.BusyChanged -= value;
+    }
+
+    /// <inheritdoc />
+    public event Action<LinkBurstFinished>? BurstFinished
+    {
+        add => _frames.BurstFinished += value;
+        remove => _frames.BurstFinished -= value;
+    }
+
+    /// <inheritdoc />
+    public event Action<LinkAdvice>? AdviceChanged
+    {
+        add => _frames.AdviceChanged += value;
+        remove => _frames.AdviceChanged -= value;
+    }
+
+    /// <inheritdoc />
+    public LinkAdvice? AdviceFor(string peer) => _frames.AdviceFor(peer);
+
+    /// <inheritdoc />
     public Task SendAsync(ReadOnlyMemory<byte> ax25, CancellationToken cancellationToken = default)
         => _frames.SendAsync(ax25, cancellationToken);
 
@@ -412,6 +453,7 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
         _host.IdentificationStarted -= OnIdentificationStarted;
         _host.LinkState -= OnLinkStateForRates;
         _frames.Refused -= OnRefused;
+        _frames.Warning -= OnBoundReleased;
         await _frames.DisposeAsync().ConfigureAwait(false);
         _port.Dispose();
         _tuning.Dispose();
@@ -421,6 +463,9 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "ofdm-fm {Endpoint}: refused a frame: {Reason}")]
     private static partial void LogRefused(ILogger logger, string endpoint, string reason);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "ofdm-fm {Endpoint}: {Message}")]
+    private static partial void LogBound(ILogger logger, string endpoint, string message);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "{Message}")]
     private static partial void LogLine(ILogger logger, string message);
