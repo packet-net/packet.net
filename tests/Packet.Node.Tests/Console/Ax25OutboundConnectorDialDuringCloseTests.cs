@@ -147,7 +147,9 @@ public sealed class Ax25OutboundConnectorDialDuringCloseTests
                 PreConnectXidNegotiatesSrej = false,
             };
             var node = new Ax25Listener(nodeTransport, Options(NodeCall), time);
-            var peer = new Ax25Listener(peerWire, Options(PeerCall), time);
+            // The peer has its own clock, which is never advanced: its delayed ack (T2) cannot fire, so
+            // it answers only what it is asked (a poll), and the node's clock alone drives the test.
+            var peer = new Ax25Listener(peerWire, Options(PeerCall), new FakeTimeProvider());
             node.FrameTraced += (_, e) =>
             {
                 if (e.Direction == FrameDirection.Transmitted)
@@ -274,9 +276,8 @@ public sealed class Ax25OutboundConnectorDialDuringCloseTests
         var (entered, release) = await CloseWithUnackedDataAsync(rig);
         var dial = rig.Connector.ConnectAsync(PeerCall, CancellationToken.None);
 
-        // The peer stays silent through this advance: its own delayed ack (T2) is on the same clock.
-        rig.Time.Advance(TimeSpan.FromSeconds(3));
         rig.PeerSilent = false;
+        rig.Time.Advance(TimeSpan.FromSeconds(3));
         entered.IsSet.Should().BeFalse("T1 is held while the channel is busy: " + string.Join(",", rig.NodeFrames.Select(f => f.FrameType.ToString())));
 
         rig.Time.Advance(TimeSpan.FromSeconds(3));   // past the ceiling: T1 runs again and polls
