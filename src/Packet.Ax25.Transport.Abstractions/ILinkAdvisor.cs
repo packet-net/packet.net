@@ -15,7 +15,7 @@ namespace Packet.Ax25.Transport;
 /// Threading and ordering rules, which are the contract:
 /// </para>
 /// <list type="number">
-/// <item><description><see cref="BusyChanged"/> and <see cref="AdviceChanged"/> may be raised on any thread, including inside the transport's own lock. A handler reads, copies and returns. It must not send or call the transport.</description></item>
+/// <item><description><see cref="BusyChanged"/> and <see cref="AdviceChanged"/> may be raised on any thread, including inside the transport's own lock. A handler reads, copies and returns. It must not send or call the transport. A transport must also not complete or fault a send task inline under a lock that <see cref="BusyChanged"/> handlers, or <see cref="Busy"/>, also take: the consumer's continuation runs inline and may read <see cref="Busy"/>.</description></item>
 /// <item><description><see cref="Busy"/> is a level. Two threads may raise <see cref="BusyChanged"/>; the handler reads <see cref="Busy"/> and applies it idempotently, so order does not matter.</description></item>
 /// <item><description><see cref="BurstFinished"/> is raised on the thread that enumerates <c>ReceiveAsync</c>, between frames, after every frame of that burst has been yielded and the consumer has come back for the next one. A handler may send.</description></item>
 /// <item><description><see cref="Busy"/> does not go false for a burst before rule 3's point for that burst.</description></item>

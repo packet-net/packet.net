@@ -114,17 +114,29 @@ internal sealed class AdvisorModem : ITxCompletionTransport, ILinkAdvisor
         ReadOnlyMemory<byte> ax25, TimeSpan? timeout = null, CancellationToken cancellationToken = default)
     {
         SentFrames.Add(ax25.ToArray());
+        lock (gate)
+        {
+            Timeouts.Add(timeout);
+        }
         if (AutoComplete)
         {
             return Task.FromResult(new TxCompletion(DateTimeOffset.UtcNow, DateTimeOffset.UtcNow));
         }
-        var tcs = new TaskCompletionSource<TxCompletion>(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Continuations run inline on the thread that completes or faults the send, so a test that
+        // calls CompleteOldest or FaultOldest sees the listener's reaction before the call returns.
+        var tcs = new TaskCompletionSource<TxCompletion>(TaskCreationOptions.None);
         lock (gate)
         {
             pending.Add(tcs);
         }
         return tcs.Task;
     }
+
+    /// <summary>The timeout each confirmed-TX send was given, in order.</summary>
+    public List<TimeSpan?> Timeouts { get; } = new();
+
+    /// <summary>Cancel the oldest pending confirmed-TX send, as a transport does on shutdown.</summary>
+    public void CancelOldest() => Take()?.TrySetCanceled();
 
     /// <summary>Number of confirmed-TX sends not yet completed or faulted.</summary>
     public int PendingCount
