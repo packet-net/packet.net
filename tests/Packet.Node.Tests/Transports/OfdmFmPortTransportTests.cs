@@ -12,6 +12,7 @@ using Packet.Node.Core.Transports;
 using Packet.SoundModem.Channel;
 using Packet.SoundModem.Modems.OfdmFmStation;
 using Packet.Node.Tests.Support;
+using Packet.Tests.Shared;
 
 namespace Packet.Node.Tests.Transports;
 
@@ -21,10 +22,14 @@ namespace Packet.Node.Tests.Transports;
 /// </summary>
 /// <remarks>
 /// The audio is sample-for-sample: each station's output is the other station's input. The clock
-/// is a <see cref="FakeTimeProvider"/> that moves only when the pump feeds a block of audio, so the
-/// run's timeline is the audio's and not the wall clock's. Nothing here overlaps two transmitters:
-/// each send is waited out before the next is started. The DSP is real, so this is one exchange,
-/// not a seed sweep; the sweeps belong beside the modem in pdn-soundmodem (plan-962 A3).
+/// is a <see cref="FakeTimeProvider"/> that moves only when the pump has fed a block of audio
+/// <em>and both stations have finished processing it</em>, so the run's timeline is the audio's
+/// and not the wall clock's. Without that second half the test can run the clock far ahead of the
+/// DSP, exhaust its block budget while the stations still have audio queued, and report a missing
+/// exchange that was only late. Nothing here overlaps two transmitters: each send is waited out
+/// before the next is started, and a port's stack is given until it is idle before the next frame
+/// is offered. The DSP is real, so this is one exchange, not a seed sweep; the sweeps belong
+/// beside the modem in pdn-soundmodem (plan-962 A3).
 /// </remarks>
 public class OfdmFmPortTransportTests
 {
@@ -41,8 +46,8 @@ public class OfdmFmPortTransportTests
     public async Task Two_Cross_Connected_Ports_Exchange_A_Frame_Each_Way()
     {
         var clock = new FakeTimeProvider();
-        using var aAudio = new Pipe(capacitySamples: 4 * Rate);
-        using var bAudio = new Pipe(capacitySamples: 4 * Rate);
+        using var aAudio = new Pipe();
+        using var bAudio = new Pipe();
         using var aAir = new Air(bAudio);
         using var bAir = new Air(aAudio);
 
@@ -78,7 +83,7 @@ public class OfdmFmPortTransportTests
             InvalidOperationException unidentified =
                 (await unidentifiedSend.Should().ThrowAsync<InvalidOperationException>()).Which;
             unidentified.Message.Should().Contain("no callsign set");
-            await FeedAsync(clock, aAudio, bAudio, blocks: 5);
+            await FeedAsync(clock, a, aAudio, b, bAudio, blocks: 5);
             aAir.KeyAttempts.Should().Be(0, "the station only listens until it is given a callsign");
 
             // 2. With callsigns, an oversize frame faults the send and keys nothing.
@@ -95,21 +100,17 @@ public class OfdmFmPortTransportTests
             //    and show the send is still incomplete while the stations have not reported it.
             aAir.HoldNextBurst();
             Task<TxCompletion> sending = a.SendAwaitingCompletionAsync(toB);
-            await PumpAsync(clock, aAudio, bAudio, until: () => aAir.HeldReached, blocks: 300);
+            await PumpAsync(clock, a, aAudio, b, bAudio, until: () => aAir.HeldReached, blocks: 300);
             sending.IsCompleted.Should().BeFalse("the send completes at the end of its burst, not when it is queued");
             Volatile.Read(ref transmittedByA).Should().Be(0, "the modem has not reported the burst yet");
             aAir.Unkeys.Should().Be(0, "the burst has not finished while its audio is still being written");
             aAir.ReleaseHeld();
-            // A's burst is written into B's capture pipe in one go. While that write is in
-            // flight the test must not feed B's pipe itself, or the two waiters on the pipe's
-            // lock can starve the burst; feed A's capture only until the transmitter unkeys.
             await PumpAsync(
-                clock, aAudio, bAudio,
+                clock, a, aAudio, b, bAudio,
                 until: () => !aAir.Keyed,
-                blocks: 600,
-                feedB: false);
+                blocks: 600);
             await PumpAsync(
-                clock, aAudio, bAudio,
+                clock, a, aAudio, b, bAudio,
                 until: () => sending.IsCompleted && receivedByB.Any(f => f.SequenceEqual(toB)),
                 blocks: 600);
             TxCompletion completion = await sending;
@@ -121,19 +122,19 @@ public class OfdmFmPortTransportTests
             // 4. And the other way: B sends once nothing is keyed or queued anywhere, so the two
             //    transmitters never overlap.
             await PumpAsync(
-                clock, aAudio, bAudio,
+                clock, a, aAudio, b, bAudio,
                 until: () => Quiet(a, aAir, b, bAir),
                 blocks: 300);
             Task<TxCompletion> reply = b.SendAwaitingCompletionAsync(toA);
             await PumpAsync(
-                clock, aAudio, bAudio,
+                clock, a, aAudio, b, bAudio,
                 until: () => reply.IsCompleted && receivedByA.Any(f => f.SequenceEqual(toA)),
                 blocks: 300);
             await reply;
             receivedByA.Count(f => f.SequenceEqual(toA)).Should().Be(1, "B's frame reaches A exactly once");
 
             // 5. Neither frame turns up a second time while the channel is quiet.
-            await FeedAsync(clock, aAudio, bAudio, blocks: 30);
+            await FeedAsync(clock, a, aAudio, b, bAudio, blocks: 30);
             receivedByB.Count(f => f.SequenceEqual(toB)).Should().Be(1);
             receivedByA.Count(f => f.SequenceEqual(toA)).Should().Be(1);
         }
@@ -145,13 +146,12 @@ public class OfdmFmPortTransportTests
             // them, where otherwise each join waits out its timeout (about 4 s per run).
             aAudio.Dispose();
             bAudio.Dispose();
-            try
-            {
-                await Task.WhenAll(drainA, drainB).WaitAsync(TimeSpan.FromSeconds(10));
-            }
-            catch (OperationCanceledException)
-            {
-            }
+            await Task.WhenAll(drainA, drainB).WaitAsync(TestWait.DefaultBudget);
+            // Disposed here rather than left to the implicit `await using`, so the wait for the
+            // transport's threads to stop is bounded by the repo's hang guard too. A second
+            // disposal at the end of the scope finds the flag already set and returns at once.
+            await Task.WhenAll(a.DisposeAsync().AsTask(), b.DisposeAsync().AsTask())
+                .WaitAsync(TestWait.DefaultBudget);
         }
     }
 
@@ -160,9 +160,9 @@ public class OfdmFmPortTransportTests
     {
         public FakeTimeProvider Clock { get; } = new();
 
-        public Pipe AAudio { get; } = new(capacitySamples: 4 * Rate);
+        public Pipe AAudio { get; } = new();
 
-        public Pipe BAudio { get; } = new(capacitySamples: 4 * Rate);
+        public Pipe BAudio { get; } = new();
 
         public Air AAir { get; }
 
@@ -187,28 +187,27 @@ public class OfdmFmPortTransportTests
             B.SetIdentity("G4ABC").Should().Be(IdentityResult.Accepted);
         }
 
-        /// <summary>Feeds quiet audio and moves the clock by each block, but not into a pipe whose station is being written to by the other's burst: two feeders on one pipe can starve the burst.</summary>
-        public async Task PumpAsync(Func<bool> until, int blocks = 600)
+        /// <summary>Feeds quiet audio and moves the clock by each block only once both stations
+        /// have processed it.</summary>
+        public Task PumpAsync(Func<bool> until, int blocks = 600) =>
+            OfdmFmPortTransportTests.PumpAsync(Clock, A, AAudio, B, BAudio, until, blocks);
+
+        /// <summary>Waits, on the ports' own signals, until neither stack has a frame in hand:
+        /// nothing queued for the air, no report outstanding, and both receive pumps parked. This
+        /// is the condition the fixed settle block was standing in for.</summary>
+        public async Task IdleAsync()
         {
-            for (int i = 0; i < blocks && !until(); i++)
+            while (true)
             {
-                if (!BAir.Keyed)
+                Task changedA = A.StateChanged();
+                Task changedB = B.StateChanged();
+                if (A.Idle && B.Idle)
                 {
-                    AAudio.Feed(Silence);
+                    return;
                 }
 
-                if (!AAir.Keyed)
-                {
-                    BAudio.Feed(Silence);
-                }
-
-                Clock.Advance(BlockTime);
-                await Task.Yield();
-            }
-
-            if (!until())
-            {
-                throw new TimeoutException($"the exchange did not happen within {blocks} blocks of audio");
+                await Task.WhenAny(changedA, changedB)
+                    .WaitAsync(TestWait.DefaultBudget);
             }
         }
 
@@ -218,8 +217,8 @@ public class OfdmFmPortTransportTests
         {
             AAudio.Dispose();
             BAudio.Dispose();
-            await A.DisposeAsync();
-            await B.DisposeAsync();
+            await Task.WhenAll(A.DisposeAsync().AsTask(), B.DisposeAsync().AsTask())
+                .WaitAsync(TestWait.DefaultBudget);
             AAir.Dispose();
             BAir.Dispose();
         }
@@ -261,7 +260,7 @@ public class OfdmFmPortTransportTests
             stop.Cancel();
             pair.AAudio.Dispose();
             pair.BAudio.Dispose();
-            await drain;
+            await drain.WaitAsync(TestWait.DefaultBudget);
         }
     }
 
@@ -309,11 +308,9 @@ public class OfdmFmPortTransportTests
             await pair.A.SendAsync(Ax25Frame.Sabm(node, peer).ToBytes());
             await pair.PumpAsync(() => heardByA.Any(h => h.Frame.FrameType == Ax25FrameType.Ua) && pair.Quiet);
 
-            // Let the node's stack finish with the connection before the next frame goes: two transmitters on one channel lose both bursts.
-            int settle = 0;
-            await pair.PumpAsync(() => ++settle > 50);
-            await pair.PumpAsync(() => pair.Quiet);
-
+            // The stack is done with the connection before the next frame goes, proved by its own
+            // idle signal rather than by a settle block that guesses.
+            await pair.IdleAsync();
             await pair.A.SendAsync(Ax25Frame.I(node, peer, nr: 0, ns: 0, new byte[100]).ToBytes());
             await pair.PumpAsync(() => heardByA.Any(h => h.Frame.FrameType == Ax25FrameType.Rr && h.Frame.Nr == 1), blocks: 600);
 
@@ -324,9 +321,10 @@ public class OfdmFmPortTransportTests
         finally
         {
             stop.Cancel();
+            await StopAsync(listener);
             pair.AAudio.Dispose();
             pair.BAudio.Dispose();
-            await drain;
+            await drain.WaitAsync(TestWait.DefaultBudget);
         }
     }
 
@@ -406,10 +404,11 @@ public class OfdmFmPortTransportTests
             await pair.A.SendAsync(Ax25Frame.Sabm(node, peer).ToBytes());
             await pair.PumpAsync(() => heardByA.Any(h => h.Frame.FrameType == Ax25FrameType.Ua) && pair.Quiet);
 
-            // Let the node's stack finish with the connection before the next frame goes: two transmitters on one channel lose both bursts.
-            int settle = 0;
-            await pair.PumpAsync(() => ++settle > 50);
-            await pair.PumpAsync(() => pair.Quiet);
+            // The node's stack is done with the connection before the next frame goes: wait on its
+            // own idle signal. Two transmitters on one channel lose both bursts, and a fixed
+            // settle only guesses when the stack has nothing left to say.
+            await pair.IdleAsync();
+
             await pair.A.SendAsync(Ax25Frame.I(node, peer, nr: 0, ns: 0, new byte[100]).ToBytes());
             await pair.PumpAsync(() => heardByA.Any(h => h.Frame.FrameType == Ax25FrameType.Rr && h.Frame.Nr == 1), blocks: 600);
 
@@ -427,9 +426,10 @@ public class OfdmFmPortTransportTests
         finally
         {
             stop.Cancel();
+            await StopAsync(listener);
             pair.AAudio.Dispose();
             pair.BAudio.Dispose();
-            await drain;
+            await drain.WaitAsync(TestWait.DefaultBudget);
         }
     }
 
@@ -473,7 +473,7 @@ public class OfdmFmPortTransportTests
     public async Task OpenAsync_accepts_a_prepared_device_and_sets_the_identity()
     {
         var clock = new FakeTimeProvider();
-        var input = new Pipe(capacitySamples: 4 * Rate);
+        var input = new Pipe();
         var audio = new Sink();
         string directory = TestPaths.NewDirectory("ofdm-open");
         var config = new OfdmFmTransportConfig { Device = "test" };
@@ -499,7 +499,7 @@ public class OfdmFmPortTransportTests
             input.Dispose();
             if (port is not null)
             {
-                await port.DisposeAsync();
+                await port.DisposeAsync().AsTask().WaitAsync(TestWait.DefaultBudget);
             }
         }
     }
@@ -508,7 +508,7 @@ public class OfdmFmPortTransportTests
     public async Task A_recent_identification_note_stops_the_first_identification()
     {
         var clock = new FakeTimeProvider();
-        var input = new Pipe(capacitySamples: 4 * Rate);
+        var input = new Pipe();
         var audio = new Sink();
         string callsign = "M0LTE";
         string directory = TestPaths.NewDirectory("ofdm-note");
@@ -526,7 +526,7 @@ public class OfdmFmPortTransportTests
             port.Station.IdentificationStarted += _ => Interlocked.Increment(ref identifications);
 
             Task send = port.SendAsync(Frame(to: "G4ABC-2", from: "M0LTE-1", text: "note"));
-            await PumpOneAsync(clock, input, until: () => send.IsCompleted && audio.Keys > 0, blocks: 200);
+            await PumpOneAsync(clock, port, input, until: () => send.IsCompleted && audio.Keys > 0, blocks: 200);
             await send;
 
             identifications.Should().Be(0, "the note is inside the fifteen-minute interval");
@@ -535,7 +535,7 @@ public class OfdmFmPortTransportTests
         finally
         {
             input.Dispose();
-            await port.DisposeAsync();
+            await port.DisposeAsync().AsTask().WaitAsync(TestWait.DefaultBudget);
         }
     }
 
@@ -543,7 +543,7 @@ public class OfdmFmPortTransportTests
     public async Task An_identification_writes_the_note_and_never_sends_morse()
     {
         var clock = new FakeTimeProvider();
-        var input = new Pipe(capacitySamples: 4 * Rate);
+        var input = new Pipe();
         var audio = new Sink();
         string callsign = "M0LTE";
         string directory = TestPaths.NewDirectory("ofdm-ident");
@@ -564,13 +564,13 @@ public class OfdmFmPortTransportTests
 
             Task send = port.SendAsync(Frame(to: "G4ABC-2", from: "M0LTE-1", text: "identify"));
             await PumpOneAsync(
-                clock, input, until: () => !starts.IsEmpty && send.IsCompleted && audio.Unkeys >= 2, blocks: 400);
+                clock, port, input, until: () => !starts.IsEmpty && send.IsCompleted && audio.Unkeys >= 2, blocks: 400);
             await send;
             // A Morse, were one queued, would follow the identification's keyup; give it room to go.
-            await FeedOneAsync(clock, input, blocks: 300);
+            await FeedOneAsync(clock, port, input, blocks: 300);
 
             starts.Should().NotBeEmpty("an empty note means the station identifies before its first frame");
-            DateTimeOffset written = await port.NoteWritten.WaitAsync(TimeSpan.FromSeconds(10));
+            DateTimeOffset written = await port.NoteWritten.WaitAsync(TestWait.DefaultBudget);
             written.Should().Be(starts.First());
             new IdentificationNote(notePath, clock, _ => { }).Read().Should().Be(written);
             morses.Should().Be(0, "the node identifies in band only");
@@ -578,7 +578,7 @@ public class OfdmFmPortTransportTests
         finally
         {
             input.Dispose();
-            await port.DisposeAsync();
+            await port.DisposeAsync().AsTask().WaitAsync(TestWait.DefaultBudget);
         }
     }
 
@@ -599,29 +599,35 @@ public class OfdmFmPortTransportTests
         port.Channel.Csma.TxTailMilliseconds = 20;
     }
 
-    private static async Task FeedOneAsync(FakeTimeProvider clock, Pipe input, int blocks)
+    private static async Task FeedOneAsync(
+        FakeTimeProvider clock, OfdmFmPortTransport port, Pipe input, int blocks)
     {
         for (int i = 0; i < blocks; i++)
         {
-            input.Feed(Silence);
-            clock.Advance(BlockTime);
-            await Task.Yield();
+            await FeedOneBlockAsync(clock, port, input);
         }
     }
 
-    private static async Task PumpOneAsync(FakeTimeProvider clock, Pipe input, Func<bool> until, int blocks)
+    private static async Task PumpOneAsync(
+        FakeTimeProvider clock, OfdmFmPortTransport port, Pipe input, Func<bool> until, int blocks)
     {
         for (int i = 0; i < blocks && !until(); i++)
         {
-            input.Feed(Silence);
-            clock.Advance(BlockTime);
-            await Task.Yield();
+            await FeedOneBlockAsync(clock, port, input);
         }
 
         if (!until())
         {
             throw new TimeoutException($"the station did not reach the expected state within {blocks} blocks of audio");
         }
+    }
+
+    private static async Task FeedOneBlockAsync(FakeTimeProvider clock, OfdmFmPortTransport port, Pipe input)
+    {
+        Task processed = port.NextBlockProcessed();
+        input.Feed(Silence);
+        clock.Advance(BlockTime);
+        await processed.WaitAsync(TestWait.DefaultBudget);
     }
 
     /// <summary>Nothing keyed and nothing queued on either station.</summary>
@@ -644,6 +650,9 @@ public class OfdmFmPortTransportTests
     private static byte[] Frame(string to, string from, byte[] info) =>
         Ax25Frame.Ui(Callsign.Parse(to), Callsign.Parse(from), info).ToBytes();
 
+    private static Task StopAsync(Ax25Listener listener) =>
+        listener.StopAsync().AsTask().WaitAsync(TestWait.DefaultBudget);
+
     private static async Task DrainAsync(OfdmFmPortTransport port, ConcurrentQueue<byte[]> received, CancellationToken stop)
     {
         try
@@ -659,38 +668,63 @@ public class OfdmFmPortTransportTests
         }
     }
 
-    /// <summary>Feeds a fixed number of blocks of quiet audio and moves the clock by each, with
-    /// no outcome to wait for.</summary>
-    private static async Task FeedAsync(FakeTimeProvider clock, Pipe a, Pipe b, int blocks)
+    /// <summary>Feeds a fixed number of blocks of quiet audio, each one waited out before the
+    /// next, with no outcome to wait for.</summary>
+    private static async Task FeedAsync(
+        FakeTimeProvider clock,
+        OfdmFmPortTransport a,
+        Pipe aAudio,
+        OfdmFmPortTransport b,
+        Pipe bAudio,
+        int blocks)
     {
         for (int i = 0; i < blocks; i++)
         {
-            a.Feed(Silence);
-            b.Feed(Silence);
-            clock.Advance(BlockTime);
-            await Task.Yield();
+            await FeedBlockAsync(clock, a, aAudio, b, bAudio);
         }
     }
 
     /// <summary>
-    /// Feeds one block of quiet audio to each station and moves the sample clock by that block,
-    /// until <paramref name="until"/> holds or the block budget runs out. Decode is inline, so a
-    /// burst is decoded inside the receive call its last block arrives on; no wall-clock wait is
-    /// involved beyond the pipe's own back-pressure.
+    /// Feeds one block of quiet audio to each station, moves the sample clock by that block, and
+    /// then waits until both stations have finished processing it. The wait is on the host's own
+    /// block-processed signal, bounded by the repo's hang guard, so the fake clock advances only
+    /// as far as the DSP has run: a loaded machine makes each block take longer, not the run
+    /// longer than its budget, and a station that stops processing fails rather than hangs.
+    /// </summary>
+    private static async Task FeedBlockAsync(
+        FakeTimeProvider clock,
+        OfdmFmPortTransport a,
+        Pipe aAudio,
+        OfdmFmPortTransport b,
+        Pipe bAudio)
+    {
+        Task aProcessed = a.NextBlockProcessed();
+        Task bProcessed = b.NextBlockProcessed();
+        aAudio.Feed(Silence);
+        bAudio.Feed(Silence);
+        clock.Advance(BlockTime);
+        await Task.WhenAll(aProcessed, bProcessed)
+            .WaitAsync(TestWait.DefaultBudget);
+    }
+
+    /// <summary>
+    /// Feeds blocks of quiet audio, each waited out before the next, until <paramref name="until"/>
+    /// holds or the block budget runs out. Decode is inline, so a burst is decoded inside the
+    /// receive call its last block arrives on, and the clock is moved only once that call has
+    /// returned.
     /// </summary>
     internal static async Task PumpAsync(
-        FakeTimeProvider clock, Pipe a, Pipe b, Func<bool> until, int blocks, bool feedB = true)
+        FakeTimeProvider clock,
+        OfdmFmPortTransport a,
+        Pipe aAudio,
+        OfdmFmPortTransport b,
+        Pipe bAudio,
+        Func<bool> until,
+        int blocks)
     {
         for (int i = 0; i < blocks && !until(); i++)
         {
-            a.Feed(Silence);
-            if (feedB)
-            {
-                b.Feed(Silence);
-            }
-
-            clock.Advance(BlockTime);
-            await Task.Yield();
+            await FeedBlockAsync(clock, a, aAudio, b, bAudio);
         }
 
         if (!until())
@@ -700,40 +734,34 @@ public class OfdmFmPortTransportTests
     }
 
     /// <summary>
-    /// A mono 48 kHz audio pipe: a blocking, source-paced input with back-pressure, as a sound
-    /// card is. The transport's receive pump reads blocks of <see cref="Block"/> from it; the other
-    /// station's output writes samples into it.
+    /// A mono 48 kHz audio pipe: the sound card's capture stream, which the transport's receive
+    /// pump reads in blocks of <see cref="Block"/> and into which the other station's output
+    /// writes samples. Deliberately unbounded: a write that waited for room would block the
+    /// transmitter until the receiving station's own thread had drained the queue, so a starved
+    /// receive pump could hold up a burst or the test's own feeder. The air is a wire here, not a
+    /// sound card; the pump paces on processed blocks instead, so nothing accumulates beyond the
+    /// audio in flight.
     /// </summary>
-    internal sealed class Pipe(int capacitySamples) : IAudioInput, IDisposable
+    internal sealed class Pipe : IAudioInput, IDisposable
     {
         private readonly object _gate = new();
         private readonly Queue<float[]> _pending = new();
-        private int _queued;
         private int _offset;
         private bool _closed;
 
         public int SampleRate => Rate;
 
-        /// <summary>Queues samples, waiting while the pipe is full.</summary>
+        /// <summary>Queues samples for the receive pump; never blocks.</summary>
         public void Feed(ReadOnlySpan<float> samples)
         {
             lock (_gate)
             {
-                while (!_closed && _queued + samples.Length > capacitySamples)
-                {
-                    if (!Monitor.Wait(_gate, TimeSpan.FromSeconds(30)))
-                    {
-                        throw new TimeoutException("the receive pump did not drain its audio");
-                    }
-                }
-
                 if (_closed)
                 {
                     return;
                 }
 
                 _pending.Enqueue(samples.ToArray());
-                _queued += samples.Length;
                 Monitor.PulseAll(_gate);
             }
         }
@@ -742,7 +770,7 @@ public class OfdmFmPortTransportTests
         {
             lock (_gate)
             {
-                while (_queued == 0 && !_closed)
+                while (_pending.Count == 0 && !_closed)
                 {
                     Monitor.Wait(_gate);
                 }
@@ -760,7 +788,6 @@ public class OfdmFmPortTransportTests
                     head.AsSpan(_offset, count).CopyTo(destination[taken..]);
                     taken += count;
                     _offset += count;
-                    _queued -= count;
                     if (_offset == head.Length)
                     {
                         _pending.Dequeue();
@@ -779,7 +806,6 @@ public class OfdmFmPortTransportTests
             {
                 _closed = true;
                 _pending.Clear();
-                _queued = 0;
                 Monitor.PulseAll(_gate);
             }
         }

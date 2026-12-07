@@ -20,6 +20,8 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
     private readonly IPttControl _ptt;
     private readonly IAsyncDisposable? _deviceOwner;
     private readonly CancellationTokenSource _stopping = new();
+    private readonly object _blockGate = new();
+    private TaskCompletionSource _blockProcessed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Thread? _rxPump;
     private Task? _transmitter;
     private bool _disposed;
@@ -226,12 +228,44 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
                     int produced = decimator.Process(block.AsSpan(0, got), dsp);
                     Channel.ProcessReceive(dsp.AsSpan(0, produced));
                 }
+
+                // After ProcessReceive has returned, every modem, tap and handler has finished
+                // with this block. A test that feeds the channel by hand waits on this rather
+                // than on a count of blocks it has offered, so the fake clock can advance only
+                // as far as the DSP has actually run.
+                NoteBlockProcessed();
             }
         }
         catch (Exception) when (_stopping.IsCancellationRequested)
         {
             // Disposal races (device closed under us) are expected on the way out.
         }
+    }
+
+    /// <summary>
+    /// A task that completes once the receive pump has finished with the next block of audio.
+    /// Take it before feeding a block: a block fed afterwards completes this task, and a block
+    /// already in flight completes it too, so the caller may be at most one block behind.
+    /// </summary>
+    internal Task NextBlockProcessed()
+    {
+        lock (_blockGate)
+        {
+            return _blockProcessed.Task;
+        }
+    }
+
+    /// <summary>Completes the wait for a processed block and arms the next one.</summary>
+    private void NoteBlockProcessed()
+    {
+        TaskCompletionSource done;
+        lock (_blockGate)
+        {
+            done = _blockProcessed;
+            _blockProcessed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        done.TrySetResult();
     }
 
     public async ValueTask DisposeAsync()
