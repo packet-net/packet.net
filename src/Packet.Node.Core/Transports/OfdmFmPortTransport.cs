@@ -276,6 +276,23 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
     /// session to it and the node reads it from outside a host event.</summary>
     internal OfdmFmLinkTuning Tuning => _tuning;
 
+    /// <summary>A task that completes once the receive pump has finished with the next block of
+    /// audio. A test that feeds the channel by hand takes this before feeding a block and waits
+    /// on it before moving the fake clock: the clock then advances only as far as the DSP has
+    /// run, instead of racing ahead of it. Not part of the port's surface.</summary>
+    internal Task NextBlockProcessed() => _channelHost.NextBlockProcessed();
+
+    /// <summary>True when the stack has nothing in hand: no frame waiting for the air, none of
+    /// its reports outstanding, and its receive pump parked for the next frame. A test waits on
+    /// this, with <see cref="StateChanged"/>, instead of a fixed settle. False on a port whose
+    /// receive stream nobody is reading, because a stack that has not started cannot be at rest.
+    /// Not part of the port's surface.</summary>
+    internal bool Idle => _frames.Idle;
+
+    /// <summary>The signal for the next change of anything <see cref="Idle"/> reads. Take it
+    /// before looking at <see cref="Idle"/>, never after. Not part of the port's surface.</summary>
+    internal Task StateChanged() => _frames.Changed();
+
     /// <summary>The identification note, for a test. Null when the transport was built without a
     /// callsign. Not part of the port's surface.</summary>
     internal IdentificationNote? Note => _note;
