@@ -209,6 +209,8 @@ public sealed class Ax25OutboundConnectorDialDuringCloseTests
         rig.NodeSession.CurrentState.Should().Be("Connected", "the DISC waits for the peer's acknowledgement");
         // The write's I-frame goes out asynchronously: wait until it has, so it is lost, not acked.
         await Wait.ForAsync(() => rig.NodeFrames.Exists(f => f.FrameType == Ax25FrameType.I), "the I-frame is on the air");
+        // And the peer has taken it, its acknowledgement lost (the peer is silent).
+        await Wait.ForAsync(() => rig.Peer.ActiveSessions.Any(x => x.Context.VR == 1), "the peer received the I-frame");
 
         var entered = new ManualResetEventSlim();
         var release = new ManualResetEventSlim();
