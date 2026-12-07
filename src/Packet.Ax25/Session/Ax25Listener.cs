@@ -509,6 +509,7 @@ public sealed partial class Ax25Listener : IAsyncDisposable
         {
             LogLinkAdvisor(portName);
             advisor.BusyChanged += OnAdvisorBusyChanged;
+            advisor.BurstFinished += OnAdvisorBurstFinished;
         }
         // The native medium-access gate, from the parity-tracked listener option.
         // No source ⇒ always-clear ⇒ no deferral.
@@ -1260,6 +1261,7 @@ public sealed partial class Ax25Listener : IAsyncDisposable
             if (advisor is not null)
             {
                 advisor.BusyChanged -= OnAdvisorBusyChanged;
+                advisor.BurstFinished -= OnAdvisorBurstFinished;
             }
             lifecycleCts.Dispose();
             lock (cacheGate)
@@ -1290,6 +1292,30 @@ public sealed partial class Ax25Listener : IAsyncDisposable
         foreach (var cached in sessions.Values)
         {
             cached.Holds?.Apply();
+        }
+    }
+
+    // A received burst has finished (on the pump thread, after its frames went through the
+    // sessions): acknowledge now, for every session on the port with T2 running, instead of
+    // waiting out T2. T2 stays as the backstop if the signal never comes. The burst's sender is
+    // not matched on: one burst can carry frames for several sessions, and a burst with nothing
+    // for a session, or one that failed to decode, simply flushes what that session has pending.
+    // Cancel then confirm is what T2's own expiry does, so the figures see the physical layer
+    // grant the seize early. If T2's callback wins the race there are two confirms, and the second
+    // finds no acknowledgement pending and only releases. Data queued to send already carried
+    // N(R) and cleared the pending acknowledgement (and T2), so nothing is sent for it here.
+    private void OnAdvisorBurstFinished(LinkBurstFinished burst)
+    {
+        foreach (var cached in sessions.Values)
+        {
+            if (!cached.Scheduler.IsRunning(Ax25TimerNames.T2))
+            {
+                continue;
+            }
+
+            cached.Scheduler.Cancel(Ax25TimerNames.T2);
+            LogAckOnBurstFinished(portName, cached.Session.Context.Local.ToString(), cached.Session.Context.Remote.ToString());
+            cached.Session.PostEvent(new LmSeizeConfirm());
         }
     }
 
@@ -2520,6 +2546,9 @@ public sealed partial class Ax25Listener : IAsyncDisposable
 
     [LoggerMessage(EventId = 5291, Level = LogLevel.Information, Message = "AX.25 [{Port}] {Local} <-> {Remote}: send refused ({ExceptionType}), retry timer restarts")]
     private partial void LogSendRefused(string port, string local, string remote, string exceptionType);
+
+    [LoggerMessage(EventId = 5292, Level = LogLevel.Debug, Message = "AX.25 [{Port}] {Local} <-> {Remote}: burst finished, acknowledging before T2")]
+    private partial void LogAckOnBurstFinished(string port, string local, string remote);
 
     [LoggerMessage(EventId = 5201, Level = LogLevel.Information, Message = "AX.25 [{Port}] listener stopped")]
     private partial void LogStopped(string port);
