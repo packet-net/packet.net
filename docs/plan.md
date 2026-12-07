@@ -6,6 +6,7 @@
 
 **As of:** 2026-10-19
 **Current phase:** Phases 0-5 complete; on the Phase 6/7 horizon. The AX.25 v2.2 Data-Link engine (Phase 2) is conformance-complete - mod-8 **and mod-128** connected-mode data transfer, REJ/SREJ recovery, segmentation, Timer Recovery, all green against the conformance + property harnesses (the on-air 10 kB lossy bench loop, #214, is the one residual, gated on TNC hardware not code). KISS hardening (Phase 3), the node host (Phase 4 - `Packet.Node`/`Packet.Node.Core`, deployable `.deb`), and the React web control panel (Phase 5) are all shipped and **live on the lab** (`pdn.m0lte.uk`): NET/ROM L3+L4 + INP3 routing, beacons, and a complete auth story (TLS · refresh-token rotation · WebAuthn passkeys · over-RF sysop TOTP) reachable over a real trusted cert with passkeys working on phone + laptop. A 2026-06-10 correctness sweep reconciled the issue tracker (it had drifted well behind the code) - see §17. **Next:** Phase 6 (AGW/RHPv2 external app surfaces); Phase 7's channel-aware in-app self-update is shipped for the two channels that remain - the apt repo is maintainer-owned and out of scope, and the self-contained installer + distribution feed were withdrawn 2026-08-05, leaving a `.deb` and a `.tar.gz` as the whole of what pdn distributes ([`docs/node-self-update-design.md`](node-self-update-design.md)); the `/tools/tuner` link-tuner now hosts SDM-coordinated **deviation tuning** in PDN (2026-07-04, §17), with internet-peer/PIN-relay + mode-coordination UI still parked in Phase 8; per-frame RSSI/SNR (Tait 8100/8200, #363) is the Phase 10 adaptive-RF seed.
+**Latest amendment:** [§17 entry 2026-12-07 - **RELEASE: node-v0.70.1** - a dial straight after a link to that peer ends now waits for the old link's disconnect instead of being refused (#999, #1000); #1003 is a test-only fix; nothing else changes](#17-amendment-log)
 **Latest amendment:** [§17 entry 2026-12-07 - **RELEASE: node-v0.70.0** - `ofdm-fm` ports hold AX.25 timers while the channel is busy or a burst is still being decoded and acknowledge as soon as a burst has finished, on the lib-v0.56.0 link-advisor facet and pdn-soundmodem 0.112.0; the RSSI and tap wrappers now forward the facets](#17-amendment-log)
 **Latest amendment:** [§17 entry 2026-12-06 - **RELEASE: lib-v0.55.0 + node-v0.69.0** - the in-process OFDM-FM port (`ofdm-fm` port kind, three settings, per-link window and T1 and status, NET/ROM timer above the link's T1), Packet.Aprs moved to its own package, and a binary-breaking Packet.NetRom change; two Tait radios moved 50 kB at 8.5 and 5.8 kbit/s with no audio lost](#17-amendment-log)
 **Latest amendment:** [§17 entry 2026-10-19 - **RELEASE: node-v0.68.0** - NET/ROM NODES broadcasts per port (breaking, default off), UK packet map reporting, RHP opens over NET/ROM and failed opens that say why, app callsigns on NET/ROM, kiss-tcp keepalive, MH for RF and NET/ROM users, catalog bumps to dapps 0.52.0, bbs 0.3.0 and linmail 6.0.25.41-pdn2; release workflows now install their own Go; node only, no lib release](#17-amendment-log)
@@ -1454,6 +1455,14 @@ Most recent first. Format:
 ### YYYY-MM-DD — short title
 What changed, why, where to look for details.
 ```
+
+### 2026-12-07 - RELEASE: node-v0.70.1 (a dial after a closed link waits for the disconnect, test-only fixes)
+
+Prepared for tagging `node-v0.70.1` on the merge commit of this PR; the tag is the supervising session's. Commits since `node-v0.70.0`: #1000 (the fix for #999) and #1003. The curated body is `.github/release-notes/node-v0.70.1.md`.
+
+- **Headline for operators.** A dial to a peer a second or two after the previous link to it was closed used to fail with "Already connected to ... from ..."; it now waits for the old link's disconnect to go and then connects. No setting is involved.
+- **Test-only.** #1003 fixes the `OfdmFmPortTransportTests` pump, which advanced the fake clock by blocks fed rather than blocks the DSP had processed, and replaces its fixed 50 block settle with the port's own idle signal; it also bounds the class's receive drains, listener stop and port disposal with the 30 second hang guard. No product behaviour changes.
+- **Not in this release.** No library, modem, configuration or pin changed; pdn-soundmodem stays at 0.112.0.
 
 ### 2026-12-07 - a dial straight after the previous link's close is no longer refused as already connected (#999)
 
