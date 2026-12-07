@@ -66,6 +66,23 @@ public interface ITimerScheduler
     bool RearmIfRunning(string name, TimeSpan duration) => false;
 
     /// <summary>
+    /// Hold or release the timer named <paramref name="name"/>. A held timer does not run down:
+    /// the time remaining is kept across the hold and the timer carries on from it when released.
+    /// Default implementation is a no-op, as for <see cref="RearmIfRunning"/>, so virtual-time
+    /// test schedulers don't have to care.
+    /// </summary>
+    /// <remarks>
+    /// A hold belongs to the name, not to one armed timer: arming a held name stores the full
+    /// duration, frozen, and the timer starts when the hold is released. A frozen timer is still
+    /// running as far as <see cref="IsRunning"/> is concerned, and <see cref="TimeRemaining"/>
+    /// returns the kept time. <see cref="Cancel"/> and <see cref="RearmIfRunning"/> work on it as
+    /// on any running timer. A timer released with no time remaining fires once.
+    /// </remarks>
+    void SetHeld(string name, bool held)
+    {
+    }
+
+    /// <summary>
     /// Capture the currently-armed timers (name, time remaining, expiry
     /// callback) so the set can be restored with <see cref="RestoreState"/>.
     /// </summary>
