@@ -349,6 +349,117 @@ public class OfdmFmPortTransportTests
     }
 
     [Fact]
+    public async Task Behind_the_rssi_wrapper_and_the_inbound_tap_the_port_still_gives_the_listener_busy_the_close_and_completions()
+    {
+        await using var pair = new Pair();
+        await using var radio = new Packet.Node.Tests.Support.FakeRadioControl();
+        var tagging = Packet.Ax25.Radio.RssiTaggingTransport.Wrap(pair.B, radio, timeProvider: pair.Clock);
+        var tap = Packet.Node.Core.Telemetry.InboundRadioTap.Wrap(tagging);
+        ((object)tagging).Should().BeAssignableTo<ILinkAdvisor>().And.BeAssignableTo<ITxCompletionTransport>();
+        ((object)tap).Should().BeAssignableTo<ILinkAdvisor>().And.BeAssignableTo<ITxCompletionTransport>();
+
+        // A listener over the wrapped chain, with T2 at 10 s: an acknowledgement inside that is the close, forwarded.
+        Callsign node = Callsign.Parse("G4ABC-2");
+        Callsign peer = Callsign.Parse("M0LTE-1");
+        var options = new Ax25ListenerOptions
+        {
+            MyCall = node,
+            T1V = TimeSpan.FromSeconds(60),
+            T2 = TimeSpan.FromSeconds(10),
+            T3 = TimeSpan.FromSeconds(300),
+            N2 = 10,
+            K = 4,
+        };
+        await using var listener = new Ax25Listener(tap, options, pair.Clock);
+        var busy = new ConcurrentQueue<bool>();
+        var finishedAt = new ConcurrentQueue<DateTimeOffset>();
+        ((ILinkAdvisor)tap).BusyChanged += () => busy.Enqueue(((ILinkAdvisor)tap).Busy);
+        ((ILinkAdvisor)tap).BurstFinished += _ => finishedAt.Enqueue(pair.Clock.GetUtcNow());
+        await listener.StartAsync();
+
+        var heardByA = new ConcurrentQueue<(Ax25Frame Frame, DateTimeOffset At)>();
+        using var stop = new CancellationTokenSource();
+        Task drain = Task.Run(async () =>
+        {
+            try
+            {
+                await foreach (Ax25InboundFrame received in pair.A.ReceiveAsync(stop.Token))
+                {
+                    if (Ax25Frame.TryParse(received.Ax25.ToArray(), Ax25ParseOptions.Lenient, extended: false, out Ax25Frame? frame) && frame is not null)
+                    {
+                        heardByA.Enqueue((frame, pair.Clock.GetUtcNow()));
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        });
+
+        try
+        {
+            await pair.A.SendAsync(Ax25Frame.Sabm(node, peer).ToBytes());
+            await pair.PumpAsync(() => heardByA.Any(h => h.Frame.FrameType == Ax25FrameType.Ua) && pair.Quiet);
+            await pair.A.SendAsync(Ax25Frame.I(node, peer, nr: 0, ns: 0, new byte[100]).ToBytes());
+            await pair.PumpAsync(() => heardByA.Any(h => h.Frame.FrameType == Ax25FrameType.Rr && h.Frame.Nr == 1), blocks: 600);
+
+            busy.Should().Contain(true).And.Contain(false, "busy reached the listener's side of the wrappers");
+            DateTimeOffset rrAt = heardByA.First(h => h.Frame.FrameType == Ax25FrameType.Rr && h.Frame.Nr == 1).At;
+            (rrAt - finishedAt.Where(t => t <= rrAt).Max()).Should().BeLessThan(TimeSpan.FromSeconds(8), "the close crossed both wrappers and the acknowledgement went at it, not at T2");
+
+            // And a completion: a frame sent through the wrappers completes when it has left.
+            await pair.PumpAsync(() => pair.Quiet);
+            Task<TxCompletion> completing = ((ITxCompletionTransport)tap).SendAwaitingCompletionAsync(Frame(to: "M0LTE-1", from: "G4ABC-2", text: "completes"));
+            await pair.PumpAsync(() => completing.IsCompleted);
+            TxCompletion done = await completing;
+            done.Completed.Should().BeOnOrAfter(done.Queued);
+        }
+        finally
+        {
+            stop.Cancel();
+            pair.AAudio.Dispose();
+            pair.BAudio.Dispose();
+            await drain;
+        }
+    }
+
+    [Fact]
+    public async Task The_wrappers_claim_the_facets_only_when_the_transport_behind_them_has_them()
+    {
+        await using var radio = new Packet.Node.Tests.Support.FakeRadioControl();
+        var plain = new PlainTransport();
+        var tagging = Packet.Ax25.Radio.RssiTaggingTransport.Wrap(plain, radio);
+        var tap = Packet.Node.Core.Telemetry.InboundRadioTap.Wrap(tagging);
+        ((object)tagging).Should().NotBeAssignableTo<ILinkAdvisor>().And.NotBeAssignableTo<ITxCompletionTransport>();
+        ((object)tap).Should().NotBeAssignableTo<ILinkAdvisor>().And.NotBeAssignableTo<ITxCompletionTransport>();
+        await tap.DisposeAsync();
+        await tagging.DisposeAsync();
+
+        var completing = new CompletingTransport();
+        var onlyCompletion = Packet.Node.Core.Telemetry.InboundRadioTap.Wrap(completing);
+        ((object)onlyCompletion).Should().BeAssignableTo<ITxCompletionTransport>().And.NotBeAssignableTo<ILinkAdvisor>();
+    }
+
+    private class PlainTransport : IAx25Transport
+    {
+        public Task SendAsync(ReadOnlyMemory<byte> ax25, CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+        public async IAsyncEnumerable<Ax25InboundFrame> ReceiveAsync([System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            yield break;
+        }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class CompletingTransport : PlainTransport, ITxCompletionTransport
+    {
+        public Task<TxCompletion> SendAwaitingCompletionAsync(ReadOnlyMemory<byte> ax25, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new TxCompletion(DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch));
+    }
+
+    [Fact]
     public async Task OpenAsync_accepts_a_prepared_device_and_sets_the_identity()
     {
         var clock = new FakeTimeProvider();
