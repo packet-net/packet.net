@@ -245,6 +245,133 @@ public sealed partial class Ax25Listener : IAsyncDisposable
         /// One per session - it owns the per-session reassembly buffer.
         /// </summary>
         public required SegmentationLayer Segmentation { get; init; }
+
+        /// <summary>
+        /// The session's timer holds under the transport's <see cref="ILinkAdvisor"/>; <c>null</c>
+        /// when the transport has no such facet.
+        /// </summary>
+        public LinkHolds? Holds { get; init; }
+
+        /// <summary>Stop the session's timers for good (and the holds' ceiling timer).</summary>
+        public void Dispose()
+        {
+            Holds?.Dispose();
+            Scheduler.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Holds one session's timers while the transport says the channel is busy, and holds T1
+    /// until every frame that arms it has gone (or been refused). T1, T3 and TM201 are held while
+    /// busy; T2 is never held: it is a maximum delay before we answer, not a wait for the peer.
+    /// A hold has a fixed ceiling, a multiple of T1V from when the first hold of an episode began:
+    /// past it the timers run again until nothing is wanted held, so a busy level that never
+    /// clears (a third station's carrier, interference) or a send that never completes cannot
+    /// freeze the link's timers for ever and stop N2 being reached.
+    /// </summary>
+    private sealed class LinkHolds(
+        ILinkAdvisor advisor, SystemTimerScheduler scheduler, TimeProvider time,
+        Func<TimeSpan> ceiling, Action onCeiling) : IDisposable
+    {
+        private readonly object gate = new();
+        private int framesInFlight;
+        private ITimer? ceilingTimer;
+        private long episode;
+        private bool overridden;
+        private bool disposed;
+
+        /// <summary>Apply the transport's current busy level and the frames in flight.</summary>
+        public void Apply()
+        {
+            // Busy is read outside our lock: the transport may raise BusyChanged inside its own
+            // lock, so taking ours while it takes its own is an inversion. Applying a stale level
+            // is corrected by the re-read, so the last application always matches the level.
+            while (true)
+            {
+                var busy = advisor.Busy;
+                lock (gate)
+                {
+                    ApplyLocked(busy);
+                }
+                if (advisor.Busy == busy)
+                {
+                    return;
+                }
+            }
+        }
+
+        private void ApplyLocked(bool busy)
+        {
+            if (disposed)
+            {
+                return;
+            }
+            var wanted = busy || framesInFlight > 0;
+            if (!wanted)
+            {
+                // Nothing wanted held: the episode is over, and the next one gets a fresh ceiling.
+                overridden = false;
+                ceilingTimer?.Dispose();
+                ceilingTimer = null;
+                episode++;
+            }
+            else if (!overridden && ceilingTimer is null)
+            {
+                var mine = ++episode;
+                ceilingTimer = time.CreateTimer(_ => OnCeiling(mine), null, ceiling(), Timeout.InfiniteTimeSpan);
+            }
+            scheduler.SetHeld(Ax25TimerNames.T1, wanted && !overridden);
+            scheduler.SetHeld(Ax25TimerNames.T3, busy && !overridden);
+            scheduler.SetHeld(Ax25TimerNames.TM201, busy && !overridden);
+        }
+
+        private void OnCeiling(long mine)
+        {
+            lock (gate)
+            {
+                if (disposed || overridden || mine != episode)
+                {
+                    return;
+                }
+                overridden = true;
+                ceilingTimer?.Dispose();
+                ceilingTimer = null;
+                scheduler.SetHeld(Ax25TimerNames.T1, false);
+                scheduler.SetHeld(Ax25TimerNames.T3, false);
+                scheduler.SetHeld(Ax25TimerNames.TM201, false);
+            }
+            onCeiling();
+        }
+
+        /// <summary>A frame that arms T1 has been handed to the transport and is not yet away.</summary>
+        public void FrameQueued()
+        {
+            lock (gate)
+            {
+                framesInFlight++;
+            }
+            Apply();
+        }
+
+        /// <summary>That frame has left, or will not go.</summary>
+        public void FrameDone()
+        {
+            lock (gate)
+            {
+                framesInFlight--;
+            }
+            Apply();
+        }
+
+        public void Dispose()
+        {
+            lock (gate)
+            {
+                disposed = true;
+                ceilingTimer?.Dispose();
+                ceilingTimer = null;
+            }
+        }
     }
 
     /// <summary>Our station identity. All inbound filtering checks against this.</summary>
@@ -381,6 +508,7 @@ public sealed partial class Ax25Listener : IAsyncDisposable
         if (advisor is not null)
         {
             LogLinkAdvisor(portName);
+            advisor.BusyChanged += OnAdvisorBusyChanged;
         }
         // The native medium-access gate, from the parity-tracked listener option.
         // No source ⇒ always-clear ⇒ no deferral.
@@ -1129,12 +1257,16 @@ public sealed partial class Ax25Listener : IAsyncDisposable
             // StopAsync would leave the lifecycle CTS and every session scheduler
             // undisposed with no second chance at cleanup (a re-entrant
             // DisposeAsync returns early) - packet-net/packet.net#696.
+            if (advisor is not null)
+            {
+                advisor.BusyChanged -= OnAdvisorBusyChanged;
+            }
             lifecycleCts.Dispose();
             lock (cacheGate)
             {
                 foreach (var cs in sessions.Values)
                 {
-                    cs.Scheduler.Dispose();
+                    cs.Dispose();
                 }
                 sessions.Clear();
                 lruOrder.Clear();
@@ -1144,6 +1276,22 @@ public sealed partial class Ax25Listener : IAsyncDisposable
     }
 
     // ─── Internals ────────────────────────────────────────────────────
+
+    // The transport's busy level changed (any thread, possibly inside the transport's lock): re-apply
+    // the holds on every cached session. Reads and returns; sends nothing.
+    // A hold, and the wait for a send to complete, last at most this many T1V: a fixed bound, not a
+    // setting. Longer than any real burst plus its reply wait, short enough that N2 is still reached.
+    private const int HoldCeilingT1Multiple = 4;
+
+    private static TimeSpan HoldCeiling(Ax25SessionContext ctx) => HoldCeilingT1Multiple * ctx.T1V;
+
+    private void OnAdvisorBusyChanged()
+    {
+        foreach (var cached in sessions.Values)
+        {
+            cached.Holds?.Apply();
+        }
+    }
 
     // TX-complete→T1: latched true on the first NotSupportedException from
     // ITxCompletionTransport.SendAwaitingCompletionAsync so a non-ACKMODE modem
@@ -1648,7 +1796,7 @@ public sealed partial class Ax25Listener : IAsyncDisposable
             ? classified
             : ReclassifyForDisconnectedCatchAll(classified, parsed);
         transient.Session.PostEvent(transientEvent);
-        transient.Scheduler.Dispose();
+        transient.Dispose();
         return true;
     }
 
@@ -1795,6 +1943,7 @@ public sealed partial class Ax25Listener : IAsyncDisposable
             }
             var built = BuildSession(key.Local, key.Remote, allowAccept: true);
             sessions[key] = built;
+            built.Holds?.Apply();
             options.ConfigureSession?.Invoke(built.Session);
             UpdateLruLocked(key);
             // GetOrCreateSession is the outbound-dial path: the caller is about to use
@@ -1882,6 +2031,14 @@ public sealed partial class Ax25Listener : IAsyncDisposable
 
         var scheduler = new SystemTimerScheduler(timeProvider);
         var ctx = SeedSessionContext(local, peer, allowAccept, sp);
+        // Timer holds under the transport's link-advisor facet (null without one). Applied when the
+        // session enters the cache, so a session built while the channel is busy starts held.
+        LinkHolds? holds = null;
+        if (advisor is not null)
+        {
+            holds = new LinkHolds(advisor, scheduler, timeProvider, () => HoldCeiling(ctx),
+                () => LogHoldCeiling(portName, ctx.Local.ToString(), ctx.Remote.ToString()));
+        }
 
         var signals = new ConcurrentQueue<DataLinkSignal>();
         var segmentation = new SegmentationLayer(ctx);
@@ -1926,8 +2083,14 @@ public sealed partial class Ax25Listener : IAsyncDisposable
             // synchronous fire-and-forget as before - no reordering, no extra hop, and the SDL
             // transition behaviour is untouched. This is the native medium-access seam: the stack
             // itself owns the deferral (source supplied via Ax25ListenerOptions.CarrierSense).
-            if (options.RestartT1OnTxComplete && txCompletion is not null && !ackmodeUnsupported && parsedTx is not null && FrameArmsT1(parsedTx))
+            //
+            // A transport with the link-advisor facet gets the same confirmed send whether or
+            // not the option is set: T1 is held until the frame has gone (or been refused) and
+            // then runs T1V, so it never counts the time a frame spends waiting to leave.
+            if ((options.RestartT1OnTxComplete || advisor is not null) && txCompletion is not null && !ackmodeUnsupported && parsedTx is not null && FrameArmsT1(parsedTx))
             {
+                // Counted before the send starts, so T1 is held from the moment it is armed.
+                holds?.FrameQueued();
                 _ = SendAndRearmT1Async(bytes.ToArray());
             }
             else
@@ -1966,7 +2129,10 @@ public sealed partial class Ax25Listener : IAsyncDisposable
                     // txCompletion is non-null here (gated by the caller's probe), but the
                     // underlying transport may still NotSupport at runtime (a wrapping adapter
                     // exposes the capability even when the modem turns out not to have it).
-                    await txCompletion!.SendAwaitingCompletionAsync(frame).ConfigureAwait(false);
+                    // With the link-advisor facet the wait is bounded at the hold ceiling, so a completion that never
+                    // comes ends as a fault rather than holding T1 for good.
+                    await txCompletion!.SendAwaitingCompletionAsync(
+                        frame, advisor is null ? null : HoldCeiling(ctx)).ConfigureAwait(false);
                     scheduler.RearmIfRunning(Ax25TimerNames.T1, ctx.T1V);
                 }
                 catch (NotSupportedException)
@@ -1977,10 +2143,26 @@ public sealed partial class Ax25Listener : IAsyncDisposable
                     ackmodeUnsupported = true;
                     _ = modem.SendAsync(frame);
                 }
-                catch
+                catch (OperationCanceledException)
                 {
-                    // Echo timeout / link bounce: the frame is on the wire (ACKMODE
+                    // Cancelled on dispose or shutdown: not a refusal, nothing to say.
+                }
+                catch (Exception ex)
+                {
+                    if (holds is not null && Volatile.Read(ref disposed) == 0)
+                    {
+                        // A transport with the link-advisor facet refused the frame or lost it:
+                        // say so, and let T1 run T1V from now. The retry is the recovery, and T1V
+                        // is the back-off for a full queue.
+                        LogSendRefused(portName, ctx.Local.ToString(), ctx.Remote.ToString(), ex.GetType().Name);
+                        scheduler.RearmIfRunning(Ax25TimerNames.T1, ctx.T1V);
+                    }
+                    // Otherwise: echo timeout / link bounce: the frame is on the wire (ACKMODE
                     // wraps a real send); T1 stays as the SDL armed it.
+                }
+                finally
+                {
+                    holds?.FrameDone();
                 }
             }
         }
@@ -2164,6 +2346,7 @@ public sealed partial class Ax25Listener : IAsyncDisposable
             Signals = signals,
             Mdl = mdl,
             Segmentation = segmentation,
+            Holds = holds,
         };
         return cachedRef;
     }
@@ -2182,11 +2365,12 @@ public sealed partial class Ax25Listener : IAsyncDisposable
         {
             if (sessions.ContainsKey(key))
             {
-                built.Scheduler.Dispose();
+                built.Dispose();
                 return false;
             }
 
             sessions[key] = built;
+            built.Holds?.Apply();
             UpdateLruLocked(key);
             evictedLive = EvictExcessLocked(justAdded: key);
         }
@@ -2260,7 +2444,7 @@ public sealed partial class Ax25Listener : IAsyncDisposable
                 {
                     (evictedLive ??= []).Add(cs.Session);
                 }
-                cs.Scheduler.Dispose();
+                cs.Dispose();
             }
         }
         return evictedLive;
@@ -2330,6 +2514,12 @@ public sealed partial class Ax25Listener : IAsyncDisposable
 
     [LoggerMessage(EventId = 5290, Level = LogLevel.Information, Message = "AX.25 [{Port}] transport offers link advice")]
     private partial void LogLinkAdvisor(string port);
+
+    [LoggerMessage(EventId = 5293, Level = LogLevel.Warning, Message = "AX.25 [{Port}] {Local} <-> {Remote}: timers held too long, released")]
+    private partial void LogHoldCeiling(string port, string local, string remote);
+
+    [LoggerMessage(EventId = 5291, Level = LogLevel.Information, Message = "AX.25 [{Port}] {Local} <-> {Remote}: send refused ({ExceptionType}), retry timer restarts")]
+    private partial void LogSendRefused(string port, string local, string remote, string exceptionType);
 
     [LoggerMessage(EventId = 5201, Level = LogLevel.Information, Message = "AX.25 [{Port}] listener stopped")]
     private partial void LogStopped(string port);
