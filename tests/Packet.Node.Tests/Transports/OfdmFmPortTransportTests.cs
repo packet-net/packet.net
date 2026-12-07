@@ -2,7 +2,9 @@ using System.Collections.Concurrent;
 using Microsoft.Extensions.Time.Testing;
 using M0LTE.OfdmFm;
 using M0LTE.Radio.Audio;
+using Microsoft.Extensions.Logging;
 using Packet.Ax25;
+using Packet.Ax25.Session;
 using Packet.Ax25.Transport;
 using Packet.Core;
 using Packet.Node.Core.Configuration;
@@ -151,6 +153,320 @@ public class OfdmFmPortTransportTests
             {
             }
         }
+    }
+
+    /// <summary>Two cross-connected ports, built and paced as in the exchange above.</summary>
+    private sealed class Pair : IAsyncDisposable
+    {
+        public FakeTimeProvider Clock { get; } = new();
+
+        public Pipe AAudio { get; } = new(capacitySamples: 4 * Rate);
+
+        public Pipe BAudio { get; } = new(capacitySamples: 4 * Rate);
+
+        public Air AAir { get; }
+
+        public Air BAir { get; }
+
+        public OfdmFmPortTransport A { get; }
+
+        public OfdmFmPortTransport B { get; }
+
+        public Pair(Microsoft.Extensions.Logging.ILogger? bLogger = null)
+        {
+            AAir = new Air(BAudio);
+            BAir = new Air(AAudio);
+            A = new OfdmFmPortTransport(AAudio, AAir, AAir, Clock, Options(Clock), random: new Random(11));
+            B = new OfdmFmPortTransport(BAudio, BAir, BAir, Clock, Options(Clock), random: new Random(12), logger: bLogger);
+            foreach (OfdmFmPortTransport port in new[] { A, B })
+            {
+                Pace(port);
+            }
+
+            A.SetIdentity("M0LTE").Should().Be(IdentityResult.Accepted);
+            B.SetIdentity("G4ABC").Should().Be(IdentityResult.Accepted);
+        }
+
+        /// <summary>Feeds quiet audio and moves the clock by each block, but not into a pipe whose station is being written to by the other's burst: two feeders on one pipe can starve the burst.</summary>
+        public async Task PumpAsync(Func<bool> until, int blocks = 600)
+        {
+            for (int i = 0; i < blocks && !until(); i++)
+            {
+                if (!BAir.Keyed)
+                {
+                    AAudio.Feed(Silence);
+                }
+
+                if (!AAir.Keyed)
+                {
+                    BAudio.Feed(Silence);
+                }
+
+                Clock.Advance(BlockTime);
+                await Task.Yield();
+            }
+
+            if (!until())
+            {
+                throw new TimeoutException($"the exchange did not happen within {blocks} blocks of audio");
+            }
+        }
+
+        public bool Quiet => OfdmFmPortTransportTests.Quiet(A, AAir, B, BAir);
+
+        public async ValueTask DisposeAsync()
+        {
+            AAudio.Dispose();
+            BAudio.Dispose();
+            await A.DisposeAsync();
+            await B.DisposeAsync();
+            AAir.Dispose();
+            BAir.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task The_port_forwards_the_link_advisor_busy_comes_first_and_the_close_follows_the_frame()
+    {
+        await using var pair = new Pair();
+        ((IAx25Transport)pair.B).Should().BeAssignableTo<ILinkAdvisor>("the listener probes the transport it is given for the facet");
+        var log = new ConcurrentQueue<string>();
+        pair.B.BusyChanged += () => log.Enqueue(pair.B.Busy ? "busy" : "idle");
+        pair.B.BurstFinished += _ => log.Enqueue("finished");
+        using var stop = new CancellationTokenSource();
+        Task drain = Task.Run(async () =>
+        {
+            try
+            {
+                await foreach (Ax25InboundFrame frame in pair.B.ReceiveAsync(stop.Token))
+                {
+                    log.Enqueue("frame");
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        });
+
+        try
+        {
+            await pair.A.SendAsync(Frame(to: "G4ABC-2", from: "M0LTE-1", text: "advisor"));
+            await pair.PumpAsync(() => log.Contains("finished"));
+            string[] seen = [.. log];
+            seen.Should().Equal("busy", "frame", "idle", "finished");
+            pair.B.Busy.Should().BeFalse();
+        }
+        finally
+        {
+            stop.Cancel();
+            pair.AAudio.Dispose();
+            pair.BAudio.Dispose();
+            await drain;
+        }
+    }
+
+    [Fact]
+    public async Task A_listener_on_the_port_acknowledges_when_the_burst_has_finished_not_when_T2_runs_out()
+    {
+        await using var pair = new Pair();
+        Callsign node = Callsign.Parse("G4ABC-2");
+        Callsign peer = Callsign.Parse("M0LTE-1");
+        var options = new Ax25ListenerOptions
+        {
+            MyCall = node,
+            T1V = TimeSpan.FromSeconds(60),
+            T2 = TimeSpan.FromSeconds(10),
+            T3 = TimeSpan.FromSeconds(300),
+            N2 = 10,
+            K = 4,
+        };
+        await using var listener = new Ax25Listener(pair.B, options, pair.Clock);
+        await listener.StartAsync();
+
+        var finishedAt = new ConcurrentQueue<DateTimeOffset>();
+        pair.B.BurstFinished += _ => finishedAt.Enqueue(pair.Clock.GetUtcNow());
+        var heardByA = new ConcurrentQueue<(Ax25Frame Frame, DateTimeOffset At)>();
+        using var stop = new CancellationTokenSource();
+        Task drain = Task.Run(async () =>
+        {
+            try
+            {
+                await foreach (Ax25InboundFrame received in pair.A.ReceiveAsync(stop.Token))
+                {
+                    if (Ax25Frame.TryParse(received.Ax25.ToArray(), Ax25ParseOptions.Lenient, extended: false, out Ax25Frame? frame) && frame is not null)
+                    {
+                        heardByA.Enqueue((frame, pair.Clock.GetUtcNow()));
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        });
+
+        try
+        {
+            await pair.A.SendAsync(Ax25Frame.Sabm(node, peer).ToBytes());
+            await pair.PumpAsync(() => heardByA.Any(h => h.Frame.FrameType == Ax25FrameType.Ua) && pair.Quiet);
+
+            // Let the node's stack finish with the connection before the next frame goes: two transmitters on one channel lose both bursts.
+            int settle = 0;
+            await pair.PumpAsync(() => ++settle > 50);
+            await pair.PumpAsync(() => pair.Quiet);
+
+            await pair.A.SendAsync(Ax25Frame.I(node, peer, nr: 0, ns: 0, new byte[100]).ToBytes());
+            await pair.PumpAsync(() => heardByA.Any(h => h.Frame.FrameType == Ax25FrameType.Rr && h.Frame.Nr == 1), blocks: 600);
+
+            DateTimeOffset rrAt = heardByA.First(h => h.Frame.FrameType == Ax25FrameType.Rr && h.Frame.Nr == 1).At;
+            DateTimeOffset lastClose = finishedAt.Where(t => t <= rrAt).Max();
+            (rrAt - lastClose).Should().BeLessThan(TimeSpan.FromSeconds(8), "the acknowledgement went when the burst finished; T2 was 10 s");
+        }
+        finally
+        {
+            stop.Cancel();
+            pair.AAudio.Dispose();
+            pair.BAudio.Dispose();
+            await drain;
+        }
+    }
+
+    [Fact]
+    public async Task A_burst_the_stack_never_finishes_releases_busy_at_the_bound_and_logs_one_line()
+    {
+        var logs = new CapturingLoggerFactory();
+        await using var pair = new Pair(logs.CreateLogger("ofdm"));
+        int changes = 0;
+        pair.B.BusyChanged += () => Interlocked.Increment(ref changes);
+
+        // Nothing takes the receive stream, so the burst's frames are never consumed.
+        await pair.A.SendAsync(Frame(to: "G4ABC-2", from: "M0LTE-1", text: "unread"));
+        await pair.PumpAsync(() => pair.B.Busy && pair.Quiet);
+
+        // Let the channel go quiet: what is left holding busy is the burst whose frames nobody takes.
+        int quietBlocks = 0;
+        await pair.PumpAsync(() => ++quietBlocks > 100);
+        pair.B.Busy.Should().BeTrue("the frames are waiting for a stack that has not come");
+
+        pair.Clock.Advance(TimeSpan.FromSeconds(30));
+        pair.B.Busy.Should().BeFalse("the bound let the stack's timers go");
+        logs.Lines.Count(l => l.Contains("not finished", StringComparison.Ordinal)).Should().Be(1);
+        changes.Should().Be(2, "busy came on once and went off once");
+    }
+
+    [Fact]
+    public async Task Behind_the_rssi_wrapper_and_the_inbound_tap_the_port_still_gives_the_listener_busy_the_close_and_completions()
+    {
+        await using var pair = new Pair();
+        await using var radio = new Packet.Node.Tests.Support.FakeRadioControl();
+        var tagging = Packet.Ax25.Radio.RssiTaggingTransport.Wrap(pair.B, radio, timeProvider: pair.Clock);
+        var tap = Packet.Node.Core.Telemetry.InboundRadioTap.Wrap(tagging);
+        ((object)tagging).Should().BeAssignableTo<ILinkAdvisor>().And.BeAssignableTo<ITxCompletionTransport>();
+        ((object)tap).Should().BeAssignableTo<ILinkAdvisor>().And.BeAssignableTo<ITxCompletionTransport>();
+
+        // A listener over the wrapped chain, with T2 at 10 s: an acknowledgement inside that is the close, forwarded.
+        Callsign node = Callsign.Parse("G4ABC-2");
+        Callsign peer = Callsign.Parse("M0LTE-1");
+        var options = new Ax25ListenerOptions
+        {
+            MyCall = node,
+            T1V = TimeSpan.FromSeconds(60),
+            T2 = TimeSpan.FromSeconds(10),
+            T3 = TimeSpan.FromSeconds(300),
+            N2 = 10,
+            K = 4,
+        };
+        await using var listener = new Ax25Listener(tap, options, pair.Clock);
+        var busy = new ConcurrentQueue<bool>();
+        var finishedAt = new ConcurrentQueue<DateTimeOffset>();
+        ((ILinkAdvisor)tap).BusyChanged += () => busy.Enqueue(((ILinkAdvisor)tap).Busy);
+        ((ILinkAdvisor)tap).BurstFinished += _ => finishedAt.Enqueue(pair.Clock.GetUtcNow());
+        await listener.StartAsync();
+
+        var heardByA = new ConcurrentQueue<(Ax25Frame Frame, DateTimeOffset At)>();
+        using var stop = new CancellationTokenSource();
+        Task drain = Task.Run(async () =>
+        {
+            try
+            {
+                await foreach (Ax25InboundFrame received in pair.A.ReceiveAsync(stop.Token))
+                {
+                    if (Ax25Frame.TryParse(received.Ax25.ToArray(), Ax25ParseOptions.Lenient, extended: false, out Ax25Frame? frame) && frame is not null)
+                    {
+                        heardByA.Enqueue((frame, pair.Clock.GetUtcNow()));
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        });
+
+        try
+        {
+            await pair.A.SendAsync(Ax25Frame.Sabm(node, peer).ToBytes());
+            await pair.PumpAsync(() => heardByA.Any(h => h.Frame.FrameType == Ax25FrameType.Ua) && pair.Quiet);
+
+            // Let the node's stack finish with the connection before the next frame goes: two transmitters on one channel lose both bursts.
+            int settle = 0;
+            await pair.PumpAsync(() => ++settle > 50);
+            await pair.PumpAsync(() => pair.Quiet);
+            await pair.A.SendAsync(Ax25Frame.I(node, peer, nr: 0, ns: 0, new byte[100]).ToBytes());
+            await pair.PumpAsync(() => heardByA.Any(h => h.Frame.FrameType == Ax25FrameType.Rr && h.Frame.Nr == 1), blocks: 600);
+
+            busy.Should().Contain(true).And.Contain(false, "busy reached the listener's side of the wrappers");
+            DateTimeOffset rrAt = heardByA.First(h => h.Frame.FrameType == Ax25FrameType.Rr && h.Frame.Nr == 1).At;
+            (rrAt - finishedAt.Where(t => t <= rrAt).Max()).Should().BeLessThan(TimeSpan.FromSeconds(8), "the close crossed both wrappers and the acknowledgement went at it, not at T2");
+
+            // And a completion: a frame sent through the wrappers completes when it has left.
+            await pair.PumpAsync(() => pair.Quiet);
+            Task<TxCompletion> completing = ((ITxCompletionTransport)tap).SendAwaitingCompletionAsync(Frame(to: "M0LTE-1", from: "G4ABC-2", text: "completes"));
+            await pair.PumpAsync(() => completing.IsCompleted);
+            TxCompletion done = await completing;
+            done.Completed.Should().BeOnOrAfter(done.Queued);
+        }
+        finally
+        {
+            stop.Cancel();
+            pair.AAudio.Dispose();
+            pair.BAudio.Dispose();
+            await drain;
+        }
+    }
+
+    [Fact]
+    public async Task The_wrappers_claim_the_facets_only_when_the_transport_behind_them_has_them()
+    {
+        await using var radio = new Packet.Node.Tests.Support.FakeRadioControl();
+        var plain = new PlainTransport();
+        var tagging = Packet.Ax25.Radio.RssiTaggingTransport.Wrap(plain, radio);
+        var tap = Packet.Node.Core.Telemetry.InboundRadioTap.Wrap(tagging);
+        ((object)tagging).Should().NotBeAssignableTo<ILinkAdvisor>().And.NotBeAssignableTo<ITxCompletionTransport>();
+        ((object)tap).Should().NotBeAssignableTo<ILinkAdvisor>().And.NotBeAssignableTo<ITxCompletionTransport>();
+        await tap.DisposeAsync();
+        await tagging.DisposeAsync();
+
+        var completing = new CompletingTransport();
+        var onlyCompletion = Packet.Node.Core.Telemetry.InboundRadioTap.Wrap(completing);
+        ((object)onlyCompletion).Should().BeAssignableTo<ITxCompletionTransport>().And.NotBeAssignableTo<ILinkAdvisor>();
+    }
+
+    private class PlainTransport : IAx25Transport
+    {
+        public Task SendAsync(ReadOnlyMemory<byte> ax25, CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+        public async IAsyncEnumerable<Ax25InboundFrame> ReceiveAsync([System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            yield break;
+        }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class CompletingTransport : PlainTransport, ITxCompletionTransport
+    {
+        public Task<TxCompletion> SendAwaitingCompletionAsync(ReadOnlyMemory<byte> ax25, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new TxCompletion(DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch));
     }
 
     [Fact]
@@ -309,7 +625,7 @@ public class OfdmFmPortTransportTests
     }
 
     /// <summary>Nothing keyed and nothing queued on either station.</summary>
-    private static bool Quiet(OfdmFmPortTransport a, Air aAir, OfdmFmPortTransport b, Air bAir) =>
+    internal static bool Quiet(OfdmFmPortTransport a, Air aAir, OfdmFmPortTransport b, Air bAir) =>
         !a.Channel.TransmitQueued && !b.Channel.TransmitQueued && !aAir.Keyed && !bAir.Keyed;
 
     /// <summary>The station's settings for this test: every decode on the receive thread, no
@@ -362,7 +678,7 @@ public class OfdmFmPortTransportTests
     /// burst is decoded inside the receive call its last block arrives on; no wall-clock wait is
     /// involved beyond the pipe's own back-pressure.
     /// </summary>
-    private static async Task PumpAsync(
+    internal static async Task PumpAsync(
         FakeTimeProvider clock, Pipe a, Pipe b, Func<bool> until, int blocks, bool feedB = true)
     {
         for (int i = 0; i < blocks && !until(); i++)
@@ -388,7 +704,7 @@ public class OfdmFmPortTransportTests
     /// card is. The transport's receive pump reads blocks of <see cref="Block"/> from it; the other
     /// station's output writes samples into it.
     /// </summary>
-    private sealed class Pipe(int capacitySamples) : IAudioInput, IDisposable
+    internal sealed class Pipe(int capacitySamples) : IAudioInput, IDisposable
     {
         private readonly object _gate = new();
         private readonly Queue<float[]> _pending = new();
@@ -503,7 +819,7 @@ public class OfdmFmPortTransportTests
 
     /// <summary>One station's radio: writes to the other station's input (the air), and keys the
     /// PTT. A test can hold the next burst's first write, to show what the send was waiting for.</summary>
-    private sealed class Air(Pipe peer) : IAudioOutput, IPttControl, IDisposable
+    internal sealed class Air(Pipe peer) : IAudioOutput, IPttControl, IDisposable
     {
         private readonly ManualResetEventSlim _held = new(false);
         private readonly ManualResetEventSlim _release = new(false);

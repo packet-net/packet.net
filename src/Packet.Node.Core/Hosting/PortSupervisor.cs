@@ -1318,8 +1318,9 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
         }
 
         // The modem chain as it stands here (before the optional RSSI-tagging wrap):
-        // the transport ICsmaChannelParams / ITxCompletionTransport feature-detection
-        // must target, because the tagging wrapper deliberately doesn't forward those.
+        // the transport ICsmaChannelParams feature-detection must target, because the
+        // tagging wrapper deliberately doesn't forward that. (It does forward
+        // ITxCompletionTransport and ILinkAdvisor when the modem has them.)
         var modemTransport = transport;
 
         // In-process soundmodem: attach the per-frame receive-quality early-warning log (#635).
@@ -1450,7 +1451,7 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
                     // the tap; the tap reads each inbound frame's RSSI/SNR (populated by the wrapper) so
                     // NodeTelemetry can stamp it onto the monitor/heard/traffic surfaces - a node-telemetry
                     // concern kept entirely OFF the parity-tracked AX.25 listener contract.
-                    var tagging = new RssiTaggingTransport(
+                    var tagging = RssiTaggingTransport.Wrap(
                         transport,
                         radio,
                         new RssiTaggingOptions
@@ -1460,7 +1461,7 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
                             BitRateHzProvider = ninoTnc is null ? null : () => ninoTnc.CurrentBitRateHz,
                         },
                         timeProvider);
-                    var tap = new InboundRadioTap(tagging);
+                    var tap = InboundRadioTap.Wrap(tagging);
                     transport = tap;
                     radioSource = tap;
                     LogRadioAttached(port.Id, radioConfig.Kind, radioEndpoint);

@@ -37,7 +37,7 @@ namespace Packet.Ax25.Radio;
 /// TNC's configured TXDELAY within a ~40-75 ms constant overhead.
 /// </para>
 /// </remarks>
-public sealed class RssiTaggingTransport : IAx25Transport, IAsyncDisposable
+public class RssiTaggingTransport : IAx25Transport, IAsyncDisposable
 {
     private readonly IAx25Transport inner;
     private readonly IRadioControl radio;
@@ -81,6 +81,30 @@ public sealed class RssiTaggingTransport : IAx25Transport, IAsyncDisposable
         }
 
         samplerLoop = Task.Run(() => SampleLoopAsync(samplerCts.Token));
+    }
+
+    /// <summary>The inner transport, for the variants that forward its optional facets.</summary>
+    private protected IAx25Transport Inner => inner;
+
+    /// <summary>
+    /// As the constructor, but the result also is an <see cref="ILinkAdvisor"/> and an <see cref="ITxCompletionTransport"/> exactly when <paramref name="inner"/> is, forwarding each to it. A listener
+    /// feature-detects those facets on the transport it is given, so a wrapper that hid them would switch off the holds, the early acknowledgement and the transmit-completion timer; one that claimed them
+    /// without an inner to forward to would promise what it cannot give.
+    /// </summary>
+    public static RssiTaggingTransport Wrap(
+        IAx25Transport inner,
+        IRadioControl radio,
+        RssiTaggingOptions? options = null,
+        TimeProvider? timeProvider = null)
+    {
+        ArgumentNullException.ThrowIfNull(inner);
+        return (inner is ILinkAdvisor, inner is ITxCompletionTransport) switch
+        {
+            (true, true) => new AdvisedCompleting(inner, radio, options, timeProvider),
+            (true, false) => new Advised(inner, radio, options, timeProvider),
+            (false, true) => new Completing(inner, radio, options, timeProvider),
+            _ => new RssiTaggingTransport(inner, radio, options, timeProvider),
+        };
     }
 
     /// <summary>Current noise-floor estimate in dBm (EMA over channel-idle samples), or
@@ -336,6 +360,7 @@ public sealed class RssiTaggingTransport : IAx25Transport, IAsyncDisposable
     /// <inheritdoc/>
     public async ValueTask DisposeAsync()
     {
+        GC.SuppressFinalize(this);
         if (Interlocked.Exchange(ref disposed, 1) != 0)
         {
             return;
@@ -362,6 +387,73 @@ public sealed class RssiTaggingTransport : IAx25Transport, IAsyncDisposable
         public DateTimeOffset? FallAt { get; set; }
 
         public int FramesDelivered { get; set; }
+    }
+
+    private sealed class Advised(IAx25Transport inner, IRadioControl radio, RssiTaggingOptions? options, TimeProvider? timeProvider) : RssiTaggingTransport(inner, radio, options, timeProvider), ILinkAdvisor
+    {
+        private ILinkAdvisor Advisor => (ILinkAdvisor)Inner;
+
+        public bool Busy => Advisor.Busy;
+
+        public event Action? BusyChanged
+        {
+            add => Advisor.BusyChanged += value;
+            remove => Advisor.BusyChanged -= value;
+        }
+
+        public event Action<LinkBurstFinished>? BurstFinished
+        {
+            add => Advisor.BurstFinished += value;
+            remove => Advisor.BurstFinished -= value;
+        }
+
+        public event Action<LinkAdvice>? AdviceChanged
+        {
+            add => Advisor.AdviceChanged += value;
+            remove => Advisor.AdviceChanged -= value;
+        }
+
+        public LinkAdvice? AdviceFor(string peer) => Advisor.AdviceFor(peer);
+    }
+
+    private sealed class Completing(IAx25Transport inner, IRadioControl radio, RssiTaggingOptions? options, TimeProvider? timeProvider) : RssiTaggingTransport(inner, radio, options, timeProvider), ITxCompletionTransport
+    {
+        private ITxCompletionTransport Completer => (ITxCompletionTransport)Inner;
+
+        public Task<TxCompletion> SendAwaitingCompletionAsync(ReadOnlyMemory<byte> ax25, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+            Completer.SendAwaitingCompletionAsync(ax25, timeout, cancellationToken);
+    }
+
+    private sealed class AdvisedCompleting(IAx25Transport inner, IRadioControl radio, RssiTaggingOptions? options, TimeProvider? timeProvider) : RssiTaggingTransport(inner, radio, options, timeProvider), ILinkAdvisor, ITxCompletionTransport
+    {
+        private ILinkAdvisor Advisor => (ILinkAdvisor)Inner;
+
+        private ITxCompletionTransport Completer => (ITxCompletionTransport)Inner;
+
+        public bool Busy => Advisor.Busy;
+
+        public event Action? BusyChanged
+        {
+            add => Advisor.BusyChanged += value;
+            remove => Advisor.BusyChanged -= value;
+        }
+
+        public event Action<LinkBurstFinished>? BurstFinished
+        {
+            add => Advisor.BurstFinished += value;
+            remove => Advisor.BurstFinished -= value;
+        }
+
+        public event Action<LinkAdvice>? AdviceChanged
+        {
+            add => Advisor.AdviceChanged += value;
+            remove => Advisor.AdviceChanged -= value;
+        }
+
+        public LinkAdvice? AdviceFor(string peer) => Advisor.AdviceFor(peer);
+
+        public Task<TxCompletion> SendAwaitingCompletionAsync(ReadOnlyMemory<byte> ax25, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+            Completer.SendAwaitingCompletionAsync(ax25, timeout, cancellationToken);
     }
 }
 
