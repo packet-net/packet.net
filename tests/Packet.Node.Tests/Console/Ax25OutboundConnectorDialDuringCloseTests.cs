@@ -176,17 +176,18 @@ public sealed class Ax25OutboundConnectorDialDuringCloseTests
             return rig;
         }
 
-        /// <summary>Advance the fake clock once per poll until the condition holds.</summary>
-        public Task AdvanceUntilAsync(Func<bool> condition, string because)
-            => Wait.ForAsync(() =>
+        /// <summary>One T1V (and a little) on the fake clock. Called only while the pump is not
+        /// held in the test's blocking handler, so a timer it fires cannot wait on the dispatch.</summary>
+        public void AdvanceOneT1() => Time.Advance(TimeSpan.FromMilliseconds(1100));
+
+        /// <summary>Let a task that is going to fail on the old code do so: yields, no wall clock.</summary>
+        public static async Task GiveItAChanceAsync(Task task)
+        {
+            for (int i = 0; i < 2000 && !task.IsCompleted; i++)
             {
-                if (condition())
-                {
-                    return true;
-                }
-                Time.Advance(TimeSpan.FromMilliseconds(1100));
-                return false;
-            }, because);
+                await Task.Yield();
+            }
+        }
 
         public async ValueTask DisposeAsync()
         {
@@ -239,10 +240,11 @@ public sealed class Ax25OutboundConnectorDialDuringCloseTests
         // The peer is heard again; the node's next poll draws the acknowledgement, which ends the
         // close and queues the DISC behind a transition that is still being dispatched.
         rig.PeerSilent = false;
-        await rig.AdvanceUntilAsync(() => entered.IsSet, "the acknowledgement arrives");
+        rig.AdvanceOneT1();
+        await Wait.ForAsync(() => entered.IsSet, "the acknowledgement arrives");
 
         // The old code read the link as up here and refused. Give it the chance, then let go.
-        await Task.WhenAny(dial, Task.Delay(TimeSpan.FromMilliseconds(250)));
+        await Rig.GiveItAChanceAsync(dial);
         dial.IsFaulted.Should().BeFalse("the dial is not refused while the link's DISC is being taken");
         release.Set();
 
@@ -272,7 +274,8 @@ public sealed class Ax25OutboundConnectorDialDuringCloseTests
         rig.Time.Advance(TimeSpan.FromSeconds(3));
         entered.IsSet.Should().BeFalse("T1 is held while the channel is busy: " + string.Join(",", rig.NodeFrames.Select(f => f.FrameType.ToString())));
 
-        await rig.AdvanceUntilAsync(() => entered.IsSet, "the hold ceiling passes and the poll is answered");
+        rig.Time.Advance(TimeSpan.FromSeconds(3));   // past the ceiling: T1 runs again and polls
+        await Wait.ForAsync(() => entered.IsSet, "the hold ceiling passes and the poll is answered");
         release.Set();
 
         var connection = await dial.WaitAsync(Wait.DefaultBudget);
@@ -322,8 +325,9 @@ public sealed class Ax25OutboundConnectorDialDuringCloseTests
         var run = service.RunAsync(console);
 
         rig.PeerSilent = false;
-        await rig.AdvanceUntilAsync(() => entered.IsSet, "the acknowledgement arrives");
-        await Task.WhenAny(run, Task.Delay(TimeSpan.FromMilliseconds(250)));
+        rig.AdvanceOneT1();
+        await Wait.ForAsync(() => entered.IsSet, "the acknowledgement arrives");
+        await Rig.GiveItAChanceAsync(run);
         release.Set();
 
         await run.WaitAsync(Wait.DefaultBudget);

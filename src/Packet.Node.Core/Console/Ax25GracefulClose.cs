@@ -294,8 +294,14 @@ internal sealed class Ax25GracefulClose
             // been taken (the session is then Awaiting Release, and a dial waits for that).
             _ = Task.Run(() =>
             {
-                _ = session.AllSentDataAcknowledged;
-                finished.TrySetResult();
+                try
+                {
+                    _ = session.AllSentDataAcknowledged;
+                }
+                finally
+                {
+                    finished.TrySetResult();
+                }
             });
             return true;
         }
