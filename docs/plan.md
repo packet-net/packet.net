@@ -1454,6 +1454,10 @@ Most recent first. Format:
 What changed, why, where to look for details.
 ```
 
+### 2026-12-07 - Optional link-advisor facet on the transport (phase B1)
+
+New `ILinkAdvisor` in `Packet.Ax25.Transport.Abstractions` (no references still): `Busy`, `BusyChanged`, `BurstFinished` (`LinkBurstFinished`), `AdviceChanged` and `AdviceFor` (`LinkAdvice`, `LinkPathState`), plus `TxCompletion.ReplyWaitUpper`. It is a standalone facet like `ICarrierSense`, feature-detected once by `Ax25Listener` beside the `ITxCompletionTransport` probe, and a wrapper that hides the transport must forward it. The ordering rules a host has to keep are in the interface remarks. This step changes no behaviour: the listener stores the facet and logs one line, and nothing reads it yet (B3 holds timers on `Busy`, B4 acknowledges on `BurstFinished`). The facet adds no `Ax25ListenerOptions` member, no public listener method or event and no quirk, so the ax25-ts and pico-node parity guard is untouched; it was run against this branch and passes. A test file that imports both `M0LTE.OfdmFm` and `Packet.Ax25.Transport` now needs an alias for `LinkPathState` (both namespaces have one); `OfdmFmLinkMonitorTests` has it.
+
 ### 2026-12-06 - RELEASE: lib-v0.55.0 + node-v0.69.0 (the in-process OFDM-FM port, Packet.Aprs moved out, Packet.NetRom break)
 
 Tagged `lib-v0.55.0` and `node-v0.69.0` on the merge commit of the release PR, with `ci` and `interop` green on it. Twenty-two commits since `node-v0.68.0`, cut on Tom's delegation by the supervising session. Carries the plan-962 A0 to A7 arc (#978 to #987, entries above), the move of `Packet.Aprs` to its own package (#968, #970, #975), the daily package upgrade and security bumps (#971, #973, `24780426`), CI work (#966, #964, #965) and two test fixes (#982, #986).

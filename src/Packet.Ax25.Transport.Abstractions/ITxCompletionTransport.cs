@@ -40,4 +40,10 @@ public readonly record struct TxCompletion(DateTimeOffset Queued, DateTimeOffset
 {
     /// <summary>Wall-clock from queue to confirmed transmit-completion.</summary>
     public TimeSpan Elapsed => Completed - Queued;
+
+    /// <summary>
+    /// The transport's upper bound on the wait for the peer's reply to this transmission, when it
+    /// can state one (see <see cref="ILinkAdvisor"/>). <c>null</c> when unknown.
+    /// </summary>
+    public TimeSpan? ReplyWaitUpper { get; init; }
 }

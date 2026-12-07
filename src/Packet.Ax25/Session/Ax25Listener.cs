@@ -62,6 +62,10 @@ public sealed partial class Ax25Listener : IAsyncDisposable
     // even when the underlying modem turns out not to support it).
     private readonly ITxCompletionTransport? txCompletion;
 
+    // The transport's optional link-advisor facet (busy level, burst-finished signal), probed once
+    // at construction like txCompletion. A wrapper that hides the transport must forward it.
+    private readonly ILinkAdvisor? advisor;
+
     // Native carrier-sense CSMA gate (OQ-012): the link-multiplexer consults it before every
     // keyup and holds the transmission while the channel is busy. Off by default - with no
     // source (Ax25ListenerOptions.CarrierSense == null) it always reports clear, so every send
@@ -373,6 +377,11 @@ public sealed partial class Ax25Listener : IAsyncDisposable
         portName = options.PortName ?? "?";
         // Probe the optional confirmed-TX (ACKMODE) capability once; null ⇒ never attempt it.
         txCompletion = modem as ITxCompletionTransport;
+        advisor = modem as ILinkAdvisor;
+        if (advisor is not null)
+        {
+            LogLinkAdvisor(portName);
+        }
         // The native medium-access gate, from the parity-tracked listener option.
         // No source ⇒ always-clear ⇒ no deferral.
         carrierSenseGate = new CarrierSenseGate(options.CarrierSense, timeProvider);
@@ -2318,6 +2327,9 @@ public sealed partial class Ax25Listener : IAsyncDisposable
 
     [LoggerMessage(EventId = 5200, Level = LogLevel.Information, Message = "AX.25 [{Port}] listener started as {MyCall}")]
     private partial void LogStarted(string port, string myCall);
+
+    [LoggerMessage(EventId = 5290, Level = LogLevel.Information, Message = "AX.25 [{Port}] transport offers link advice")]
+    private partial void LogLinkAdvisor(string port);
 
     [LoggerMessage(EventId = 5201, Level = LogLevel.Information, Message = "AX.25 [{Port}] listener stopped")]
     private partial void LogStopped(string port);
