@@ -270,6 +270,7 @@ public sealed class OfdmFmLinkMonitorTests
         private readonly CapturingLoggerFactory _log = new();
         private readonly SharedRadioBus _bus = new();
         private readonly ConcurrentDictionary<string, Ax25Session> _built = new();
+        private readonly ConcurrentDictionary<Ax25Session, bool> _settled = new();
         private readonly Ax25Listener _listener;
         private Task? _started;
 
@@ -299,6 +300,18 @@ public sealed class OfdmFmLinkMonitorTests
                 ConfigureSession = session =>
                 {
                     _built[session.Context.Local.ToString()] = session;
+                    // CurrentState moves to Connected before the transition's actions, and the
+                    // DL-CONNECT-indication is one of those actions. The rest of the chain
+                    // (SRT := Initial Default; T1V := 2 * SRT) then runs after it, so a caller
+                    // that waited only for the signal can still have its T1 overwritten by the
+                    // establishment. TransitionFired is raised once the whole chain is done.
+                    session.TransitionFired += (_, _) =>
+                    {
+                        if (string.Equals(session.CurrentState, "Connected", StringComparison.Ordinal))
+                        {
+                            _settled[session] = true;
+                        }
+                    };
                     Monitor.ConfigureSession(session);
                 },
             }, clock);
@@ -344,6 +357,9 @@ public sealed class OfdmFmLinkMonitorTests
             await Wait.ForAsync(
                 () => session!.CurrentState == "Connected",
                 "the link is connected");
+            await Wait.ForAsync(
+                () => _settled.ContainsKey(session!),
+                "the connect transition's actions have finished, so its T1 seed cannot land after the test's");
             await Wait.ForAsync(
                 () => Monitor.Links().Any(row => row.Local == local.ToString()),
                 "the link is attached to the tuner");

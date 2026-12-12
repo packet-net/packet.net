@@ -108,6 +108,10 @@ public sealed class SilentSabmePeerDialTests
         session.Should().BeSameAs(cached, "the retry reuses the cached session (preserving its SRT/T1V history), it does not build a new one");
         session.Context.IsExtended.Should().BeFalse("the retry is a plain v2.0 link");
         TxBases(sent).Should().Contain(SabmBase, "the retry posted a new DL-CONNECT-request, which sent a SABM");
+        // The caller's connect-confirm is raised on the UA it receives. The answering peer sends
+        // that UA, then raises its own DL-CONNECT-indication on the same thread, so the caller can
+        // return first. Wait for the peer's signal rather than assume it has run.
+        await Wait.ForAsync(() => peer.SawConnect, "the peer records the connection");
         peer.SawConnect.Should().BeTrue("the peer answered the SABM with a UA");
 
         await caller.DisposeAsync();
@@ -129,6 +133,7 @@ public sealed class SilentSabmePeerDialTests
 
         peerWire.SabmesIgnored.Should().Be(0, "a v20 port never offers SABME, so there is nothing to ignore");
         TxBases(sent).Should().Contain(SabmBase).And.NotContain(SabmeBase);
+        await Wait.ForAsync(() => peer.SawConnect, "the peer records the connection");
         peer.SawConnect.Should().BeTrue();
 
         await caller.DisposeAsync();
@@ -152,6 +157,7 @@ public sealed class SilentSabmePeerDialTests
 
         peerWire.SabmesIgnored.Should().BeGreaterThan(0, "auto offers v2.2 first");
         TxBases(sent).Should().Contain(SabmBase, "and retries as v2.0 when the SABME draws no answer at all");
+        await Wait.ForAsync(() => peer.SawConnect, "the peer records the connection");
         peer.SawConnect.Should().BeTrue("so the operator's FIRST connect succeeds rather than just timing out");
 
         var rec = cache.All().Single();

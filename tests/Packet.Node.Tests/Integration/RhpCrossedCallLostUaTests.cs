@@ -1,9 +1,11 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Logging.Abstractions;
 using Packet.Ax25;
+using Packet.Ax25.Transport;
 using Packet.Core;
 using Packet.Node.Core.Configuration;
 using Packet.Node.Core.Hosting;
@@ -51,15 +53,38 @@ public sealed class RhpCrossedCallLostUaTests
     {
         var bus = new SharedRadioBus();
 
-        // Lose the first UA node A sends: its answer to node B's SABM(E).
+        // The crossing must happen, not be assumed: two TCP writes do not order the two opens,
+        // and if A's SABME is answered before B dials there is no crossing to lose a UA in. So
+        // neither wire delivers the other's SABME until both dials have sent one. A's is then
+        // delivered first, and B's is held until A has answered it with the UA this bus drops.
+        // Both dials are outstanding every run, A connects with its UA lost and B is still
+        // waiting, which is the shape #856 was reported in.
+        var uaLost = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var aDialled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var bDialled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task bothDialled = Task.WhenAll(aDialled.Task, bDialled.Task);
         var lostOne = 0;
-        var wireA = bus.Attach(frame =>
-            Ax25Frame.TryParse(frame.Span, Ax25ParseOptions.Lenient, out var f)
-            && f.FrameType == Ax25FrameType.Ua
-            && Interlocked.Exchange(ref lostOne, 1) == 0);
+        var wireA = new CrossingWire(
+            bus.Attach(frame =>
+            {
+                if (!Ax25Frame.TryParse(frame.Span, Ax25ParseOptions.Lenient, out var f)
+                    || f.FrameType != Ax25FrameType.Ua
+                    || Interlocked.Exchange(ref lostOne, 1) != 0)
+                {
+                    return false;
+                }
+
+                uaLost.TrySetResult();
+                return true;
+            }),
+            holdInboundDialUntil: bothDialled,
+            onDial: () => aDialled.TrySetResult());
 
         await using var a = await Node.StartAsync(NodeA, wireA);
-        await using var b = await Node.StartAsync(NodeB, bus.Attach());
+        await using var b = await Node.StartAsync(NodeB, new CrossingWire(
+            bus.Attach(),
+            holdInboundDialUntil: uaLost.Task,
+            onDial: () => bDialled.TrySetResult()));
 
         // Both clients open at once, as the two DAPPS daemons do.
         await Task.WhenAll(
@@ -68,6 +93,7 @@ public sealed class RhpCrossedCallLostUaTests
 
         var replyA = await a.Client.ReadUntilAsync("openReply");
         replyA.Should().Contain("\"errCode\":0");
+        replyA.Should().Contain("\"crossed\":true", "A's open found the link B's call brought up");
         Volatile.Read(ref lostOne).Should().Be(1, "node A's UA to node B was lost, so B is still dialling");
 
         // What DAPPS does on crossed:true: speak at once.
@@ -85,6 +111,73 @@ public sealed class RhpCrossedCallLostUaTests
     {
         using var doc = JsonDocument.Parse(json);
         return doc.RootElement.GetProperty(key).GetInt32();
+    }
+
+    /// <summary>
+    /// A bus endpoint that holds a SABM(E) it is given until <paramref name="holdInboundDialUntil"/>
+    /// completes, and reports each SABM(E) it sends through <paramref name="onDial"/>. A signal,
+    /// not a delay: the crossing is forced by ordering, not by timing.
+    /// </summary>
+    private sealed class CrossingWire : IAx25Transport, ICsmaChannelParams
+    {
+        private readonly IAx25Transport inner;
+        private readonly Task? holdInboundDialUntil;
+        private readonly Action? onDial;
+
+        public CrossingWire(
+            IAx25Transport inner,
+            Task? holdInboundDialUntil = null,
+            Action? onDial = null)
+        {
+            this.inner = inner;
+            this.holdInboundDialUntil = holdInboundDialUntil;
+            this.onDial = onDial;
+        }
+
+        public async Task SendAsync(ReadOnlyMemory<byte> ax25, CancellationToken cancellationToken = default)
+        {
+            if (IsDial(ax25.Span))
+            {
+                onDial?.Invoke();
+            }
+
+            await inner.SendAsync(ax25, cancellationToken).ConfigureAwait(false);
+        }
+
+        public async IAsyncEnumerable<Ax25InboundFrame> ReceiveAsync(
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            await foreach (Ax25InboundFrame frame in inner.ReceiveAsync(cancellationToken).ConfigureAwait(false))
+            {
+                if (holdInboundDialUntil is not null && IsDial(frame.Ax25.Span))
+                {
+                    await holdInboundDialUntil.WaitAsync(cancellationToken).ConfigureAwait(false);
+                }
+
+                yield return frame;
+            }
+        }
+
+        public ValueTask DisposeAsync() => inner.DisposeAsync();
+
+        public Task SetTxDelayAsync(byte tenMsUnits, CancellationToken cancellationToken = default) =>
+            Forward(csma => csma.SetTxDelayAsync(tenMsUnits, cancellationToken));
+
+        public Task SetPersistenceAsync(byte value, CancellationToken cancellationToken = default) =>
+            Forward(csma => csma.SetPersistenceAsync(value, cancellationToken));
+
+        public Task SetSlotTimeAsync(byte tenMsUnits, CancellationToken cancellationToken = default) =>
+            Forward(csma => csma.SetSlotTimeAsync(tenMsUnits, cancellationToken));
+
+        public Task SetTxTailAsync(byte tenMsUnits, CancellationToken cancellationToken = default) =>
+            Forward(csma => csma.SetTxTailAsync(tenMsUnits, cancellationToken));
+
+        private Task Forward(Func<ICsmaChannelParams, Task> apply) =>
+            inner is ICsmaChannelParams csma ? apply(csma) : Task.CompletedTask;
+
+        private static bool IsDial(ReadOnlySpan<byte> ax25) =>
+            Ax25Frame.TryParse(ax25, Ax25ParseOptions.Lenient, out var frame)
+            && frame.FrameType is Ax25FrameType.Sabm or Ax25FrameType.Sabme;
     }
 
     // A node on the shared channel with an RHPv2 server over its real gateway and a raw client.
