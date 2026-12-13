@@ -93,6 +93,102 @@ public sealed class OfdmFmLinkMonitorTests
     }
 
     [Fact]
+    public async Task An_inbound_link_whose_peer_is_already_known_starts_on_the_learned_T1_not_first_contact()
+    {
+        var clock = new FakeTimeProvider();
+        await using var rig = new Rig(clock);
+        await rig.StartAsync();
+        LinkStateEvent known = State(burstRoom: 4000, outRate: 1200, backRate: 900, replyWait: 2.0);
+        RaiseLinkState(rig.Tuning, known);
+        FmTuning computed = LinkTuner.Compute(known);
+        computed.T1V.Should().NotBe(LinkTuner.FirstContactT1, "the test can tell the tunings apart");
+
+        Ax25Session session = await rig.CallInAsync(Node);
+
+        session.Context.K.Should().Be(computed.K);
+        session.Context.T1V.Should().Be(computed.T1V, "the establishment's own T1V := 2 * SRT must not undo the retune");
+        session.Context.Srt.Should().Be(computed.T1V / 2);
+    }
+
+    [Fact]
+    public async Task A_link_state_and_a_burst_arriving_during_the_connect_transition_are_not_lost()
+    {
+        var clock = new FakeTimeProvider();
+        await using var rig = new Rig(clock);
+        await rig.StartAsync();
+        LinkStateEvent first = State(burstRoom: 4000, outRate: 1200, backRate: 900, replyWait: 2.0);
+        LinkStateEvent latest = State(burstRoom: 2000, outRate: 1200, backRate: 900, replyWait: 3.0);
+        FmTuning latestTuning = LinkTuner.Compute(latest);
+        latestTuning.K.Should().NotBe(LinkTuner.Compute(first).K, "the test can tell the two states apart");
+
+        // Raised on the stack's thread at the connect signal, before the chain's own T1V and SRT
+        // assignments: the window the report used to fall into.
+        rig.DuringConnectSignal = () =>
+        {
+            RaiseLinkState(rig.Tuning, first);
+            RaiseLinkState(rig.Tuning, latest);
+        };
+        Ax25Session session = await rig.CallInAsync(Node);
+
+        session.Context.K.Should().Be(latestTuning.K, "the latest report is the one applied");
+        session.Context.T1V.Should().Be(latestTuning.T1V);
+
+        // A burst that goes in the same window keeps its own, longer timer.
+        rig.DuringConnectSignal = () => RaiseTransmitted(rig.Tuning, Burst(replyWaitUpper: 6.0));
+        TimeSpan perBurst = LinkTuner.Timer(6.0, 900);
+        perBurst.Should().BeGreaterThan(latestTuning.T1V);
+        Ax25Session second = await rig.CallInAsync(Alias);
+        second.Context.T1V.Should().Be(perBurst);
+        second.Context.K.Should().Be(latestTuning.K);
+    }
+
+    [Fact]
+    public async Task An_outbound_link_whose_peer_is_already_known_starts_on_the_learned_T1()
+    {
+        var clock = new FakeTimeProvider();
+        await using var rig = new Rig(clock);
+        await rig.StartAsync();
+        LinkStateEvent known = State(burstRoom: 4000, outRate: 1200, backRate: 900, replyWait: 2.0);
+        RaiseLinkState(rig.Tuning, known);
+        FmTuning computed = LinkTuner.Compute(known);
+
+        using var stop = new CancellationTokenSource();
+        Task<Ax25Session> dial = rig.DialAsync(Peer, stop.Token);
+        await Wait.ForAsync(() => rig.NodeWire.Sent > 0, "the call has gone");
+        await rig.PeerWire.SendAsync(Ax25Frame.Ua(Node, Peer).ToBytes());
+        Ax25Session session = await dial;
+        await rig.SettledAsync(session);
+
+        session.Context.K.Should().Be(computed.K);
+        session.Context.T1V.Should().Be(computed.T1V);
+    }
+
+    [Fact]
+    public async Task A_crossed_dial_whose_peer_is_already_known_starts_on_the_learned_T1()
+    {
+        var clock = new FakeTimeProvider();
+        await using var rig = new Rig(clock);
+        await rig.StartAsync();
+        LinkStateEvent known = State(burstRoom: 4000, outRate: 1200, backRate: 900, replyWait: 2.0);
+        RaiseLinkState(rig.Tuning, known);
+        FmTuning computed = LinkTuner.Compute(known);
+
+        using var stop = new CancellationTokenSource();
+        Task<Ax25Session> dial = rig.DialAsync(Peer, stop.Token);
+        await Wait.ForAsync(() => rig.NodeWire.Sent > 0, "the call has gone");
+
+        // The peer dials at the same moment: its SABME crosses ours, then it answers ours.
+        await rig.PeerWire.SendAsync(Ax25Frame.Sabme(Node, Peer).ToBytes());
+        await rig.PeerWire.SendAsync(Ax25Frame.Ua(Node, Peer).ToBytes());
+        Ax25Session session = await dial;
+        await rig.SettledAsync(session);
+
+        session.CurrentState.Should().Be("Connected");
+        session.Context.K.Should().Be(computed.K);
+        session.Context.T1V.Should().Be(computed.T1V);
+    }
+
+    [Fact]
     public async Task Two_sessions_on_one_port_tune_independently_and_a_finished_link_is_detached()
     {
         var clock = new FakeTimeProvider();
@@ -273,6 +369,7 @@ public sealed class OfdmFmLinkMonitorTests
         private readonly ConcurrentDictionary<Ax25Session, bool> _settled = new();
         private readonly Ax25Listener _listener;
         private Task? _started;
+        private volatile Action? _duringConnectSignal;
 
         public Rig(FakeTimeProvider clock, int n2 = 10, TimeSpan? t1 = null)
         {
@@ -313,11 +410,30 @@ public sealed class OfdmFmLinkMonitorTests
                         }
                     };
                     Monitor.ConfigureSession(session);
+                    session.DataLinkSignalEmitted += (_, signal) =>
+                    {
+                        if (signal is DataLinkConnectIndication or DataLinkConnectConfirm)
+                        {
+                            _duringConnectSignal?.Invoke();
+                        }
+                    };
                 },
             }, clock);
         }
 
         public FakeTimeProvider Clock { get; }
+
+        /// <summary>Runs on the stack's thread when a session raises its connect signal, after the
+        /// monitor's own handler and before the rest of the transition's actions.</summary>
+        public Action? DuringConnectSignal
+        {
+            set => _duringConnectSignal = value;
+        }
+
+        /// <summary>Waits until the session's connect transition has run its whole action chain.</summary>
+        public Task SettledAsync(Ax25Session session) => Wait.ForAsync(
+            () => _settled.ContainsKey(session),
+            "the connect transition's actions have finished");
 
         public SoundModemChannel Channel { get; }
 

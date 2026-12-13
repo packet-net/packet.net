@@ -33,6 +33,7 @@ internal sealed partial class OfdmFmLinkMonitor : IDisposable
     private readonly OfdmFmStationHost? _station;
     private readonly ILogger _logger;
     private readonly ConcurrentDictionary<LinkKey, Ax25Session> _links = new();
+    private readonly ConcurrentDictionary<Ax25Session, bool> _retuneAtEndOfTransition = new();
     private bool _disposed;
 
     /// <param name="portId">The configured port id, for the log line and the status row.</param>
@@ -139,6 +140,7 @@ internal sealed partial class OfdmFmLinkMonitor : IDisposable
     private void Forget(Ax25Session session)
     {
         _links.TryRemove(LinkKey.Of(session), out _);
+        _retuneAtEndOfTransition.TryRemove(session, out _);
         _tuning.Detach(session);
     }
 
@@ -149,9 +151,11 @@ internal sealed partial class OfdmFmLinkMonitor : IDisposable
             case DataLinkConnectIndication:
             case DataLinkConnectConfirm:
                 // A link state may have arrived while this link was dialling, or before it was
-                // remade: retune from the copy the tuner holds now.
+                // remade. Attach now so reports reach the link, but retune only once the
+                // transition has finished: the establishment chain still has to run its own
+                // SRT := Initial Default and T1V := 2 * SRT, which would undo a retune made here.
                 Attach(session);
-                _tuning.Retune(session);
+                _retuneAtEndOfTransition[session] = true;
                 break;
             case DataLinkDisconnectIndication:
             case DataLinkDisconnectConfirm:
@@ -174,11 +178,18 @@ internal sealed partial class OfdmFmLinkMonitor : IDisposable
             LogExpiry(_logger, _portId, local, remote, facts.Retry, facts.Retries, path);
         }
 
+        bool retune = _retuneAtEndOfTransition.TryRemove(session, out _);
         if (string.Equals(session.CurrentState, "Disconnected", StringComparison.Ordinal))
         {
             // A dial that failed, a link that timed out or a DM can end a link with no disconnect
             // signal to catch: the state is the one ending every path has, T1 expiry included.
             Forget(session);
+        }
+        else if (retune)
+        {
+            // The chain is done: apply the latest link state or burst the tuner holds, including
+            // any that arrived between the connect signal and now.
+            _tuning.Retune(session);
         }
     }
 
