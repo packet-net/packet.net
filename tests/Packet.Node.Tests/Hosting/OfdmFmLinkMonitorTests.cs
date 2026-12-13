@@ -397,6 +397,9 @@ public sealed class OfdmFmLinkMonitorTests
                 ConfigureSession = session =>
                 {
                     _built[session.Context.Local.ToString()] = session;
+                    Monitor.ConfigureSession(session);
+                    // Subscribed after the monitor so that, handlers running in subscription order,
+                    // the monitor has retuned before a test sees the link as settled.
                     // CurrentState moves to Connected before the transition's actions, and the
                     // DL-CONNECT-indication is one of those actions. The rest of the chain
                     // (SRT := Initial Default; T1V := 2 * SRT) then runs after it, so a caller
@@ -409,7 +412,6 @@ public sealed class OfdmFmLinkMonitorTests
                             _settled[session] = true;
                         }
                     };
-                    Monitor.ConfigureSession(session);
                     session.DataLinkSignalEmitted += (_, signal) =>
                     {
                         if (signal is DataLinkConnectIndication or DataLinkConnectConfirm)
