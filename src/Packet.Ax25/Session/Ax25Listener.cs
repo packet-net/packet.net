@@ -665,6 +665,14 @@ public sealed partial class Ax25Listener : IAsyncDisposable
         var cached = GetOrCreateSession(key);
         TouchLru(key);
 
+        // A cached session can still be holding a saved input from an earlier caller. A
+        // DL-DISCONNECT Request asked for while dialling is saved in Awaiting Connection /
+        // Awaiting V2.2 Connection (AX.25 2.3 fixes, packet.net#1018): if the first caller has
+        // given up and a second caller joins the same session, the held request would tear down
+        // the link this dial just brought up. Wait for the held input to be consumed first
+        // (packet.net#1021).
+        await WaitForHeldInputsAsync(cached, remote, local, ct).ConfigureAwait(false);
+
         // One session per (local, remote) serves every link between them, so a dial can
         // arrive while that session is still releasing the previous link (its DISC not yet
         // answered). Let the release finish first: the dial below re-arms the context and
@@ -691,6 +699,52 @@ public sealed partial class Ax25Listener : IAsyncDisposable
             // and drop anything unconsumed. Nothing accumulates on an idle session.
             cached.DisarmConnectWait();
         }
+    }
+
+    // Waits while the cached session holds an input saved by its current state. The dial that
+    // owns that input is either still waiting or has given up; the held input is consumed when
+    // the session next commits a transition to a state that does not save it (a UA brings the
+    // link up and runs the held disconnect at once, or the dial fails and it runs in
+    // Disconnected), so the wait ends on the session's own transitions, not on a poll. Nothing
+    // is sent for this dial while it waits. A caller token ends the wait; a held input cannot
+    // outlast the link's own retry budget (packet.net#1021).
+    private async Task WaitForHeldInputsAsync(
+        CachedSession cached, Callsign remote, Callsign local, CancellationToken ct)
+    {
+        if (!cached.Session.HasHeldInputs)
+        {
+            return;
+        }
+
+        LogConnectWaitsForHeldInputs(portName, local.ToString(), remote.ToString());
+
+        while (cached.Session.HasHeldInputs && !ct.IsCancellationRequested)
+        {
+            var moved = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            EventHandler<TransitionSpec> onTransition = (_, _) => moved.TrySetResult(true);
+            cached.Session.TransitionFired += onTransition;
+            try
+            {
+                // Subscribed before this check, so a transition that released the input in
+                // between is seen here rather than waited for with nothing left to wake it.
+                if (!cached.Session.HasHeldInputs)
+                {
+                    break;
+                }
+
+                await moved.Task.WaitAsync(ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+            finally
+            {
+                cached.Session.TransitionFired -= onTransition;
+            }
+        }
+
+        ct.ThrowIfCancellationRequested();
     }
 
     // Waits while the session is in AwaitingRelease, which the SDL itself bounds: the DISC is
@@ -2610,6 +2664,9 @@ public sealed partial class Ax25Listener : IAsyncDisposable
 
     [LoggerMessage(EventId = 5208, Level = LogLevel.Debug, Message = "AX.25 [{Port}] connect {Local} -> {Remote} waits for the previous link to finish disconnecting")]
     private partial void LogConnectWaitsForRelease(string port, string local, string remote);
+
+    [LoggerMessage(EventId = 5224, Level = LogLevel.Debug, Message = "AX.25 [{Port}] connect {Local} -> {Remote} waits for the cached session's held inputs to be consumed")]
+    private partial void LogConnectWaitsForHeldInputs(string port, string local, string remote);
 
     [LoggerMessage(EventId = 5209, Level = LogLevel.Debug, Message = "AX.25 [{Port}] connected {Local} <-> {Remote} ({Version}) by the peer's own call during the dial; not re-dialling")]
     private partial void LogConnectedByPeerDuringXid(string port, string local, string remote, string version);
