@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Bump minor/patch NuGet pins and pin vulnerable packages. Stdlib only.
 
-Usage: python3 scripts/bump-packages.py [--vulnerable-only] [--exclude-prefix PREFIX ...] [TARGET]
+Usage: python3 scripts/bump-packages.py [--vulnerable-only] [--exclude-prefix PREFIX ...] [--only-prefix PREFIX ...] [TARGET]
 Run from the repo root. TARGET is an optional .sln/.slnx/.csproj for dotnet.
 """
 import argparse
@@ -157,7 +157,7 @@ def newer(pid, current):
     return best
 
 
-def bump_direct(scope, cs, prefixes):
+def bump_direct(scope, cs, prefixes, only=()):
     """Step 1: raise plain stable pins to the newest same-major release."""
     for path, tag_re in [(p, PV_TAG) for p in scope] + [(c, PR_TAG) for c in cs]:
         text = read(path)
@@ -167,6 +167,8 @@ def bump_direct(scope, cs, prefixes):
             if "Include" not in a or not STABLE.match(a.get("Version", "")):
                 return None
             if any(a["Include"].lower().startswith(p.lower()) for p in prefixes):
+                return None
+            if only and not any(a["Include"].lower().startswith(p.lower()) for p in only):
                 return None
             new = newer(a["Include"], a["Version"])
             if new is None:
@@ -358,6 +360,8 @@ def warn_overrides(files):
 def main():
     ap = argparse.ArgumentParser(description="Bump NuGet pins and pin vulnerable packages.")
     ap.add_argument("--exclude-prefix", action="append", default=[], metavar="PREFIX")
+    ap.add_argument("--only-prefix", action="append", default=[], metavar="PREFIX",
+                    help="touch only packages with this prefix; vulnerable others are left alone")
     ap.add_argument("--vulnerable-only", action="store_true", help="skip step 1 (direct bumps)")
     ap.add_argument("target", nargs="?", help=".sln/.slnx/.csproj for dotnet (default: cwd)")
     args = ap.parse_args()
@@ -366,12 +370,19 @@ def main():
     csprojs_all = find_files(suffix=".csproj")
     warn_overrides(find_files(suffix=(".csproj", ".props", ".targets")))
 
+    def keep(vulns):
+        if not args.only_prefix:
+            return vulns
+        return {k: e for k, e in vulns.items() if any(e["id"].lower().startswith(p.lower()) for p in args.only_prefix)}
+
     vulns, graph = audit(target)
+    vulns = keep(vulns)
     scope = props_in_scope(props_all, graph)
     cs = [p for p in csprojs_all if os.path.abspath(p) in graph]
     if not args.vulnerable_only:
-        bump_direct(scope, cs, args.exclude_prefix)
+        bump_direct(scope, cs, args.exclude_prefix, args.only_prefix)
         vulns, graph = audit(target)
+        vulns = keep(vulns)
     for _ in range(3):
         todo = [e for e in vulns.values() if e["id"].lower() not in notfixed]
         if not todo:
@@ -382,6 +393,7 @@ def main():
         if not changed:
             break
         vulns, graph = audit(target)
+        vulns = keep(vulns)
 
     for line in notfixed.values():
         print(line, flush=True)
