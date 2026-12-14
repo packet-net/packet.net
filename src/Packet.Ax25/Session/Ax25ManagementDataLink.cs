@@ -81,7 +81,7 @@ public sealed class Ax25ManagementDataLink
 
     /// <summary>
     /// Raised when the MDL machine emits a Layer-3 signal - <c>MDL-NEGOTIATE
-    /// Confirm</c> or <c>MDL-ERROR Indicate (B/C/D)</c>. Subscribers run
+    /// Confirm</c> or <c>MDL-ERROR Indicate (A to E)</c>. Subscribers run
     /// synchronously on the posting thread; keep handlers fast.
     /// </summary>
     public event EventHandler<MdlSignal>? MdlSignalEmitted;

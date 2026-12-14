@@ -1730,9 +1730,10 @@ public sealed partial class Ax25Listener : IAsyncDisposable
         }
 
         // Pre-session XID *command* (a peer doing pre-SABM negotiation to us, no
-        // active link yet). §4.3.3.7 makes answering an XID command unconditional -
+        // active link yet). §4.3.3.7 has a station answer an XID command -
         // "A station receiving an XID command returns an XID response unless a UA is
-        // pending or a FRMR condition exists" - and §6.3.2 has negotiation happen
+        // pending or a FRMR condition exists" (the 2.3 tables answer only P=1 and
+        // raise MDL-ERROR (A) for P=0, figure C5.1) - and §6.3.2 has negotiation happen
         // *before* the connection so the subsequent SABM's link adopts the negotiated
         // parameters. The MDL (Annex C5.3) is a connection-independent machine, so
         // answering here is plain spec-compliant behaviour, not a pragmatic opt-in.
@@ -2603,7 +2604,7 @@ public sealed partial class Ax25Listener : IAsyncDisposable
     [LoggerMessage(EventId = 5209, Level = LogLevel.Debug, Message = "AX.25 [{Port}] connected {Local} <-> {Remote} ({Version}) by the peer's own call during the dial; not re-dialling")]
     private partial void LogConnectedByPeerDuringXid(string port, string local, string remote, string version);
 
-    [LoggerMessage(EventId = 5222, Level = LogLevel.Debug, Message = "AX.25 [{Port}] {Peer} -> {Local}: XID command with no session - answering it before any connection")]
+    [LoggerMessage(EventId = 5222, Level = LogLevel.Debug, Message = "AX.25 [{Port}] {Peer} -> {Local}: XID command with no session - handing it to the MDL before any connection")]
     private partial void LogPreSessionXid(string port, string peer, string local);
 
     [LoggerMessage(EventId = 5210, Level = LogLevel.Debug, Message = "AX.25 [{Port}] {Peer} -> {Local}: {FrameType} received - accepting connection")]
