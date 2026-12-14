@@ -1456,6 +1456,15 @@ Most recent first. Format:
 What changed, why, where to look for details.
 ```
 
+### 2026-12-14 - the XID responder runs on the AX.25 2.3 tables (slice 3)
+
+Slice 3 of the move to the AX.25 2.3 tables. `Ax25ManagementDataLink.RespondToXidCommand` now posts `XidCommandReceived`; the XID Command arms of figure C5.1 (Ready) run from the tables. Each of the six `... Negotiation Response` boxes is bound to the same one-parameter `XidNegotiator` merge the Complete boxes use and adds the agreed value to the response being built; `XID Response` sends it. The hand-written responder is gone.
+
+- **Fix F, XID Command with P = 0:** no longer answered; raises MDL-ERROR (A). With P = 1 the response bytes and the negotiated parameters are unchanged (`MdlXidResponderTests` compares them with the old responder for mod-8, mod-128, SREJ, window, N1, T1, N2 and duplex offers).
+- **ax25spec#132:** new quirk `Ax25Spec132MdlAnswersXidCommandWhileNegotiating` (default on, off under `StrictlyFaithful`): an XID command received while negotiating runs Ready's arm at once and the negotiation carries on, as it always has. Off, it has no arm in Negotiating (saved in the figure; holding it is slice 4).
+- **Tables:** the `TableSurfaceTests` allow-lists are gone, so any unbound verb or unmapped event in a run table now fails the test. `TransitionCoverageTests` floor 246 to 248 (the two Ready XID Command arms are reachable; block 23b drives the P = 0 arm), unreachable residue 10.
+- **Parity:** the new flag needs reasoned exceptions in ax25-ts `scripts/parity-exceptions.json` and pico-node `parity-exceptions.json`.
+
 ### 2026-12-14 - Packet.Ax25.Sdl 0.14.0: the data link and the XID negotiation run the AX.25 2.3 tables (slice 1)
 
 Slice 1 of the move to the AX.25 2.3 tables (design in the session plan; Tom: 2.3 is bug fixes to 2.2, so packet.net follows it and keeps its hand-written layer thin and mapped to table verbs and guards). Pins `Packet.Ax25.Sdl` 0.14.0 (was 0.11.0).

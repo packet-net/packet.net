@@ -557,6 +557,24 @@ public sealed class Ax25Session
                 break;
             }
 
+            // ax25spec#132: figure C5.2 saves an XID command received while negotiating. With the
+            // quirk on it is answered at once by the XID Command arms of Ready (figure C5.1).
+            if (match is null
+                && on == SdlEvent.XIDCommandReceived
+                && Context.Quirks.Ax25Spec132MdlAnswersXidCommandWhileNegotiating
+                && string.Equals(CurrentState, "Negotiating", StringComparison.Ordinal)
+                && transitionsByState.TryGetValue("Ready", out var readyTransitions))
+            {
+                foreach (var t in readyTransitions)
+                {
+                    if (t.On == on && guards.Evaluate(t.Guard))
+                    {
+                        match = t;
+                        break;
+                    }
+                }
+            }
+
             if (match is null)
             {
                 onUnhandledEvent?.Invoke(evt);
@@ -999,6 +1017,16 @@ public sealed class Ax25Session
             return "Negotiating";
         }
 
+        // ax25spec#132: Ready's XID Command arms answer a command received while negotiating,
+        // and the negotiation carries on.
+        if (Context.Quirks.Ax25Spec132MdlAnswersXidCommandWhileNegotiating
+            && string.Equals(CurrentState, "Negotiating", StringComparison.Ordinal)
+            && string.Equals(match.From, "Ready", StringComparison.Ordinal)
+            && match.On == SdlEvent.XIDCommandReceived)
+        {
+            return "Negotiating";
+        }
+
         return match.Next;
     }
 
@@ -1187,6 +1215,7 @@ public sealed class Ax25Session
         [typeof(FrmrResponseReceived)] = SdlEvent.FRMRResponseReceived,
         [typeof(XidReceived)] = SdlEvent.XIDReceived,
         [typeof(XidResponseReceived)] = SdlEvent.XIDResponseReceived,
+        [typeof(XidCommandReceived)] = SdlEvent.XIDCommandReceived,
         [typeof(TestReceived)] = SdlEvent.TESTReceived,
         [typeof(IOrSCommandReceived)] = SdlEvent.IOrSCommandReceived,
         [typeof(IFramePopsOffQueue)] = SdlEvent.IFramePopsOffQueue,

@@ -144,6 +144,8 @@ public class TransitionCoverageTests
             ("TimerRecovery",         "t21_t1_expiry_yes_yes_no"),   // W3: idle recovery N2 exhaustion, peer not busy → Disconnected
             // MDL (management_data_link) - XID negotiation FSM, on the ledger via V5a.
             ("Ready",                 "t01_mdl_negotiate_request"),  // XID command sent on a v2.2 connect
+            ("Ready",                 "t02_xid_command_received_yes"), // fix F: XID command with P=1 answered from the tables
+            ("Ready",                 "t02_xid_command_received_no"), // fix F: XID command with P=0 raises MDL-ERROR A
             ("Negotiating",           "t04_xid_response_received_yes"), // negotiation completes (F=1)
             ("Negotiating",           "t05_frmr_response_received_yes"), // pre-v2.2 peer FRMRs the XID → v2.0 fallback, MDL-ERROR E
             ("Negotiating",           "t05_frmr_response_received_no"), // FRMR of something other than the XID → Ready, no fallback
@@ -197,9 +199,12 @@ public class TransitionCoverageTests
         // arm (-1, a save now); the MDL gains the Ready XID Command arms (+2, unreachable until the
         // XID responder runs on the tables, slice 3 of the move), TM201 expiry and FRMR response
         // arms (+1 net, the FRMR "no" arm driven in block 26b). The two data-while-re-establishing arms are driven by block 40h (fix B), so 246; the unreachable residue is 12.
-        hit.Should().BeGreaterThanOrEqualTo(246,
+        //
+        // Then 246 -> 248 (slice 3, the XID responder on the tables): Ready's two XID Command arms
+        // are reachable (the happy path drives the P=1 arm, block 23b the P=0 arm); the unreachable residue is 10.
+        hit.Should().BeGreaterThanOrEqualTo(248,
             "the scenario battery should behaviourally exercise every reachable one of the 258 transitions " +
-            "(the 12 remaining are documented-unreachable in block 41); " +
+            "(the 10 remaining are documented-unreachable in block 41); " +
             "if this drops, a scenario regressed or a path stopped being reached");
     }
 
@@ -926,6 +931,14 @@ public class TransitionCoverageTests
             var h = New(extended: true, srej: true, k: 8); h.Connect(); Collect(h);
         }
 
+        // 23b. MDL error A - an XID command with P=0 (Ready t02_xid_command_received_no): not answered.
+        {
+            var h = New(extended: true, srej: true, k: 8);
+            var info = Packet.Ax25.Xid.XidInfoField.Encode(new Packet.Ax25.Xid.XidParameters { WindowSizeRx = 4 });
+            h.A.Mdl.RespondToXidCommand(Ax25Frame.Xid(h.A.Context.Local, h.A.Context.Remote, info, isCommand: true, pollFinal: false));
+            h.Settle(); Collect(h);
+        }
+
         // 24. MDL error B - an unexpected XID response arriving in Ready (no
         // command outstanding). Ready t02_xid_response_received.
         {
@@ -1514,7 +1527,7 @@ public class TransitionCoverageTests
         }
 
         // ──────────────────────────────────────────────────────────────────
-        // 41. GENUINELY-UNREACHABLE residue (documented, not forced). These 12
+        // 41. GENUINELY-UNREACHABLE residue (documented, not forced). These 10
         // transitions exist in the figc4.x figures but cannot fire end-to-end
         // through this runtime - driving them would require an artificial poke that
         // contradicts the runtime's own invariants, so they are deliberately left
@@ -1531,8 +1544,6 @@ public class TransitionCoverageTests
         //      TimerRecovery/t03_i_frame_pops_off_queue_no_yes              - window-full at pop never synthesised
         //      TimerRecovery/t03_i_frame_pops_off_queue_no_no_no           - T1 is always running in TR, so the
         //                                                                     T1-not-running pop arm can't fire
-        //  • Ready/t02_xid_command_received_yes, _no: the XID command is answered by the
-        //    hand-written responder until slice 3 of the AX.25 2.3 move runs these arms.
         //  • TimerRecovery/t06_dl_flow_on_request_yes_no needs own_receiver_busy ∧
         //    ¬T1_running - but T1 is, by definition, always running while recovering,
         //    so the T1-not-running arm of the flow-on column can't fire there.

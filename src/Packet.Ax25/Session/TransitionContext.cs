@@ -101,6 +101,7 @@ public sealed class TransitionContext
         XidReceived f => f.Frame,
         FrmrResponseReceived f => f.Frame,
         XidResponseReceived f => f.Frame,
+        XidCommandReceived f => f.Frame,
         TestReceived f => f.Frame,
         IOrSCommandReceived f => f.Frame,
         AllOtherCommands f => f.Frame,

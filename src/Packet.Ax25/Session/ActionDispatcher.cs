@@ -58,6 +58,8 @@ public sealed class ActionDispatcher : IActionDispatcher
     private readonly Action<MdlSignal> sendMdl;
     private readonly Action<TransitionContext> sendXidCommand;
     private readonly Action<TransitionContext> retransmitXidCommand;
+    private readonly Action<XidParameter, TransitionContext> respondToNegotiation;
+    private readonly Action<TransitionContext> sendXidResponse;
     private readonly Action<XidParameter> initiateNegotiation;
     private readonly Action<XidParameter, TransitionContext> completeNegotiation;
     private readonly Action<Ax25SessionContext> setSegmentorOff;
@@ -296,6 +298,15 @@ public sealed class ActionDispatcher : IActionDispatcher
     /// a no-op; only the MDL driver wires it (the data-link machine never emits
     /// this verb).
     /// </param>
+    /// <param name="respondToNegotiation">
+    /// Called for each of the six <c>... Negotiation Response</c> boxes of the XID Command arm
+    /// (figure C5.1): merge that one parameter of the received command into the link and add the
+    /// agreed value to the response being built. Defaults to a no-op; only the MDL driver wires it.
+    /// </param>
+    /// <param name="sendXidResponse">
+    /// Called when the <c>XID Response</c> verb fires: send the response built in this chain, F from
+    /// the pending P/F bit. Defaults to a no-op; only the MDL driver wires it.
+    /// </param>
     /// <param name="retransmitXidCommand">
     /// Called when the MDL <c>Retransmit XID command</c> verb fires: send the last command again.
     /// Defaults to a no-op; only the MDL driver wires it.
@@ -343,7 +354,9 @@ public sealed class ActionDispatcher : IActionDispatcher
         Action<XidParameter, TransitionContext>? completeNegotiation = null,
         Action<Ax25SessionContext>? setSegmentorOff = null,
         Action<Ax25SessionContext>? setVersion20Defaults = null,
-        Action<Ax25SessionContext>? setVersion20 = null)
+        Action<Ax25SessionContext>? setVersion20 = null,
+        Action<XidParameter, TransitionContext>? respondToNegotiation = null,
+        Action<TransitionContext>? sendXidResponse = null)
     {
         this.onTimerExpiry = onTimerExpiry ?? throw new ArgumentNullException(nameof(onTimerExpiry));
         this.sendSFrame = sendSFrame ?? throw new ArgumentNullException(nameof(sendSFrame));
@@ -364,6 +377,8 @@ public sealed class ActionDispatcher : IActionDispatcher
         this.retransmitXidCommand = retransmitXidCommand ?? (_ => { });
         this.initiateNegotiation = initiateNegotiation ?? (_ => { });
         this.completeNegotiation = completeNegotiation ?? ((_, _) => { });
+        this.respondToNegotiation = respondToNegotiation ?? ((_, _) => { });
+        this.sendXidResponse = sendXidResponse ?? (_ => { });
         this.setSegmentorOff = setSegmentorOff ?? (c => c.SegmenterReassemblerEnabled = false);
         this.setVersion20Defaults = setVersion20Defaults ?? XidNegotiator.ApplyVersion20Defaults;
         this.setVersion20 = setVersion20 ?? DowngradeToVersion20;
@@ -745,6 +760,16 @@ public sealed class ActionDispatcher : IActionDispatcher
             Ax25ActionVerb.CompleteWindowNegotiation => Do(() => completeNegotiation(XidParameter.Window, tx)),
             Ax25ActionVerb.CompleteRetryNegotiation => Do(() => completeNegotiation(XidParameter.Retry, tx)),
             Ax25ActionVerb.CompleteT1Negotiation => Do(() => completeNegotiation(XidParameter.T1, tx)),
+            // The responder side (figure C5.1, XID Command): each Response box merges that one
+            // parameter of the command into the link and puts the agreed value in the response
+            // being built; XID Response sends it.
+            Ax25ActionVerb.ClassesOfProceduresNegotiationResponse => Do(() => respondToNegotiation(XidParameter.ClassesOfProcedures, tx)),
+            Ax25ActionVerb.OptionalFunctionsNegotiationResponse => Do(() => respondToNegotiation(XidParameter.OptionalFunctions, tx)),
+            Ax25ActionVerb.N1NegotiationResponse => Do(() => respondToNegotiation(XidParameter.N1, tx)),
+            Ax25ActionVerb.WindowNegotiationResponse => Do(() => respondToNegotiation(XidParameter.Window, tx)),
+            Ax25ActionVerb.RetryNegotiationResponse => Do(() => respondToNegotiation(XidParameter.Retry, tx)),
+            Ax25ActionVerb.T1NegotiationResponse => Do(() => respondToNegotiation(XidParameter.T1, tx)),
+            Ax25ActionVerb.XIDResponse => Do(() => sendXidResponse(tx)),
             Ax25ActionVerb.RetransmitXIDCommand => Do(() => retransmitXidCommand(tx)),
             // AV := 0 clears the retry count. The one-counter quirk (ax25spec#126) makes AV, RC
             // and AC the same variable, which is how the count has always run.

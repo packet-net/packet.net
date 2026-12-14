@@ -59,6 +59,14 @@ public sealed record MdlErrorIndicate(string Code) : Ax25Event("MDL_ERROR_indica
 /// </summary>
 public sealed record XidResponseReceived(Ax25Frame Frame) : Ax25Event("XID_response_received");
 
+/// <summary>
+/// An XID <em>command</em> frame arrived (figure C5.1, XID Command). Posted to the management
+/// data-link by <see cref="Ax25ManagementDataLink.RespondToXidCommand"/>; the Ready state
+/// answers it when P = 1 and raises MDL-ERROR (A) when not. Carries the frame so the
+/// per-parameter response boxes can read its information field and the P guard its poll bit.
+/// </summary>
+public sealed record XidCommandReceived(Ax25Frame Frame) : Ax25Event("XID_command_received");
+
 /// <summary>The management retry timer TM201 expired (§C5.3). Drives the
 /// MDL <c>Negotiating</c> state's XID-command retransmit / give-up logic.</summary>
 public sealed record Tm201Expiry() : Ax25Event("TM201_expiry");
