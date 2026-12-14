@@ -136,8 +136,8 @@ public class MdlXidResponderTests
         Ax25Frame.TryParse(rig.Sent.Single(), out var frame).Should().BeTrue();
         frame!.IsResponse.Should().BeTrue();
         frame.PollFinal.Should().BeTrue();
-        frame.Destination.Should().Be(Remote);
-        frame.Source.Should().Be(Local);
+        frame.Destination.Callsign.Should().Be(Remote);
+        frame.Source.Callsign.Should().Be(Local);
     }
 
     /// <summary>Figure C5.1, XID Command, P not 1 (the P = 0 arm is new in the 2.3 tables):
