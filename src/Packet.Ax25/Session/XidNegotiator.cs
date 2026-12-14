@@ -2,6 +2,23 @@ using Packet.Ax25.Xid;
 
 namespace Packet.Ax25.Session;
 
+/// <summary>The six XID parameters the management data-link negotiates, one per figure C5 subroutine family.</summary>
+public enum XidParameter
+{
+    /// <summary>Classes of Procedures (PI=2).</summary>
+    ClassesOfProcedures,
+    /// <summary>HDLC Optional Functions (PI=3).</summary>
+    OptionalFunctions,
+    /// <summary>I-Field Length Receive (PI=6).</summary>
+    N1,
+    /// <summary>Window Size Receive (PI=8).</summary>
+    Window,
+    /// <summary>Acknowledge Timer (PI=9).</summary>
+    T1,
+    /// <summary>Retries (PI=10).</summary>
+    Retry,
+}
+
 /// <summary>
 /// The substantive XID parameter-negotiation logic of the management data-link
 /// (MDL, figc5.2): the §6.3.2 "reverts-to" merge that turns our offered
@@ -49,6 +66,46 @@ public static class XidNegotiator
         ArgumentNullException.ThrowIfNull(offered);
         ArgumentNullException.ThrowIfNull(response);
 
+        // The old whole-exchange order: optional functions first (the window clamp reads the
+        // modulus it settles), then the rest.
+        ApplyOptionalFunctions(context, offered, response);
+        ApplyClassesOfProcedures(context, offered, response);
+        ApplyWindow(context, offered, response);
+        ApplyN1(context, offered, response);
+        ApplyT1(context, offered, response);
+        ApplyRetry(context, offered, response);
+
+        // This link's parameters are now settled (§6.3.2 ¶7, "Both TNCs set up based on
+        // the values used in the XID response"). The flag keeps the establishment that
+        // follows from undoing them, and stops a second negotiation being opened over a
+        // link that already has one - see Ax25SessionContext.ParametersNegotiated.
+        context.ParametersNegotiated = true;
+    }
+
+    /// <summary>Merge one parameter, as the figure C5 per-parameter Complete / Response box does.</summary>
+    public static void Apply(
+        XidParameter parameter, Ax25SessionContext context, XidParameters offered, XidParameters response)
+    {
+        switch (parameter)
+        {
+            case XidParameter.ClassesOfProcedures: ApplyClassesOfProcedures(context, offered, response); break;
+            case XidParameter.OptionalFunctions: ApplyOptionalFunctions(context, offered, response); break;
+            case XidParameter.N1: ApplyN1(context, offered, response); break;
+            case XidParameter.Window: ApplyWindow(context, offered, response); break;
+            case XidParameter.T1: ApplyT1(context, offered, response); break;
+            case XidParameter.Retry: ApplyRetry(context, offered, response); break;
+            default: throw new ArgumentOutOfRangeException(nameof(parameter), parameter, null);
+        }
+    }
+
+    /// <summary>HDLC Optional Functions (PI=3): reject scheme, modulo and segmenter, the lesser of the two offers (the figure C5 Complete / Response Optional Functions Negotiation boxes).</summary>
+    public static void ApplyOptionalFunctions(
+        Ax25SessionContext context, XidParameters offered, XidParameters response)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(offered);
+        ArgumentNullException.ThrowIfNull(response);
+
         // ─── HDLC Optional Functions (PI=3): reject scheme + modulo ──────────
         //
         // §6.3.2 ¶1426: "Function reverts to the lesser of the selection offered
@@ -80,6 +137,15 @@ public static class XidNegotiator
         context.ImplicitReject = !agreedSelectiveReject;
         context.IsExtended = agreedModulo128;
         context.SegmenterReassemblerEnabled = agreedSegmenter;
+    }
+
+    /// <summary>Classes of Procedures (PI=2): half duplex unless both sides offer full duplex.</summary>
+    public static void ApplyClassesOfProcedures(
+        Ax25SessionContext context, XidParameters offered, XidParameters response)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(offered);
+        ArgumentNullException.ThrowIfNull(response);
 
         // ─── Classes of Procedures (PI=2): duplex ────────────────────────────
         //
@@ -90,6 +156,15 @@ public static class XidNegotiator
         var theirCop = response.ClassesOfProcedures ?? ClassesOfProcedures.HalfDuplexDefault;
         bool agreedFullDuplex = !ourCop.HalfDuplex && !theirCop.HalfDuplex;
         context.HalfDuplex = !agreedFullDuplex;
+    }
+
+    /// <summary>Window Size Receive k (PI=8): the lesser of the two, bounded by the sequence space. Run after <see cref="ApplyOptionalFunctions"/>, whose modulo it reads.</summary>
+    public static void ApplyWindow(
+        Ax25SessionContext context, XidParameters offered, XidParameters response)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(offered);
+        ArgumentNullException.ThrowIfNull(response);
 
         // ─── Window Size Receive k (PI=8): notification / min ────────────────
         //
@@ -111,6 +186,15 @@ public static class XidNegotiator
         {
             context.K = Math.Min(k, context.Modulus - 1);
         }
+    }
+
+    /// <summary>I-Field Length Receive N1 (PI=6): the lesser of the two.</summary>
+    public static void ApplyN1(
+        Ax25SessionContext context, XidParameters offered, XidParameters response)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(offered);
+        ArgumentNullException.ThrowIfNull(response);
 
         // ─── I-Field Length Receive N1 (PI=6): notification / min ────────────
         //
@@ -131,6 +215,15 @@ public static class XidNegotiator
         {
             context.N1 = n1;
         }
+    }
+
+    /// <summary>Acknowledge Timer T1 (PI=9): the greater of the two.</summary>
+    public static void ApplyT1(
+        Ax25SessionContext context, XidParameters offered, XidParameters response)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(offered);
+        ArgumentNullException.ThrowIfNull(response);
 
         // ─── Acknowledge Timer T1 (PI=9): greater ────────────────────────────
         //
@@ -145,6 +238,15 @@ public static class XidNegotiator
             context.T1V = TimeSpan.FromMilliseconds(t1ms);
             context.Srt = TimeSpan.FromMilliseconds(t1ms / 2.0);
         }
+    }
+
+    /// <summary>Retries N2 (PI=10): the greater of the two.</summary>
+    public static void ApplyRetry(
+        Ax25SessionContext context, XidParameters offered, XidParameters response)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(offered);
+        ArgumentNullException.ThrowIfNull(response);
 
         // ─── Retries N2 (PI=10): greater ─────────────────────────────────────
         //
@@ -157,12 +259,6 @@ public static class XidNegotiator
         {
             context.N2 = n2;
         }
-
-        // This link's parameters are now settled (§6.3.2 ¶7, "Both TNCs set up based on
-        // the values used in the XID response"). The flag keeps the establishment that
-        // follows from undoing them, and stops a second negotiation being opened over a
-        // link that already has one - see Ax25SessionContext.ParametersNegotiated.
-        context.ParametersNegotiated = true;
     }
 
     /// <summary>

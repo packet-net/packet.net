@@ -46,6 +46,19 @@ public sealed class Ax25SessionContext
     /// <summary>Retry counter - how many retransmissions of the current outstanding poll.</summary>
     public int RC { get; set; }
 
+    /// <summary>
+    /// The management data-link's <c>AV</c> (figure C5.1 clears it). Only written when
+    /// <see cref="Ax25SessionQuirks.Ax25Spec126MdlRetryCountIsOneCounter"/> is off; with the quirk
+    /// it is <see cref="RC"/>. Never read by the data link.
+    /// </summary>
+    public int AV { get; set; }
+
+    /// <summary>
+    /// The management data-link's <c>AC</c> (figure C5.2 tests it against NM201). Nothing writes it
+    /// as drawn (ax25spec#126); with the quirk the test reads <see cref="RC"/> instead.
+    /// </summary>
+    public int AC { get; set; }
+
     // ─── Flags (§C4.3) ──────────────────────────────────────────────────
 
     /// <summary>Layer 3 is busy and cannot receive I frames.</summary>

@@ -99,6 +99,7 @@ public sealed class TransitionContext
         DmReceived f => f.Frame,
         FrmrReceived f => f.Frame,
         XidReceived f => f.Frame,
+        FrmrResponseReceived f => f.Frame,
         XidResponseReceived f => f.Frame,
         TestReceived f => f.Frame,
         IOrSCommandReceived f => f.Frame,

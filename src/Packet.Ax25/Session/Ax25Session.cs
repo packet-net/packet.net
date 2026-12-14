@@ -987,6 +987,18 @@ public sealed class Ax25Session
             return "AwaitingV22Connection";
         }
 
+        // ax25spec#127: the management data link's TM201 retry (retransmit the XID command)
+        // is drawn going to Ready; it stays in Negotiating. Matched on the arm's content,
+        // not its id.
+        if (Context.Quirks.Ax25Spec127MdlRetryStaysNegotiating
+            && string.Equals(match.From, "Negotiating", StringComparison.Ordinal)
+            && match.On == SdlEvent.TM201Expiry
+            && string.Equals(match.Next, "Ready", StringComparison.Ordinal)
+            && match.Actions.Any(a => a.Verb == Ax25ActionVerb.RetransmitXIDCommand))
+        {
+            return "Negotiating";
+        }
+
         return match.Next;
     }
 
@@ -1011,6 +1023,15 @@ public sealed class Ax25Session
     /// </remarks>
     private void ApplyPreExecutionQuirks(TransitionSpec match)
     {
+        // ax25spec#128: both FRMR arms of the management data link (figure C5.2) leave
+        // Negotiating with TM201 still running. Stop it first.
+        if (Context.Quirks.Ax25Spec128MdlFrmrStopsTm201
+            && string.Equals(match.From, "Negotiating", StringComparison.Ordinal)
+            && match.On == SdlEvent.FRMRResponseReceived)
+        {
+            scheduler.Cancel(Ax25TimerNames.TM201);
+        }
+
         if (Context.Quirks.Ax25Spec45FrmrFallbackReestablishesV20
             && Context.IsExtended
             && string.Equals(match.From, "AwaitingV22Connection", StringComparison.Ordinal)
@@ -1128,57 +1149,57 @@ public sealed class Ax25Session
     /// CLR type - exhaustive over the runtime event vocabulary, no string
     /// comparison or name normalisation - so dispatch is a pure enum compare.
     /// </summary>
-    private static SdlEvent ToSdlEvent(Ax25Event evt) => evt switch
+    private static SdlEvent ToSdlEvent(Ax25Event evt)
+        => SdlEventByType.TryGetValue(evt.GetType(), out var on)
+            ? on
+            : throw new InvalidOperationException(
+                $"no SDL-event mapping for runtime event '{evt.GetType().Name}' ('{evt.Name}') - " +
+                "add it to Ax25Session.SdlEventByType.");
+
+    /// <summary>
+    /// The runtime event type to the typed <see cref="SdlEvent"/> a table arm's <c>On</c> carries.
+    /// Read by the table-surface test, which names every event the run tables use that has no
+    /// runtime event.
+    /// </summary>
+    internal static IReadOnlyDictionary<Type, SdlEvent> SdlEventByType { get; } = new Dictionary<Type, SdlEvent>
     {
-        // ─── Upper-layer (Layer-3 → Data-Link) primitives ──────────────
-        DlConnectRequest => SdlEvent.DLCONNECTRequest,
-        DlDisconnectRequest => SdlEvent.DLDISCONNECTRequest,
-        DlDataRequest => SdlEvent.DLDATARequest,
-        DlUnitDataRequest => SdlEvent.DLUNITDATARequest,
-        DlFlowOffRequest => SdlEvent.DLFLOWOFFRequest,
-        DlFlowOnRequest => SdlEvent.DLFLOWONRequest,
-
-        // ─── Management Data-Link primitives ────────────────────────────
-        MdlNegotiateRequest => SdlEvent.MDLNEGOTIATERequest,
-        MdlNegotiateConfirm => SdlEvent.MDLNEGOTIATEConfirm,
-        MdlErrorIndicate => SdlEvent.MDLERRORIndicate,
-
-        // ─── Frame-received events ──────────────────────────────────────
-        IFrameReceived => SdlEvent.IReceived,
-        RrReceived => SdlEvent.RRReceived,
-        RnrReceived => SdlEvent.RNRReceived,
-        RejReceived => SdlEvent.REJReceived,
-        SrejReceived => SdlEvent.SREJReceived,
-        UiReceived => SdlEvent.UIReceived,
-        SabmReceived => SdlEvent.SABMReceived,
-        SabmeReceived => SdlEvent.SABMEReceived,
-        DiscReceived => SdlEvent.DISCReceived,
-        UaReceived => SdlEvent.UAReceived,
-        DmReceived => SdlEvent.DMReceived,
-        FrmrReceived => SdlEvent.FRMRReceived,
-        XidReceived => SdlEvent.XIDReceived,
-        XidResponseReceived => SdlEvent.XIDResponseReceived,
-        TestReceived => SdlEvent.TESTReceived,
-        IOrSCommandReceived => SdlEvent.IOrSCommandReceived,
-
-        // ─── Internal + catch-all events ────────────────────────────────
-        IFramePopsOffQueue => SdlEvent.IFramePopsOffQueue,
-        AllOtherCommands => SdlEvent.AllOtherCommands,
-        AllOtherPrimitivesFromLowerLayer => SdlEvent.AllOtherPrimitivesFromLowerLayer,
-        AllOtherPrimitivesFromUpperLayer => SdlEvent.AllOtherPrimitivesFromUpperLayer,
-        ControlFieldError => SdlEvent.ControlFieldError,
-        InfoNotPermittedInFrame => SdlEvent.InfoNotPermittedInFrame,
-        UOrSFrameLengthError => SdlEvent.UOrSFrameLengthError,
-
-        // ─── Link-multiplexer + timer expiries ──────────────────────────
-        LmSeizeConfirm => SdlEvent.LMSEIZEConfirm,
-        Tm201Expiry => SdlEvent.TM201Expiry,
-        T1Expiry => SdlEvent.T1Expiry,
-        T2Expiry => SdlEvent.T2Expiry,
-        T3Expiry => SdlEvent.T3Expiry,
-
-        _ => throw new InvalidOperationException(
-            $"no SDL-event mapping for runtime event '{evt.GetType().Name}' ('{evt.Name}') — " +
-            "add a case to Ax25Session.ToSdlEvent."),
+        [typeof(DlConnectRequest)] = SdlEvent.DLCONNECTRequest,
+        [typeof(DlDisconnectRequest)] = SdlEvent.DLDISCONNECTRequest,
+        [typeof(DlDataRequest)] = SdlEvent.DLDATARequest,
+        [typeof(DlUnitDataRequest)] = SdlEvent.DLUNITDATARequest,
+        [typeof(DlFlowOffRequest)] = SdlEvent.DLFLOWOFFRequest,
+        [typeof(DlFlowOnRequest)] = SdlEvent.DLFLOWONRequest,
+        [typeof(MdlNegotiateRequest)] = SdlEvent.MDLNEGOTIATERequest,
+        [typeof(MdlNegotiateConfirm)] = SdlEvent.MDLNEGOTIATEConfirm,
+        [typeof(MdlErrorIndicate)] = SdlEvent.MDLERRORIndicate,
+        [typeof(IFrameReceived)] = SdlEvent.IReceived,
+        [typeof(RrReceived)] = SdlEvent.RRReceived,
+        [typeof(RnrReceived)] = SdlEvent.RNRReceived,
+        [typeof(RejReceived)] = SdlEvent.REJReceived,
+        [typeof(SrejReceived)] = SdlEvent.SREJReceived,
+        [typeof(UiReceived)] = SdlEvent.UIReceived,
+        [typeof(SabmReceived)] = SdlEvent.SABMReceived,
+        [typeof(SabmeReceived)] = SdlEvent.SABMEReceived,
+        [typeof(DiscReceived)] = SdlEvent.DISCReceived,
+        [typeof(UaReceived)] = SdlEvent.UAReceived,
+        [typeof(DmReceived)] = SdlEvent.DMReceived,
+        [typeof(FrmrReceived)] = SdlEvent.FRMRReceived,
+        [typeof(FrmrResponseReceived)] = SdlEvent.FRMRResponseReceived,
+        [typeof(XidReceived)] = SdlEvent.XIDReceived,
+        [typeof(XidResponseReceived)] = SdlEvent.XIDResponseReceived,
+        [typeof(TestReceived)] = SdlEvent.TESTReceived,
+        [typeof(IOrSCommandReceived)] = SdlEvent.IOrSCommandReceived,
+        [typeof(IFramePopsOffQueue)] = SdlEvent.IFramePopsOffQueue,
+        [typeof(AllOtherCommands)] = SdlEvent.AllOtherCommands,
+        [typeof(AllOtherPrimitivesFromLowerLayer)] = SdlEvent.AllOtherPrimitivesFromLowerLayer,
+        [typeof(AllOtherPrimitivesFromUpperLayer)] = SdlEvent.AllOtherPrimitivesFromUpperLayer,
+        [typeof(ControlFieldError)] = SdlEvent.ControlFieldError,
+        [typeof(InfoNotPermittedInFrame)] = SdlEvent.InfoNotPermittedInFrame,
+        [typeof(UOrSFrameLengthError)] = SdlEvent.UOrSFrameLengthError,
+        [typeof(LmSeizeConfirm)] = SdlEvent.LMSEIZEConfirm,
+        [typeof(Tm201Expiry)] = SdlEvent.TM201Expiry,
+        [typeof(T1Expiry)] = SdlEvent.T1Expiry,
+        [typeof(T2Expiry)] = SdlEvent.T2Expiry,
+        [typeof(T3Expiry)] = SdlEvent.T3Expiry,
     };
 }

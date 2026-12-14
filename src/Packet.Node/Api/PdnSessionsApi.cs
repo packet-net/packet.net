@@ -297,17 +297,29 @@ public static class PdnSessionsApi
                 return Results.Accepted();
             }
 
-            var sent = await host.RunExclusiveAsync(() =>
+            // 0 = no such session, 1 = not connected (still dialling, or released), 2 = sent.
+            // Data offered before the connect confirm is dropped by the data link (AX.25 2.3,
+            // figure C4.2), so a send to a session that is not up is refused, not lost.
+            var outcome = await host.RunExclusiveAsync(() =>
             {
                 if (FindSession(host, id) is not { } match)
                 {
-                    return Task.FromResult(false);
+                    return Task.FromResult(0);
+                }
+                if (match.Session.CurrentState is not ("Connected" or "TimerRecovery"))
+                {
+                    return Task.FromResult(1);
                 }
                 match.Listener.SendData(match.Session, bytes, Ax25Frame.PidNoLayer3);
-                return Task.FromResult(true);
+                return Task.FromResult(2);
             }, ct).ConfigureAwait(false);
 
-            return sent ? Results.Accepted() : Results.NotFound();
+            return outcome switch
+            {
+                2 => Results.Accepted(),
+                1 => Results.Conflict(new { error = "The session is not connected." }),
+                _ => Results.NotFound(),
+            };
         });
 
         // Per-session interactive output stream (Server-Sent Events). The browser's console

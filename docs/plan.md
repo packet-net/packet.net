@@ -1456,6 +1456,18 @@ Most recent first. Format:
 What changed, why, where to look for details.
 ```
 
+### 2026-12-14 - Packet.Ax25.Sdl 0.14.0: the data link and the XID negotiation run the AX.25 2.3 tables (slice 1)
+
+Slice 1 of the move to the AX.25 2.3 tables (design in the session plan; Tom: 2.3 is bug fixes to 2.2, so packet.net follows it and keeps its hand-written layer thin and mapped to table verbs and guards). Pins `Packet.Ax25.Sdl` 0.14.0 (was 0.11.0).
+
+- **Fix A (ax25spec#47, tables):** Timer Recovery's stored-frame drain advances V(r). The `Ax25Spec47TimerRecoveryDrainAdvancesVR` quirk and the `VRAssignVR1` rewrite are gone.
+- **Fix B (Awaiting Connection):** data offered while Layer 3 is connecting is dropped, and only a link the data link re-establishes itself queues it. No quirk (Tom, #969). The three callers of `SendData` were audited; the one that could reach an unconfirmed session, `POST /sessions/{id}/send`, now answers 409 for a session that is not connected.
+- **Fix C (Timer Recovery SABM/SABME, nothing outstanding)** and **fix D (bare RR/RNR with N(R) out of window leaves for Awaiting Connection or Awaiting V2.2 Connection):** table-only, no code.
+- **Fix E (saves):** `DL-DISCONNECT Request` in Awaiting Connection has no arm; not yet held (slice 4), so it goes to the unhandled-event path as the old do-nothing arm did.
+- **Change F (management data link):** the MDL runs figures C5.1 and C5.2. Each of the six `Initiate` and `Complete` boxes is bound by hand to one method of `XidNegotiator` (split per parameter; `ApplyNegotiated` calls all six in the old order). Quirks `Ax25Spec126MdlRetryCountIsOneCounter`, `Ax25Spec127MdlRetryStaysNegotiating`, `Ax25Spec128MdlFrmrStopsTm201`. A FRMR now falls back to version 2.0 only when it rejects an XID (or carries no information field), and raises MDL-ERROR (E) rather than a confirm. The XID command responder is still hand-written (slice 3).
+- **Unbound verbs and guards:** `ActionDispatcher` and `Ax25SessionBindings` end in a wildcard that throws `SdlVerbNotBoundException` / `SdlGuardNotBoundException`. `TableSurfaceTests` names every verb, guard and event the run tables use that has no binding.
+- **Parity:** the three new flags and the removed one fail the `interop.yml` parity check until reasoned exceptions are recorded in ax25-ts `scripts/parity-exceptions.json` (`quirkFlags`) and pico-node `parity-exceptions.json`; ax25-ts follows in its own job.
+
 ### 2026-12-07 - RELEASE: node-v0.70.1 (a dial after a closed link waits for the disconnect, test-only fixes)
 
 Prepared for tagging `node-v0.70.1` on the merge commit of this PR; the tag is the supervising session's. Commits since `node-v0.70.0`: #1000 (the fix for #999) and #1003. The curated body is `.github/release-notes/node-v0.70.1.md`.

@@ -151,8 +151,10 @@ public class MdlXidNegotiationConformanceTests
 
     /// <summary>6 - a pre-v2.2 peer answers the XID command with FRMR (§6.3.2 ¶1):
     /// the MDL applies the FULL §1436 version-2.0 default set (half-duplex,
-    /// implicit reject, mod-8, N1=256, k=7, T1=3000ms, N2=10), confirms, and the
-    /// link is usable at mod-8.</summary>
+    /// implicit reject, mod-8, N1=256, k=7, T1=3000ms, N2=10) and the link is usable at
+    /// mod-8. Change F of the AX.25 2.3 tables (Packet.Ax25.Sdl 0.13.0): the figure C5.2
+    /// FRMR arm ends in MDL-ERROR Indicate (E), not MDL-NEGOTIATE Confirm as the 0.11.0
+    /// bootstrap had it; the link parameters are the same.</summary>
     [Fact]
     public void FRMR_of_XID_command_applies_the_full_v20_defaults()
     {
@@ -168,9 +170,10 @@ public class MdlXidNegotiationConformanceTests
 
         // The pre-v2.2 peer rejects the XID command with a FRMR-of-XID - routed
         // to the MDL machine (the listener routes a FRMR to the MDL while it
-        // negotiates; see Ax25Listener.DispatchInbound).
+        // negotiates; see Ax25Listener.DispatchInbound). Its first information octet is
+        // the control field of the frame it rejects: an XID command with P=1.
         h.A.Mdl.OnFrmrReceived(
-            Ax25Frame.Frmr(h.A.Context.Local, h.A.Context.Remote, info: stackalloc byte[] { 0x00, 0x00, 0x00 }));
+            Ax25Frame.Frmr(h.A.Context.Local, h.A.Context.Remote, info: stackalloc byte[] { 0xBF, 0x00, 0x01 }));
 
         // Full §1436 version-2.0 default set applied to A's link context.
         h.A.Context.IsExtended.Should().BeFalse("v2.0 fallback ⇒ modulo 8");
@@ -183,12 +186,14 @@ public class MdlXidNegotiationConformanceTests
         h.A.Context.T1V.Should().Be(System.TimeSpan.FromMilliseconds(3000), "v2.0 Acknowledge Timer = 3000 ms (§1436)");
         h.A.Context.SegmenterReassemblerEnabled.Should().BeFalse("segmenter is a v2.2-only capability");
 
-        // MDL confirms completion (a v2.0 connection is made) and returns to Ready.
-        // (The MDL applies parameters; it does not manage the data-link connection
-        // state - that stays under the figc4.x data-link machine.)
+        // MDL returns to Ready with error E (figure C5.2 FRMR arm), no confirm. (The MDL
+        // applies parameters; it does not manage the data-link connection state - that
+        // stays under the figc4.x data-link machine.)
         h.A.MdlState.Should().Be("Ready");
-        h.A.MdlSignals.OfType<MdlNegotiateConfirmSignal>().Should().ContainSingle(
-            "the figc5.2 FRMR path raises MDL-NEGOTIATE Confirm (a v2.0 connection is made)");
+        h.A.MdlSignals.OfType<MdlErrorIndicateSignal>().Should().ContainSingle(s => s.Code == "E",
+            "the figure C5.2 FRMR arm raises MDL-ERROR Indicate (E)");
+        h.A.MdlSignals.OfType<MdlNegotiateConfirmSignal>().Should().BeEmpty(
+            "the 2.3 tables do not confirm on a FRMR");
     }
 
     // ─── TM201 retry / NM201 exhaustion (error C) ───────────────────────────
@@ -271,5 +276,121 @@ public class MdlXidNegotiationConformanceTests
         h.A.MdlSignals.OfType<MdlErrorIndicateSignal>().Select(s => s.Code).Should().Contain("B",
             "an XID response with no command outstanding is the unexpected-response error B");
         h.A.MdlState.Should().Be("Ready");
+    }
+
+    // ─── The XID command built across the six Initiate boxes ────────────────
+
+    /// <summary>The figure C5.1 Ready arm builds the XID command one parameter at a time; the
+    /// result is the same bytes the whole offer encoded in one go, sent with P=1.</summary>
+    [Fact]
+    public void The_xid_command_built_per_parameter_equals_the_whole_offer_with_P_set()
+    {
+        var h = TwoStationHarness.Build(extended: true, srej: true, k: 8);
+        var expected = XidInfoField.Encode(Ax25ManagementDataLink.DefaultOfferFor(h.A.Context));
+        var sent = new List<Ax25Frame>();
+        h.Link.Drop = f =>
+        {
+            if (IsXid(f) && f.IsCommand && f.Source.Callsign.Equals(h.A.Context.Local))
+            {
+                sent.Add(f);
+                return true;
+            }
+
+            return false;
+        };
+
+        h.StartNegotiation(h.A);
+
+        sent.Should().ContainSingle();
+        sent[0].Info.ToArray().Should().Equal(expected.ToArray());
+        sent[0].PollFinal.Should().BeTrue("P := 1 runs before the XID command");
+    }
+
+    // ─── The three open defects of the figures, each behind a quirk ─────────
+
+    private static (TwoStationHarness H, List<Ax25Frame> Commands) DropAllXidCommands(Ax25SessionQuirks quirks, int n2)
+    {
+        var h = TwoStationHarness.Build(extended: true, srej: true, k: 8, n2: n2, quirks: quirks);
+        var commands = new List<Ax25Frame>();
+        h.Link.Drop = f =>
+        {
+            if (IsXid(f) && f.IsCommand && f.Source.Callsign.Equals(h.A.Context.Local))
+            {
+                commands.Add(f);
+                return true;
+            }
+
+            return false;
+        };
+        return (h, commands);
+    }
+
+    /// <summary>ax25spec#126: AV, RC and AC are one counter, so the XID command goes out NM201 + 1
+    /// times and then error C. Without the quirk AC is never written and the retry limit is
+    /// never reached.</summary>
+    [Fact]
+    public void Retry_count_is_one_counter_with_the_126_quirk_and_never_reaches_the_limit_without_it()
+    {
+        var (h, commands) = DropAllXidCommands(Ax25SessionQuirks.Default, n2: 3);
+        h.StartNegotiation(h.A);
+        for (int i = 0; i < 8; i++)
+        {
+            h.AdvanceTm201();
+        }
+
+        commands.Count.Should().Be(4, "one command and NM201 = 3 retries");
+        h.A.MdlSignals.OfType<MdlErrorIndicateSignal>().Count(s => s.Code == "C").Should().Be(1);
+
+        var (g, strictCommands) = DropAllXidCommands(
+            Ax25SessionQuirks.Default with { Ax25Spec126MdlRetryCountIsOneCounter = false }, n2: 3);
+        g.StartNegotiation(g.A);
+        for (int i = 0; i < 8; i++)
+        {
+            g.AdvanceTm201();
+        }
+
+        strictCommands.Count.Should().BeGreaterThan(4, "AC never changes as drawn, so the limit is never reached");
+        g.A.MdlSignals.OfType<MdlErrorIndicateSignal>().Should().NotContain(s => s.Code == "C");
+    }
+
+    /// <summary>ax25spec#127: the TM201 retry stays in Negotiating. As drawn it goes to Ready,
+    /// where a second expiry has no arm.</summary>
+    [Fact]
+    public void The_tm201_retry_stays_negotiating_with_the_127_quirk_and_goes_to_ready_without_it()
+    {
+        var (h, commands) = DropAllXidCommands(Ax25SessionQuirks.Default, n2: 3);
+        h.StartNegotiation(h.A);
+        h.AdvanceTm201();
+        commands.Count.Should().Be(2);
+        h.A.MdlState.Should().Be("Negotiating");
+
+        var (g, _) = DropAllXidCommands(
+            Ax25SessionQuirks.Default with { Ax25Spec127MdlRetryStaysNegotiating = false }, n2: 3);
+        g.StartNegotiation(g.A);
+        g.AdvanceTm201();
+        g.A.MdlState.Should().Be("Ready");
+    }
+
+    /// <summary>ax25spec#128: both FRMR arms stop TM201. As drawn it keeps running into Ready.</summary>
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void An_frmr_stops_tm201_with_the_128_quirk_and_leaves_it_running_without_it(bool quirk, bool rejectsXid)
+    {
+        var quirks = Ax25SessionQuirks.Default with { Ax25Spec128MdlFrmrStopsTm201 = quirk };
+        var (h, _) = DropAllXidCommands(quirks, n2: 3);
+        h.StartNegotiation(h.A);
+        h.A.Scheduler.IsRunning(Ax25TimerNames.TM201).Should().BeTrue();
+
+        h.A.Mdl.OnFrmrReceived(Ax25Frame.Frmr(
+            h.A.Context.Local, h.A.Context.Remote, info: stackalloc byte[] { rejectsXid ? (byte)0xBF : (byte)0x00, 0x00, 0x01 }));
+
+        h.A.MdlState.Should().Be("Ready");
+        h.A.Scheduler.IsRunning(Ax25TimerNames.TM201).Should().Be(!quirk);
+        h.A.MdlSignals.OfType<MdlErrorIndicateSignal>().Any(s => s.Code == "E").Should().Be(rejectsXid,
+            "only a FRMR of the XID is the version 2.0 fallback, which ends in error E");
+        h.A.Context.IsExtended.Should().Be(!rejectsXid);
     }
 }
