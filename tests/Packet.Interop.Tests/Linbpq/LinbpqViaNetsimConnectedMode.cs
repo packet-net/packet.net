@@ -279,7 +279,7 @@ public class LinbpqViaNetsimConnectedMode
         var guards = new GuardEvaluator(bindings);
 
         var session = new Ax25Session(ctx, scheduler, dispatcher, guards,
-            transitionsByState: TransitionMap(),
+            transitionsByState: Ax25TableSurface.DataLinkTransitionsByState,
             initialState: "Disconnected");
         sessionRef = session;
         return new Rig(session, scheduler, signals, kiss);
@@ -321,15 +321,6 @@ public class LinbpqViaNetsimConnectedMode
 
     // ─── Helpers ────────────────────────────────────────────────────
 
-    private static Dictionary<string, IReadOnlyList<TransitionSpec>> TransitionMap() => new()
-    {
-        ["Disconnected"] = DataLink_Disconnected.Transitions,
-        ["AwaitingConnection"] = DataLink_AwaitingConnection.Transitions,
-        ["AwaitingV22Connection"] = DataLink_AwaitingV22Connection.Transitions,
-        ["Connected"] = DataLink_Connected.Transitions,
-        ["AwaitingRelease"] = DataLink_AwaitingRelease.Transitions,
-        ["TimerRecovery"] = DataLink_TimerRecovery.Transitions,
-    };
 
     private static Ax25Event TimerExpiry(string name) => name switch
     {

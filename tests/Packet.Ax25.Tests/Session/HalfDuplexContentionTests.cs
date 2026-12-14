@@ -306,7 +306,7 @@ public sealed class HalfDuplexContentionTests
                 Ax25SessionBindings.CreateDefault(Context, scheduler, () => sessionRef?.CurrentTrigger));
             subroutines.Wire(dispatcher, guards);
 
-            Session = new Ax25Session(Context, scheduler, dispatcher, guards, TransitionMap(), "Disconnected");
+            Session = new Ax25Session(Context, scheduler, dispatcher, guards, Ax25TableSurface.DataLinkTransitionsByState, "Disconnected");
             sessionRef = Session;
         }
 
@@ -362,13 +362,4 @@ public sealed class HalfDuplexContentionTests
         };
     }
 
-    private static Dictionary<string, IReadOnlyList<TransitionSpec>> TransitionMap() => new()
-    {
-        ["Disconnected"] = DataLink_Disconnected.Transitions,
-        ["AwaitingConnection"] = DataLink_AwaitingConnection.Transitions,
-        ["AwaitingV22Connection"] = DataLink_AwaitingV22Connection.Transitions,
-        ["Connected"] = DataLink_Connected.Transitions,
-        ["AwaitingRelease"] = DataLink_AwaitingRelease.Transitions,
-        ["TimerRecovery"] = DataLink_TimerRecovery.Transitions,
-    };
 }

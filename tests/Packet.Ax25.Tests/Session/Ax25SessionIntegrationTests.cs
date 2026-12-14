@@ -96,7 +96,7 @@ public class Ax25SessionIntegrationTests
     public void Transition_actions_mutate_context_in_order()
     {
         var t = Tr(
-            id: "t01_synth",
+            id: "synthetic-mutate-context",
             from: "S1",
             on: SdlEvent.DLCONNECTRequest,
             next: "S1",
@@ -129,7 +129,7 @@ public class Ax25SessionIntegrationTests
     public void Increment_verbs_wrap_at_modulus_through_orchestrator()
     {
         var t = Tr(
-            id: "t01_inc",
+            id: "synthetic-increment",
             from: "S1",
             on: SdlEvent.DLCONNECTRequest,
             next: "S1",
@@ -150,7 +150,7 @@ public class Ax25SessionIntegrationTests
     public void Timer_and_frame_actions_take_effect_through_orchestrator()
     {
         var t = Tr(
-            id: "t01_send_rr",
+            id: "synthetic-timer-and-frame",
             from: "S1",
             on: SdlEvent.DLCONNECTRequest,
             next: "S1",
@@ -177,7 +177,7 @@ public class Ax25SessionIntegrationTests
         // The orchestrator's guard evaluator should pick the one whose
         // guard matches the current context state.
         var tYes = new TransitionSpec(
-            Id: "t01_yes",
+            Id: "synthetic-yes",
             From: "S1",
             On: SdlEvent.DLCONNECTRequest,
             Guard: new GuardTerm[] { new(Ax25Guard.Layer3Initiated, false) },
@@ -188,7 +188,7 @@ public class Ax25SessionIntegrationTests
             Loops: Array.Empty<LoopRange>());
 
         var tNo = new TransitionSpec(
-            Id: "t02_no",
+            Id: "synthetic-no",
             From: "S1",
             On: SdlEvent.DLCONNECTRequest,
             Guard: new GuardTerm[] { new(Ax25Guard.Layer3Initiated, true) },
@@ -223,7 +223,7 @@ public class Ax25SessionIntegrationTests
         // N(R) is 5. The transition's `V(a) := N(r)` action should pull
         // that 5 from the frame and stash it into ctx.VA.
         var t = Tr(
-            id: "t01_va_from_nr",
+            id: "synthetic-va-from-nr",
             from: "S1",
             on: SdlEvent.RRReceived,
             next: "S1",

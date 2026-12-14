@@ -336,7 +336,7 @@ public sealed class Ax25Session
     /// <param name="transitionsByState">
     /// Lookup of state name → transitions out of that state. Typically populated
     /// from the codegen's static tables (e.g.
-    /// <c>{ ["Connected"] = DataLink_Connected.Transitions }</c>).
+    /// <c>Ax25TableSurface.DataLinkTransitionsByState</c>).
     /// </param>
     /// <param name="initialState">State the session starts in. Must be a key in <paramref name="transitionsByState"/>.</param>
     /// <param name="onUnhandledEvent">

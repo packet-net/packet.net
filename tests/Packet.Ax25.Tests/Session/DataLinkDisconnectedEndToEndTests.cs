@@ -100,11 +100,7 @@ public class DataLinkDisconnectedEndToEndTests
 
         var session = new Ax25Session(
             ctx, scheduler, dispatcher, guards,
-            transitionsByState: new Dictionary<string, IReadOnlyList<TransitionSpec>>
-            {
-                ["Disconnected"] = DataLink_Disconnected.Transitions,
-                ["AwaitingConnection"] = DataLink_AwaitingConnection.Transitions,
-            },
+            transitionsByState: Ax25TableSurface.DataLinkTransitionsByState,
             initialState: "Disconnected");
 
         return new TestRig

@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using Microsoft.Extensions.Time.Testing;
 using Packet.Ax25.Sdl;
 using Packet.Ax25.Session;
+using Packet.Ax25.Tests.Session.Tables;
 using Ax25Event = Packet.Ax25.Session.Ax25Event;
 using Packet.Ax25.Xid;
 using Packet.Core;
@@ -44,14 +45,14 @@ public sealed class TwoStationHarness
     public TimeSpan T1V { get; }
     public TimeSpan T2 { get; }
 
-    private readonly HashSet<(string From, string Id)> fired = new();
+    private readonly HashSet<TableArm> fired = new();
 
     /// <summary>Every <c>(state, transition-id)</c> that has fired on either
     /// station's real dispatcher over this harness's lifetime - the substrate for
     /// behavioural transition-coverage measurement (see
     /// <c>TransitionCoverageTests</c>). Populated from each session's
     /// <see cref="Ax25Session.TransitionFired"/> event.</summary>
-    public IReadOnlyCollection<(string From, string Id)> FiredTransitions => fired;
+    internal IReadOnlyCollection<TableArm> FiredTransitions => fired;
 
     /// <summary>When false, the drive methods skip the post-step invariant
     /// check - used by adversarial scenarios that assert on the converged state
@@ -93,14 +94,14 @@ public sealed class TwoStationHarness
         aPeer.Mdl = () => b.Mdl; bPeer.Mdl = () => a.Mdl;
         aPeer.MdlWork = b.MdlWork; bPeer.MdlWork = a.MdlWork;
         var harness = new TwoStationHarness(a, b, link, time, t1v, TimeSpan.FromMilliseconds(t2Ms));
-        a.Session.TransitionFired += (_, spec) => harness.fired.Add((spec.From, spec.Id));
-        b.Session.TransitionFired += (_, spec) => harness.fired.Add((spec.From, spec.Id));
+        a.Session.TransitionFired += (_, spec) => harness.fired.Add(TableArm.FromTransition(spec));
+        b.Session.TransitionFired += (_, spec) => harness.fired.Add(TableArm.FromTransition(spec));
         // The MDL (management_data_link) machine runs its own Ax25Session; its
         // Ready/Negotiating state names don't collide with the data-link states,
         // so the same (From, Id) ledger captures its transitions too. This lets
         // the coverage ledger track the MDL machine (V5a).
-        a.Mdl.TransitionFired += (_, spec) => harness.fired.Add((spec.From, spec.Id));
-        b.Mdl.TransitionFired += (_, spec) => harness.fired.Add((spec.From, spec.Id));
+        a.Mdl.TransitionFired += (_, spec) => harness.fired.Add(TableArm.FromTransition(spec));
+        b.Mdl.TransitionFired += (_, spec) => harness.fired.Add(TableArm.FromTransition(spec));
         return harness;
     }
 
@@ -273,7 +274,7 @@ public sealed class TwoStationHarness
             Ax25SessionBindings.CreateDefault(ctx, scheduler, () => sessionRef?.CurrentTrigger));
         subroutines.Wire(dispatcher, guards);
 
-        var session = new Ax25Session(ctx, scheduler, dispatcher, guards, TransitionMap(), "Disconnected");
+        var session = new Ax25Session(ctx, scheduler, dispatcher, guards, Ax25TableSurface.DataLinkTransitionsByState, "Disconnected");
         sessionRef = session;
         return new Endpoint(local.ToString(), session, ctx, signals, inbound, rxLog, mdl, mdlSignals, segmentation, scheduler);
     }
@@ -570,15 +571,6 @@ public sealed class TwoStationHarness
         while (e.Signals.TryDequeue(out _)) { }
     }
 
-    private static Dictionary<string, IReadOnlyList<TransitionSpec>> TransitionMap() => new()
-    {
-        ["Disconnected"] = DataLink_Disconnected.Transitions,
-        ["AwaitingConnection"] = DataLink_AwaitingConnection.Transitions,
-        ["AwaitingV22Connection"] = DataLink_AwaitingV22Connection.Transitions,
-        ["Connected"] = DataLink_Connected.Transitions,
-        ["AwaitingRelease"] = DataLink_AwaitingRelease.Transitions,
-        ["TimerRecovery"] = DataLink_TimerRecovery.Transitions,
-    };
 
     private static Ax25Event TimerExpiry(string name) => name switch
     {

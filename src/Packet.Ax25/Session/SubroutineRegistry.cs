@@ -23,7 +23,7 @@ public interface ISubroutineRegistry
 /// <summary>
 /// Pre-populated subroutine registry. Defaults each known subroutine name
 /// to a walker that executes the figc4.7-generated <see cref="SubroutineSpec"/>
-/// data from <see cref="DataLink_Subroutines"/>, then lets tests
+/// data from <see cref="Ax25TableSurface.DataLinkSubroutinesPage"/>, then lets tests
 /// override individual entries with hand-written delegates via
 /// <see cref="Register"/>.
 /// </summary>
@@ -33,7 +33,7 @@ public interface ISubroutineRegistry
 /// by looking up the name in its internal delegate table. The
 /// constructor populates that table from the supplied
 /// <see cref="IReadOnlyList{SubroutineSpec}"/> (defaults to
-/// <see cref="DataLink_Subroutines.Subroutines"/>): each name maps to a
+/// <see cref="Ax25TableSurface.DataLinkSubroutinesPage"/>): each name maps to a
 /// walker that evaluates each path's guard via the supplied
 /// <see cref="GuardEvaluator"/>, takes the first match, and executes
 /// the path's <see cref="ActionStep"/> chain via the supplied
@@ -126,11 +126,11 @@ public sealed class DefaultSubroutineRegistry : ISubroutineRegistry
 
     /// <summary>
     /// Canonical names of every subroutine the transcribed pages reference.
-    /// Sourced from the generated <see cref="DataLink_Subroutines.Subroutines"/>
-    /// list plus the legacy aliases.
+    /// Sourced from the generated data-link subroutine page on
+    /// <see cref="Ax25TableSurface"/> plus the legacy and context-binding aliases.
     /// </summary>
     public static IReadOnlyList<string> KnownSubroutines { get; } =
-        DataLink_Subroutines.Subroutines.Select(s => s.Name)
+        Ax25TableSurface.DataLinkSubroutinesPage.Subroutines.Select(s => s.Name)
             .Concat(LegacyAliases.Keys)
             .Concat(ContextBindingAliases.Keys)
             .ToList();
@@ -142,7 +142,7 @@ public sealed class DefaultSubroutineRegistry : ISubroutineRegistry
     /// guard evaluator to execute path actions and evaluate path guards).
     /// </summary>
     public DefaultSubroutineRegistry()
-        : this(DataLink_Subroutines.Subroutines)
+        : this(Ax25TableSurface.DataLinkSubroutinesPage.Subroutines)
     {
     }
 
@@ -272,7 +272,7 @@ public sealed class DefaultSubroutineRegistry : ISubroutineRegistry
         {
             throw new InvalidOperationException(
                 $"unknown SDL subroutine: '{name}'. " +
-                "Known subroutines are populated from DataLink_Subroutines.Subroutines — " +
+                "Known subroutines are populated from the Ax25TableSurface data-link subroutine page - " +
                 "either the figc4.7 YAML doesn't declare this name, or this is a transcription typo.");
         }
         impl(tx);
@@ -290,22 +290,7 @@ public sealed class DefaultSubroutineRegistry : ISubroutineRegistry
 
         foreach (var path in spec.Paths)
         {
-            bool guardHolds;
-            try
-            {
-                guardHolds = wiredGuards.Evaluate(path.Guard);
-            }
-            catch (GuardEvaluationException)
-            {
-                // Predicate isn't bound yet (frame-aware bindings are item 5
-                // of the interop arc and lag behind figc4.7's path
-                // requirements). Treat this path as not-matching - the
-                // subroutine call degrades to no-op rather than crash the
-                // calling state-machine transition. When the predicate is
-                // bound, the walker starts following the path automatically.
-                continue;
-            }
-            if (!guardHolds)
+            if (!wiredGuards.Evaluate(path.Guard))
             {
                 continue;
             }

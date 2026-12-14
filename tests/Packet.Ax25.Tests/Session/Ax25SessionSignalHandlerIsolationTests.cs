@@ -87,7 +87,7 @@ public class Ax25SessionSignalHandlerIsolationTests
         return new Ax25Session(ctx, scheduler, dispatcher, guards,
             transitionsByState: new Dictionary<string, IReadOnlyList<Packet.Ax25.Sdl.TransitionSpec>>
             {
-                ["Disconnected"] = Packet.Ax25.Sdl.DataLink_Disconnected.Transitions,
+                ["Disconnected"] = Ax25TableSurface.DataLinkTransitionsByState["Disconnected"],
             },
             initialState: "Disconnected");
     }

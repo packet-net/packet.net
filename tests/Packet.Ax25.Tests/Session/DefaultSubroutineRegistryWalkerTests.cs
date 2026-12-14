@@ -21,25 +21,16 @@ public class DefaultSubroutineRegistryWalkerTests
     [Fact]
     public void KnownSubroutines_Reflects_Generated_Specs_Plus_Legacy_Aliases()
     {
-        // Packet.Ax25.Sdl v0.5.0's figc4.7 transcription emits 11
-        // subroutines (was 13 - Establish_Data_Link and
-        // Establish_Extended_Data_Link are skipped pending the n50
-        // missing-edge graphml fix at packet-net/ax25sdl#11; supplied
-        // hand-coded for now). The registry also exposes 4 legacy
-        // aliases - the historic Enquiry_Response_F_0 / _F_1, plus the
-        // post-rename aliases Select_T1_Value / Check_Need_For_Response
-        // emitted as action verbs by older state-machine yamls.
-        DefaultSubroutineRegistry.KnownSubroutines.Should().HaveCount(17);
-        DefaultSubroutineRegistry.KnownSubroutines.Should().Contain(new[]
+        var generated = Ax25TableSurface.DataLinkSubroutinesPage.Subroutines.Select(s => s.Name).ToList();
+        generated.Should().NotBeEmpty();
+        DefaultSubroutineRegistry.KnownSubroutines.Should().Contain(generated,
+            "every generated data-link subroutine on the surface must be known to the registry");
+        DefaultSubroutineRegistry.KnownSubroutines.Except(generated).Should().BeEquivalentTo(new[]
         {
-            "N_r_Error_Recovery",
-            "Clear_Exception_Conditions",
-            "Set_Version_2_0",
-            "Set_Version_2_2",
-            "Establish_Data_Link",
-            "Establish_Extended_Data_Link",
-            "Enquiry_Response_F_0",   // legacy alias
-            "Enquiry_Response_F_1",   // legacy alias
+            "Select_T1_Value",          // legacy alias
+            "Check_Need_For_Response",  // legacy alias
+            "Enquiry_Response_F_0",     // context-binding alias
+            "Enquiry_Response_F_1",     // context-binding alias
         });
     }
 
@@ -145,11 +136,11 @@ public class DefaultSubroutineRegistryWalkerTests
     }
 
     [Fact]
-    public void Walker_Tolerates_Unbound_Predicate_As_NoMatch()
+    public void Walker_Does_Not_Swallow_An_Unbound_Predicate()
     {
-        // GuardEvaluator throws GuardEvaluationException when a predicate
-        // isn't bound; the walker should treat that as "path doesn't
-        // match" and continue rather than crashing the caller.
+        // GuardEvaluator throws GuardEvaluationException when a predicate is not bound; the
+        // walker must surface that rather than treating every path as not matching and
+        // silently no-opping the subroutine.
         var actionsExecuted = new List<Ax25ActionVerb>();
         var dispatcher = new RecordingDispatcher(actionsExecuted);
         var guards = MakeGuards(_ =>
@@ -157,11 +148,8 @@ public class DefaultSubroutineRegistryWalkerTests
         var registry = new DefaultSubroutineRegistry();
         registry.Wire(dispatcher, guards);
 
-        // Establish_Data_Link has guarded paths; if all guards "throw
-        // unbound", the walker should reach the end without invoking the
-        // dispatcher and without crashing.
         var act = () => registry.Invoke("Establish_Data_Link", MakeContext());
-        act.Should().NotThrow();
+        act.Should().Throw<GuardEvaluationException>().WithMessage("*unbound predicate (test)*");
         actionsExecuted.Should().BeEmpty();
     }
 
@@ -179,8 +167,7 @@ public class DefaultSubroutineRegistryWalkerTests
     {
         // Bind every Ax25Guard atom through the supplied lookup. Tests pass a
         // lookup that returns a fixed bool (to drive a specific subroutine path)
-        // or one that throws (to exercise the walker's tolerance of a closure
-        // that signals it can't evaluate - see Walker_Tolerates_*).
+        // or one that throws (to exercise the walker surfacing an unbound guard).
         var bindings = new Dictionary<Ax25Guard, Func<bool>>();
         foreach (Ax25Guard atom in Enum.GetValues<Ax25Guard>())
         {

@@ -108,7 +108,7 @@ public class DataLinkConnectedRetransmitTests
         rig.A.Session.PostEvent(new RejReceived(rej));
 
         rig.A.Session.CurrentState.Should().Be("Connected",
-            "REJ with N(r) in window stays in Connected (t25_rej_received_yes)");
+            "REJ with N(r) in window stays in Connected");
         rig.A.Context.VA.Should().Be(1,
             "V(a) must catch up to N(r) — the spec's 'V(a) := N(r)' action");
     }
@@ -283,7 +283,7 @@ public class DataLinkConnectedRetransmitTests
         subroutines.Wire(dispatcher, guards);
 
         var session = new Ax25Session(ctx, scheduler, dispatcher, guards,
-            transitionsByState: TransitionMap(),
+            transitionsByState: Ax25TableSurface.DataLinkTransitionsByState,
             initialState: "Disconnected");
         sessionRef = session;
         return new Endpoint(session, ctx, signals, inbound, rxLog);
@@ -303,15 +303,6 @@ public class DataLinkConnectedRetransmitTests
         rig.B.ReceivedFromPeer.Clear();
     }
 
-    private static Dictionary<string, IReadOnlyList<TransitionSpec>> TransitionMap() => new()
-    {
-        ["Disconnected"] = DataLink_Disconnected.Transitions,
-        ["AwaitingConnection"] = DataLink_AwaitingConnection.Transitions,
-        ["AwaitingV22Connection"] = DataLink_AwaitingV22Connection.Transitions,
-        ["Connected"] = DataLink_Connected.Transitions,
-        ["AwaitingRelease"] = DataLink_AwaitingRelease.Transitions,
-        ["TimerRecovery"] = DataLink_TimerRecovery.Transitions,
-    };
 
     private static Ax25Event TimerExpiry(string name) => name switch
     {

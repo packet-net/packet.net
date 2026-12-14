@@ -1,0 +1,354 @@
+# AX.25 2.3 run-table snapshot for packet.net. Regenerate with PDN_UPDATE_TABLE_SNAPSHOT=1.
+# kind | table | name | guard | actions | next | loops | undefined branches
+[run]
+arm | Disconnected | AllOtherCommands | - | FAssignP(Processing) -> DM(SignalLower) | Disconnected | - | -
+arm | Disconnected | AllOtherPrimitivesFromLowerLayer | - | DiscardPrimitive(Processing) | Disconnected | - | -
+arm | Disconnected | AllOtherPrimitivesFromUpperLayer | - | - | Disconnected | - | -
+arm | Disconnected | ControlFieldError | - | DLERRORIndicationL(SignalUpper) | Disconnected | - | -
+arm | Disconnected | DISCReceived | - | FAssignP(Processing) -> DM(SignalLower) | Disconnected | - | -
+arm | Disconnected | DLCONNECTRequest | - | SRTAssignInitialDefault(Processing) -> T1VAssign2TimesSRT(Processing) -> EstablishDataLink(Subroutine) -> SetLayer3Initiated(Processing) | AwaitingConnection | - | -
+arm | Disconnected | DLDISCONNECTRequest | - | DLDISCONNECTConfirm(SignalUpper) | Disconnected | - | -
+arm | Disconnected | DLUNITDATARequest | - | UICommand(SignalLower) | Disconnected | - | -
+arm | Disconnected | InfoNotPermittedInFrame | - | DLERRORIndicationM(SignalUpper) | Disconnected | - | -
+arm | Disconnected | SABMEReceived | !AbleToEstablish | FAssignP(Processing) -> DM(SignalLower) | Disconnected | - | -
+arm | Disconnected | SABMEReceived | AbleToEstablish | FAssignP(Processing) -> SetVersion22(Processing) -> UA(SignalLower) -> ClearExceptionConditions(Subroutine) -> VSAssign0(Processing) -> VAAssign0(Processing) -> VRAssign0(Processing) -> DLCONNECTIndication(SignalUpper) -> SRTAssignInitialDefault(Processing) -> T1VAssign2TimesSRT(Processing) -> StartT3(Processing) -> RCAssign0(Processing) | Connected | - | -
+arm | Disconnected | SABMReceived | !AbleToEstablish | FAssignP(Processing) -> DM(SignalLower) | Disconnected | - | -
+arm | Disconnected | SABMReceived | AbleToEstablish | FAssignP(Processing) -> SetVersion20(Processing) -> UA(SignalLower) -> ClearExceptionConditions(Subroutine) -> VSAssign0(Processing) -> VAAssign0(Processing) -> VRAssign0(Processing) -> DLCONNECTIndication(SignalUpper) -> SRTAssignInitialDefault(Processing) -> T1VAssign2TimesSRT(Processing) -> StartT3(Processing) -> RCAssign0(Processing) | Connected | - | -
+arm | Disconnected | UAReceived | - | DLERRORIndicationCD(SignalUpper) | Disconnected | - | -
+arm | Disconnected | UIReceived | !PEq1 | UICheck(Subroutine) | Disconnected | - | -
+arm | Disconnected | UIReceived | PEq1 | UICheck(Subroutine) -> FAssign1(Processing) -> DM(SignalLower) | Disconnected | - | -
+arm | Disconnected | UOrSFrameLengthError | - | DLERRORIndicationN(SignalUpper) | Disconnected | - | -
+saves | AwaitingConnection | DLDISCONNECTRequest | - | - | - | - | -
+arm | AwaitingConnection | AllOtherPrimitivesFromLowerLayer | - | - | AwaitingConnection | - | -
+arm | AwaitingConnection | AllOtherPrimitivesFromUpperLayer | - | - | AwaitingConnection | - | -
+arm | AwaitingConnection | ControlFieldError | - | DLERRORIndicationL(SignalUpper) | AwaitingConnection | - | -
+arm | AwaitingConnection | DISCReceived | - | FAssignP(Processing) -> DM(SignalLower) | AwaitingConnection | - | -
+arm | AwaitingConnection | DLCONNECTRequest | - | DiscardQueue(Processing) -> SetLayer3Initiated(Processing) | AwaitingConnection | - | -
+arm | AwaitingConnection | DLDATARequest | !Layer3Initiated | PushFrameOnQueue(InternalOut) | AwaitingConnection | - | -
+arm | AwaitingConnection | DLDATARequest | Layer3Initiated | - | AwaitingConnection | - | -
+arm | AwaitingConnection | DLUNITDATARequest | - | UICommand(SignalLower) | AwaitingConnection | - | -
+arm | AwaitingConnection | DMReceived | !FEq1 | - | AwaitingConnection | - | -
+arm | AwaitingConnection | DMReceived | FEq1 | DiscardFrameQueue(Processing) -> DLDISCONNECTIndication(SignalUpper) -> StopT1(Processing) | Disconnected | - | -
+arm | AwaitingConnection | IFramePopsOffQueue | !Layer3Initiated | PushFrameOnQueue(InternalOut) | AwaitingConnection | - | -
+arm | AwaitingConnection | IFramePopsOffQueue | Layer3Initiated | - | AwaitingConnection | - | -
+arm | AwaitingConnection | InfoNotPermittedInFrame | - | DLERRORIndicationM(SignalUpper) | AwaitingConnection | - | -
+arm | AwaitingConnection | SABMEReceived | - | FAssignP(Processing) -> DM(SignalLower) | AwaitingV22Connection | - | -
+arm | AwaitingConnection | SABMReceived | - | FAssignP(Processing) -> UA(SignalLower) | AwaitingConnection | - | -
+arm | AwaitingConnection | T1Expiry | !RCEqN2 | RCAssignRCPlus1(Processing) -> SABMPEqEq1(SignalLower) -> SelectT1Value(Subroutine) -> StartT1(Processing) | AwaitingConnection | - | -
+arm | AwaitingConnection | T1Expiry | RCEqN2 | DiscardFrameQueue(Processing) -> DLERRORIndicationG(SignalUpper) -> DLDISCONNECTIndication(SignalUpper) | Disconnected | - | -
+arm | AwaitingConnection | UAReceived | !FEq1 | DLERRORIndicationD(SignalUpper) | AwaitingConnection | - | -
+arm | AwaitingConnection | UAReceived | FEq1&!Layer3Initiated&!VsEqVa | SRTAssignInitialDefault(Processing) -> T1VAssign2TimesSRT(Processing) -> StartT1(Processing) -> DLCONNECTConfirm(SignalUpper) -> StopT1(Processing) -> StartT3(Processing) -> VSAssign0(Processing) -> VAAssign0(Processing) -> VRAssign0(Processing) -> SelectT1Value(Subroutine) | Connected | - | -
+arm | AwaitingConnection | UAReceived | FEq1&!Layer3Initiated&VsEqVa | StopT1(Processing) -> StartT3(Processing) -> VSAssign0(Processing) -> VAAssign0(Processing) -> VRAssign0(Processing) -> SelectT1Value(Subroutine) | Connected | - | -
+arm | AwaitingConnection | UAReceived | FEq1&Layer3Initiated | DLCONNECTConfirm(SignalUpper) -> StopT1(Processing) -> StartT3(Processing) -> VSAssign0(Processing) -> VAAssign0(Processing) -> VRAssign0(Processing) -> SelectT1Value(Subroutine) | Connected | - | -
+arm | AwaitingConnection | UIReceived | !PEq1 | UICheck(Subroutine) | AwaitingConnection | - | -
+arm | AwaitingConnection | UIReceived | PEq1 | UICheck(Subroutine) -> DMFEq1(SignalLower) | AwaitingConnection | - | -
+arm | AwaitingConnection | UOrSFrameLengthError | - | DLERRORIndicationN(SignalUpper) | AwaitingConnection | - | -
+saves | AwaitingV22Connection | DLDISCONNECTRequest | - | - | - | - | -
+arm | AwaitingV22Connection | AllOtherPrimitivesFromLowerLayer | - | - | AwaitingV22Connection | - | -
+arm | AwaitingV22Connection | AllOtherPrimitivesFromUpperLayer | - | - | AwaitingV22Connection | - | -
+arm | AwaitingV22Connection | ControlFieldError | - | DLERRORIndicationL(SignalUpper) | AwaitingV22Connection | - | -
+arm | AwaitingV22Connection | DISCReceived | - | FAssignP(Processing) -> DM(SignalLower) | AwaitingV22Connection | - | -
+arm | AwaitingV22Connection | DLCONNECTRequest | - | DiscardQueue(Processing) -> SetLayer3Initiated(Processing) | AwaitingV22Connection | - | -
+arm | AwaitingV22Connection | DLDATARequest | !Layer3Initiated | PushFrameOnQueue(InternalOut) | AwaitingV22Connection | - | -
+arm | AwaitingV22Connection | DLDATARequest | Layer3Initiated | - | AwaitingV22Connection | - | -
+arm | AwaitingV22Connection | DLUNITDATARequest | - | UICommand(SignalLower) | AwaitingV22Connection | - | -
+arm | AwaitingV22Connection | DMReceived | !FEq1 | - | AwaitingConnection | - | -
+arm | AwaitingV22Connection | DMReceived | FEq1 | DiscardIFrameQueue(Processing) -> DLDISCONNECTIndication(SignalUpper) -> StopT1(Processing) | Disconnected | - | -
+arm | AwaitingV22Connection | FRMRReceived | - | SRTAssignInitialDefault(Processing) -> T1VAssign2TimesSRT(Processing) -> EstablishDataLink(Subroutine) -> SetLayer3Initiated(Processing) -> SetVersion20(Processing) | AwaitingConnection | - | -
+arm | AwaitingV22Connection | IFramePopsOffQueue | !Layer3Initiated | PushFrameOnQueue(InternalOut) | AwaitingV22Connection | - | -
+arm | AwaitingV22Connection | IFramePopsOffQueue | Layer3Initiated | - | AwaitingV22Connection | - | -
+arm | AwaitingV22Connection | InfoNotPermittedInFrame | - | DLERRORIndicationM(SignalUpper) | AwaitingV22Connection | - | -
+arm | AwaitingV22Connection | SABMEReceived | - | FAssignP(Processing) -> UA(SignalLower) | AwaitingV22Connection | - | -
+arm | AwaitingV22Connection | SABMReceived | - | FAssignP(Processing) -> UA(SignalLower) -> SetVersion20(Processing) | AwaitingConnection | - | -
+arm | AwaitingV22Connection | T1Expiry | !RCEqN2 | RCAssignRCPlus1(Processing) -> SABMEPEq1(SignalLower) -> SelectT1Value(Subroutine) -> StartT1(Processing) | AwaitingV22Connection | - | -
+arm | AwaitingV22Connection | T1Expiry | RCEqN2 | DiscardFrameQueue(Processing) -> DLERRORIndicationG(SignalUpper) -> DLDISCONNECTIndication(SignalUpper) | Disconnected | - | -
+arm | AwaitingV22Connection | UAReceived | !FEq1 | DLERRORIndicationD(SignalUpper) | AwaitingV22Connection | - | -
+arm | AwaitingV22Connection | UAReceived | FEq1&!Layer3Initiated&!VsEqVa | SRTAssignInitialDefault(Processing) -> T1VAssign2TimesSRT(Processing) -> StartT3(Processing) -> DLCONNECTConfirm(SignalUpper) -> StopT1(Processing) -> StartT3(Processing) -> VSAssign0(Processing) -> VAAssign0(Processing) -> VRAssign0(Processing) -> SelectT1Value(Subroutine) -> MDLNEGOTIATERequest(InternalOut) | Connected | - | -
+arm | AwaitingV22Connection | UAReceived | FEq1&!Layer3Initiated&VsEqVa | StopT1(Processing) -> StartT3(Processing) -> VSAssign0(Processing) -> VAAssign0(Processing) -> VRAssign0(Processing) -> SelectT1Value(Subroutine) -> MDLNEGOTIATERequest(InternalOut) | Connected | - | -
+arm | AwaitingV22Connection | UAReceived | FEq1&Layer3Initiated | DLCONNECTConfirm(SignalUpper) -> StopT1(Processing) -> StartT3(Processing) -> VSAssign0(Processing) -> VAAssign0(Processing) -> VRAssign0(Processing) -> SelectT1Value(Subroutine) -> MDLNEGOTIATERequest(InternalOut) | Connected | - | -
+arm | AwaitingV22Connection | UIReceived | !PEq1 | UICheck(Subroutine) -> DMFEq1(SignalLower) | AwaitingV22Connection | - | -
+arm | AwaitingV22Connection | UIReceived | PEq1 | UICheck(Subroutine) | AwaitingV22Connection | - | -
+arm | AwaitingV22Connection | UOrSFrameLengthError | - | DLERRORIndicationN(SignalUpper) | AwaitingV22Connection | - | -
+arm | Connected | AllOtherPrimitivesFromUpperLayer | - | - | Connected | - | -
+arm | Connected | ControlFieldError | !Version22 | DLERRORIndicationL(SignalUpper) -> DiscardIFrameQueue(Processing) -> EstablishDataLink(Subroutine) -> SetLayer3Initiated(Processing) | AwaitingConnection | - | -
+arm | Connected | ControlFieldError | Version22 | DLERRORIndicationL(SignalUpper) -> DiscardIFrameQueue(Processing) -> EstablishDataLink(Subroutine) -> SetLayer3Initiated(Processing) | AwaitingV22Connection | - | -
+arm | Connected | DISCReceived | - | DiscardIFrameQueue(Processing) -> FAssignP(Processing) -> UA(SignalLower) -> DLDISCONNECTIndication(SignalUpper) -> StopT3(Processing) -> StartT1(Processing) | Disconnected | - | -
+arm | Connected | DLCONNECTRequest | !Version22 | DiscardIFrameQueue(Processing) -> EstablishDataLink(Subroutine) -> SetLayer3Initiated(Processing) | AwaitingConnection | - | -
+arm | Connected | DLCONNECTRequest | Version22 | DiscardIFrameQueue(Processing) -> EstablishDataLink(Subroutine) -> SetLayer3Initiated(Processing) | AwaitingV22Connection | - | -
+arm | Connected | DLDATARequest | - | PushOnIFrameQueueNoteWordOrder(InternalOut) | Connected | - | -
+arm | Connected | DLDISCONNECTRequest | - | DiscardIFrameQueue(Processing) -> RCAssign0(Processing) -> DISCPEq1(SignalLower) -> StopT3(Processing) -> StartT1(Processing) | AwaitingRelease | - | -
+arm | Connected | DLFLOWOFFRequest | !OwnReceiverBusy | - | Connected | - | -
+arm | Connected | DLFLOWOFFRequest | OwnReceiverBusy | SetOwnReceiverBusy(Processing) -> RNRResponse(SignalLower) -> ClearAcknowledgePending(Processing) | Connected | - | -
+arm | Connected | DLFLOWONRequest | !OwnReceiverBusy | - | Connected | - | -
+arm | Connected | DLFLOWONRequest | OwnReceiverBusy&!T1Running | ClearOwnReceiverBusy(Processing) -> RRCommand(SignalLower) -> ClearAcknowledgePending(Processing) -> StopT3(Processing) -> StartT1(Processing) | Connected | - | -
+arm | Connected | DLFLOWONRequest | OwnReceiverBusy&T1Running | ClearOwnReceiverBusy(Processing) -> RRCommand(SignalLower) -> ClearAcknowledgePending(Processing) | Connected | - | -
+arm | Connected | DLUNITDATARequest | - | UICommand(SignalLower) | Connected | - | -
+arm | Connected | DMReceived | - | DLERRORIndicationE(SignalUpper) -> DLDISCONNECTIndication(SignalUpper) -> DiscardIFrameQueue(Processing) -> StopT1(Processing) -> StopT3(Processing) | Disconnected | - | -
+arm | Connected | FRMRReceived | !Version22 | DLERRORIndicationK(SignalUpper) -> EstablishDataLink(Subroutine) -> ClearLayer3Initiated(Processing) | AwaitingConnection | - | -
+arm | Connected | FRMRReceived | Version22 | DLERRORIndicationK(SignalUpper) -> EstablishDataLink(Subroutine) -> ClearLayer3Initiated(Processing) | AwaitingV22Connection | - | -
+arm | Connected | IFramePopsOffQueue | !PeerReceiverBusy&!T1Running&!VsEqVaPlusK | NSAssignVS(Processing) -> NRAssignVR(Processing) -> PAssign0(Processing) -> ICommand(SignalLower) -> VSAssignVSPlus1(Processing) -> ClearAcknowledgePending(Processing) -> StopT3(Processing) -> StartT1(Processing) | Connected | - | -
+arm | Connected | IFramePopsOffQueue | !PeerReceiverBusy&T1Running&!VsEqVaPlusK | NSAssignVS(Processing) -> NRAssignVR(Processing) -> PAssign0(Processing) -> ICommand(SignalLower) -> VSAssignVSPlus1(Processing) -> ClearAcknowledgePending(Processing) | Connected | - | -
+arm | Connected | IFramePopsOffQueue | !PeerReceiverBusy&VsEqVaPlusK | PushOnIFrameQueue(InternalOut) | Connected | - | -
+arm | Connected | IFramePopsOffQueue | PeerReceiverBusy | PushOnIFrameQueue(InternalOut) | Connected | - | -
+arm | Connected | IReceived | !AckPending&Command&InfoFieldLengthLeN1AndContentIsOctetAligned&NsEqVr&!OwnReceiverBusy&!PEq1&VaLeNrLeVs | CheckIFrameAcknowledged(Subroutine) -> VRAssignVRPlus1(Processing) -> ClearRejectException(Processing) -> DecrementSrejectExceptionIf0(Processing) -> DLDATAIndication(SignalUpper) -> RetrieveStoredVRIFrame(Processing) -> DLDATAIndication(SignalUpper) -> VRAssignVRPlus1(Processing) -> LMSeizeRequest(SignalLower) -> SetAcknowledgePending(Processing) | Connected | 5+3:VrIFrameStored:head | -
+arm | Connected | IReceived | !Command | DLERRORIndicationO(SignalUpper) -> DiscardIFrame(Processing) | Connected | - | -
+arm | Connected | IReceived | AckPending&Command&InfoFieldLengthLeN1AndContentIsOctetAligned&NsEqVr&!OwnReceiverBusy&!PEq1&VaLeNrLeVs | CheckIFrameAcknowledged(Subroutine) -> VRAssignVRPlus1(Processing) -> ClearRejectException(Processing) -> DecrementSrejectExceptionIf0(Processing) -> DLDATAIndication(SignalUpper) -> RetrieveStoredVRIFrame(Processing) -> DLDATAIndication(SignalUpper) -> VRAssignVRPlus1(Processing) | Connected | 5+3:VrIFrameStored:head | -
+arm | Connected | IReceived | Command&!InfoFieldLengthLeN1AndContentIsOctetAligned&!Version22 | DLERRORIndicationO(SignalUpper) -> EstablishDataLink(Subroutine) -> ClearLayer3Initiated(Processing) | AwaitingConnection | - | -
+arm | Connected | IReceived | Command&!InfoFieldLengthLeN1AndContentIsOctetAligned&Version22 | DLERRORIndicationO(SignalUpper) -> EstablishDataLink(Subroutine) -> ClearLayer3Initiated(Processing) | AwaitingV22Connection | - | -
+arm | Connected | IReceived | Command&InfoFieldLengthLeN1AndContentIsOctetAligned&!NsEqVr&!NsGtVrPlus1&!OwnReceiverBusy&!RejectException&SREJEnabled&!SrejectExceptionGt0&VaLeNrLeVs&VrLtNsLtVrPlusK | CheckIFrameAcknowledged(Subroutine) -> SaveContentsOfIFrame(Processing) -> NRAssignVR(Processing) -> FAssign1(Processing) -> IncrementSrejectException(Processing) -> SREJ(SignalLower) | Connected | - | -
+arm | Connected | IReceived | Command&InfoFieldLengthLeN1AndContentIsOctetAligned&!NsEqVr&!OwnReceiverBusy&!PEq1&RejectException&VaLeNrLeVs&VrLtNsLtVrPlusK | CheckIFrameAcknowledged(Subroutine) -> DiscardContentsOfIFrame(Processing) | Connected | - | -
+arm | Connected | IReceived | Command&InfoFieldLengthLeN1AndContentIsOctetAligned&!NsEqVr&!OwnReceiverBusy&!PEq1&VaLeNrLeVs&!VrLtNsLtVrPlusK | CheckIFrameAcknowledged(Subroutine) -> DiscardContentsOfIFrame(Processing) | Connected | - | -
+arm | Connected | IReceived | Command&InfoFieldLengthLeN1AndContentIsOctetAligned&!NsEqVr&!OwnReceiverBusy&!RejectException&!SREJEnabled&VaLeNrLeVs&VrLtNsLtVrPlusK | CheckIFrameAcknowledged(Subroutine) -> DiscardContentsOfIFrame(Processing) -> SetRejectException(Processing) -> FAssignP(Processing) -> NRAssignVR(Processing) -> REJ(SignalLower) -> ClearAcknowledgePending(Processing) | Connected | - | -
+arm | Connected | IReceived | Command&InfoFieldLengthLeN1AndContentIsOctetAligned&!NsEqVr&!OwnReceiverBusy&!RejectException&SREJEnabled&SrejectExceptionGt0&VaLeNrLeVs&VrLtNsLtVrPlusK | CheckIFrameAcknowledged(Subroutine) -> SaveContentsOfIFrame(Processing) -> NRAssignNS(Processing) -> FAssign0(Processing) -> IncrementSrejectException(Processing) -> SREJ(SignalLower) | Connected | - | -
+arm | Connected | IReceived | Command&InfoFieldLengthLeN1AndContentIsOctetAligned&!NsEqVr&!OwnReceiverBusy&PEq1&RejectException&VaLeNrLeVs&VrLtNsLtVrPlusK | CheckIFrameAcknowledged(Subroutine) -> DiscardContentsOfIFrame(Processing) -> FAssign1(Processing) -> NRAssignVR(Processing) -> RR(SignalLower) -> ClearAcknowledgePending(Processing) | Connected | - | -
+arm | Connected | IReceived | Command&InfoFieldLengthLeN1AndContentIsOctetAligned&!NsEqVr&!OwnReceiverBusy&PEq1&VaLeNrLeVs&!VrLtNsLtVrPlusK | CheckIFrameAcknowledged(Subroutine) -> DiscardContentsOfIFrame(Processing) -> FAssign1(Processing) -> NRAssignVR(Processing) -> RR(SignalLower) -> ClearAcknowledgePending(Processing) | Connected | - | -
+arm | Connected | IReceived | Command&InfoFieldLengthLeN1AndContentIsOctetAligned&!NsEqVr&NsGtVrPlus1&!OwnReceiverBusy&!RejectException&SREJEnabled&!SrejectExceptionGt0&VaLeNrLeVs&VrLtNsLtVrPlusK | CheckIFrameAcknowledged(Subroutine) -> SaveContentsOfIFrame(Processing) -> DiscardContentsOfIFrame(Processing) -> SetRejectException(Processing) -> FAssignP(Processing) -> NRAssignVR(Processing) -> REJ(SignalLower) -> ClearAcknowledgePending(Processing) | Connected | - | -
+arm | Connected | IReceived | Command&InfoFieldLengthLeN1AndContentIsOctetAligned&!VaLeNrLeVs&!Version22 | NRErrorRecovery(Subroutine) | AwaitingConnection | - | -
+arm | Connected | IReceived | Command&InfoFieldLengthLeN1AndContentIsOctetAligned&!VaLeNrLeVs&Version22 | NRErrorRecovery(Subroutine) | AwaitingV22Connection | - | -
+arm | Connected | IReceived | Command&InfoFieldLengthLeN1AndContentIsOctetAligned&NsEqVr&!OwnReceiverBusy&PEq1&VaLeNrLeVs | CheckIFrameAcknowledged(Subroutine) -> VRAssignVRPlus1(Processing) -> ClearRejectException(Processing) -> DecrementSrejectExceptionIf0(Processing) -> DLDATAIndication(SignalUpper) -> RetrieveStoredVRIFrame(Processing) -> DLDATAIndication(SignalUpper) -> VRAssignVRPlus1(Processing) -> FAssign1(Processing) -> NRAssignVR(Processing) -> RR(SignalLower) -> ClearAcknowledgePending(Processing) | Connected | 5+3:VrIFrameStored:head | -
+arm | Connected | IReceived | Command&InfoFieldLengthLeN1AndContentIsOctetAligned&OwnReceiverBusy&!PEq1&VaLeNrLeVs | CheckIFrameAcknowledged(Subroutine) -> DiscardContentsOfIFrame(Processing) | Connected | - | -
+arm | Connected | IReceived | Command&InfoFieldLengthLeN1AndContentIsOctetAligned&OwnReceiverBusy&PEq1&VaLeNrLeVs | CheckIFrameAcknowledged(Subroutine) -> DiscardContentsOfIFrame(Processing) -> FAssign1(Processing) -> NRAssignVR(Processing) -> RR(SignalLower) -> ClearAcknowledgePending(Processing) | Connected | - | -
+arm | Connected | InfoNotPermittedInFrame | !Version22 | DLERRORIndicationM(SignalUpper) -> DiscardIFrameQueue(Processing) -> EstablishDataLink(Subroutine) -> SetLayer3Initiated(Processing) | AwaitingConnection | - | -
+arm | Connected | InfoNotPermittedInFrame | Version22 | DLERRORIndicationM(SignalUpper) -> DiscardIFrameQueue(Processing) -> EstablishDataLink(Subroutine) -> SetLayer3Initiated(Processing) | AwaitingV22Connection | - | -
+arm | Connected | LMSEIZEConfirm | !AckPending | LMReleaseRequest(SignalLower) | Connected | - | -
+arm | Connected | LMSEIZEConfirm | AckPending | ClearAcknowledgePending(Processing) -> EnquiryResponseFEq0(Subroutine) -> LMReleaseRequest(SignalLower) | Connected | - | -
+arm | Connected | REJReceived | !VaLeNrLeVs&!Version22 | ClearPeerReceiverBusy(Processing) -> CheckNeedForResponse(Subroutine) -> NRErrorRecovery(Subroutine) | AwaitingConnection | - | -
+arm | Connected | REJReceived | !VaLeNrLeVs&Version22 | ClearPeerReceiverBusy(Processing) -> CheckNeedForResponse(Subroutine) -> NRErrorRecovery(Subroutine) | AwaitingV22Connection | - | -
+arm | Connected | REJReceived | VaLeNrLeVs | ClearPeerReceiverBusy(Processing) -> CheckNeedForResponse(Subroutine) -> VAAssignNR(Processing) -> StartT1(Processing) -> StopT3(Processing) -> ClearAcknowledgePending(Processing) -> SelectT1Value(Subroutine) -> InvokeRetransmission(Subroutine) | Connected | - | -
+arm | Connected | RNRReceived | !VaLeNrLeVs&!Version22 | SetPeerReceiverBusy(Processing) -> CheckNeedForResponse(Subroutine) -> NRErrorRecovery(Subroutine) | AwaitingConnection | - | -
+arm | Connected | RNRReceived | !VaLeNrLeVs&Version22 | SetPeerReceiverBusy(Processing) -> CheckNeedForResponse(Subroutine) -> NRErrorRecovery(Subroutine) | AwaitingV22Connection | - | -
+arm | Connected | RNRReceived | VaLeNrLeVs | SetPeerReceiverBusy(Processing) -> CheckNeedForResponse(Subroutine) -> CheckIFrameAcknowledged(Subroutine) | Connected | - | -
+arm | Connected | RRReceived | !VaLeNrLeVs&!Version22 | ClearPeerReceiverBusy(Processing) -> CheckNeedForResponse(Subroutine) -> NRErrorRecovery(Subroutine) | AwaitingConnection | - | -
+arm | Connected | RRReceived | !VaLeNrLeVs&Version22 | ClearPeerReceiverBusy(Processing) -> CheckNeedForResponse(Subroutine) -> NRErrorRecovery(Subroutine) | AwaitingV22Connection | - | -
+arm | Connected | RRReceived | VaLeNrLeVs | ClearPeerReceiverBusy(Processing) -> CheckNeedForResponse(Subroutine) -> CheckIFrameAcknowledged(Subroutine) | Connected | - | -
+arm | Connected | SABMEReceived | !VsEqVa | FAssignP(Processing) -> SetVersion22(Processing) -> UA(SignalLower) -> ClearExceptionConditions(Subroutine) -> DLERRORIndicationF(SignalUpper) -> DiscardIFrameQueue(Processing) -> DLCONNECTIndication(SignalUpper) -> StopT1(Processing) -> StartT3(Processing) -> VAAssign0(Processing) -> VSAssign0(Processing) -> VRAssign0(Processing) -> RCAssign0(Processing) | Connected | - | -
+arm | Connected | SABMEReceived | VsEqVa | FAssignP(Processing) -> SetVersion22(Processing) -> UA(SignalLower) -> ClearExceptionConditions(Subroutine) -> DLERRORIndicationF(SignalUpper) -> StopT1(Processing) -> StartT3(Processing) -> VAAssign0(Processing) -> VSAssign0(Processing) -> VRAssign0(Processing) -> RCAssign0(Processing) | Connected | - | -
+arm | Connected | SABMReceived | !VsEqVa | FAssignP(Processing) -> SetVersion20(Processing) -> UA(SignalLower) -> ClearExceptionConditions(Subroutine) -> DLERRORIndicationF(SignalUpper) -> DiscardIFrameQueue(Processing) -> DLCONNECTIndication(SignalUpper) -> StopT1(Processing) -> StartT3(Processing) -> VAAssign0(Processing) -> VSAssign0(Processing) -> VRAssign0(Processing) -> RCAssign0(Processing) | Connected | - | -
+arm | Connected | SABMReceived | VsEqVa | FAssignP(Processing) -> SetVersion20(Processing) -> UA(SignalLower) -> ClearExceptionConditions(Subroutine) -> DLERRORIndicationF(SignalUpper) -> StopT1(Processing) -> StartT3(Processing) -> VAAssign0(Processing) -> VSAssign0(Processing) -> VRAssign0(Processing) -> RCAssign0(Processing) | Connected | - | -
+arm | Connected | SREJReceived | !POrFEq1&VaLeNrLeVs | ClearPeerReceiverBusy(Processing) -> CheckNeedForResponse(Subroutine) -> StopT1(Processing) -> StartT3(Processing) -> SelectT1Value(Subroutine) -> PushOldIFrameNROnQueue(InternalOut) -> LMDataRequest(SignalLower) -> StopT3(Processing) -> StartT1(Processing) -> ClearAcknowledgePending(Processing) | Connected | - | -
+arm | Connected | SREJReceived | !VaLeNrLeVs&!Version22 | ClearPeerReceiverBusy(Processing) -> CheckNeedForResponse(Subroutine) -> NRErrorRecovery(Subroutine) | AwaitingConnection | - | -
+arm | Connected | SREJReceived | !VaLeNrLeVs&Version22 | ClearPeerReceiverBusy(Processing) -> CheckNeedForResponse(Subroutine) -> NRErrorRecovery(Subroutine) | AwaitingV22Connection | - | -
+arm | Connected | SREJReceived | POrFEq1&VaLeNrLeVs | ClearPeerReceiverBusy(Processing) -> CheckNeedForResponse(Subroutine) -> VAAssignNR(Processing) -> StopT1(Processing) -> StartT3(Processing) -> SelectT1Value(Subroutine) -> PushOldIFrameNROnQueue(InternalOut) -> LMDataRequest(SignalLower) -> StopT3(Processing) -> StartT1(Processing) -> ClearAcknowledgePending(Processing) | Connected | - | -
+arm | Connected | T1Expiry | - | RCAssign1(Processing) -> TransmitEnquery(Subroutine) | TimerRecovery | - | -
+arm | Connected | T3Expiry | - | RCAssign1(Processing) -> TransmitEnquery(Subroutine) | TimerRecovery | - | -
+arm | Connected | UAReceived | !Version22 | DLERRORIndicationK(SignalUpper) -> EstablishDataLink(Subroutine) -> ClearLayer3Initiated(Processing) | AwaitingConnection | - | -
+arm | Connected | UAReceived | Version22 | DLERRORIndicationK(SignalUpper) -> EstablishDataLink(Subroutine) -> ClearLayer3Initiated(Processing) | AwaitingV22Connection | - | -
+arm | Connected | UIReceived | !PEq1 | UICheck(Subroutine) | Connected | - | -
+arm | Connected | UIReceived | PEq1 | UICheck(Subroutine) -> EnquiryResponseF1(Subroutine) | Connected | - | -
+arm | Connected | UOrSFrameLengthError | !Version22 | DLERRORIndicationN(SignalUpper) -> DiscardIFrameQueue(Processing) -> EstablishDataLink(Subroutine) -> SetLayer3Initiated(Processing) | AwaitingConnection | - | -
+arm | Connected | UOrSFrameLengthError | Version22 | DLERRORIndicationN(SignalUpper) -> DiscardIFrameQueue(Processing) -> EstablishDataLink(Subroutine) -> SetLayer3Initiated(Processing) | AwaitingV22Connection | - | -
+arm | AwaitingRelease | AllOtherPrimitivesFromLowerLayer | - | - | AwaitingRelease | - | -
+arm | AwaitingRelease | AllOtherPrimitivesFromUpperLayer | - | - | AwaitingRelease | - | -
+arm | AwaitingRelease | ControlFieldError | - | DLERRORIndicationL(SignalUpper) | AwaitingRelease | - | -
+arm | AwaitingRelease | DISCReceived | - | FAssignP(Processing) -> ExpeditedUA(SignalLower) | AwaitingRelease | - | -
+arm | AwaitingRelease | DLDISCONNECTRequest | - | ExpeditedDM(SignalLower) | AwaitingRelease | - | -
+arm | AwaitingRelease | DLUNITDATARequest | - | UICommand(SignalLower) | AwaitingRelease | - | -
+arm | AwaitingRelease | DMReceived | !FEq1 | - | AwaitingRelease | - | -
+arm | AwaitingRelease | DMReceived | FEq1 | DLDISCONNECTConfirm(SignalUpper) -> StopT1(Processing) | Disconnected | - | -
+arm | AwaitingRelease | IOrSCommandReceived | !PEq1 | - | AwaitingRelease | - | -
+arm | AwaitingRelease | IOrSCommandReceived | PEq1 | DMFEq1(SignalLower) | AwaitingRelease | - | -
+arm | AwaitingRelease | InfoNotPermittedInFrame | - | DLERRORIndicationM(SignalUpper) | AwaitingRelease | - | -
+arm | AwaitingRelease | SABMEReceived | - | FAssignP(Processing) -> ExpeditedDM(SignalLower) | AwaitingRelease | - | -
+arm | AwaitingRelease | SABMReceived | - | FAssignP(Processing) -> ExpeditedDM(SignalLower) | AwaitingRelease | - | -
+arm | AwaitingRelease | T1Expiry | !RCEqN2 | RCAssignRCPlus1(Processing) -> DISCPEq1(SignalLower) -> SelectT1Value(Subroutine) -> StartT1(Processing) | AwaitingRelease | - | -
+arm | AwaitingRelease | T1Expiry | RCEqN2 | DLERRORIndicationG(SignalUpper) -> DLDISCONNECTIndication(SignalUpper) | Disconnected | - | -
+arm | AwaitingRelease | UAReceived | !FEq1 | DLERRORIndicationD(SignalUpper) | AwaitingRelease | - | -
+arm | AwaitingRelease | UAReceived | FEq1 | DLDISCONNECTConfirm(SignalUpper) -> StopT1(Processing) | Disconnected | - | -
+arm | AwaitingRelease | UIReceived | !PEq1 | UICheck(Subroutine) | AwaitingRelease | - | -
+arm | AwaitingRelease | UIReceived | PEq1 | UICheck(Subroutine) -> DMFEq1(SignalLower) | AwaitingRelease | - | -
+arm | AwaitingRelease | UOrSFrameLengthError | - | DLERRORIndicationN(SignalUpper) | AwaitingRelease | - | -
+arm | TimerRecovery | AllOtherPrimitivesFromLowerLayer | - | - | TimerRecovery | - | -
+arm | TimerRecovery | AllOtherPrimitivesFromUpperLayer | - | - | TimerRecovery | - | -
+arm | TimerRecovery | ControlFieldError | - | DLERRORIndicationL(SignalUpper) -> DiscardIFrameQueue(Processing) -> EstablishDataLink(Subroutine) -> SetLayer3Initiated(Processing) | TimerRecovery | - | -
+arm | TimerRecovery | DISCReceived | - | DiscardIFrameQueue(Processing) -> FAssignP(Processing) -> UA(SignalLower) -> DLDISCONNECTIndication(SignalUpper) -> StopT1(Processing) -> StopT3(Processing) | Disconnected | - | -
+arm | TimerRecovery | DLCONNECTRequest | - | DiscardIFrameQueue(Processing) -> EstablishDataLink(Subroutine) -> SetLayer3Initiated(Processing) | TimerRecovery | - | -
+arm | TimerRecovery | DLDATARequest | - | PushOnIFrameQueue(InternalOut) | TimerRecovery | - | -
+arm | TimerRecovery | DLDISCONNECTRequest | - | DiscardIFrameQueue(Processing) -> RCAssign0(Processing) -> DISCPEq1(SignalLower) -> StopT3(Processing) -> StartT1(Processing) | AwaitingRelease | - | -
+arm | TimerRecovery | DLFLOWOFFRequest | !OwnReceiverBusy | - | TimerRecovery | - | -
+arm | TimerRecovery | DLFLOWOFFRequest | OwnReceiverBusy | SetOwnReceiverBusy(Processing) -> RNRResponseFEq0(SignalLower) -> ClearAcknowledgePending(Processing) | TimerRecovery | - | -
+arm | TimerRecovery | DLFLOWONRequest | !OwnReceiverBusy | - | TimerRecovery | - | -
+arm | TimerRecovery | DLFLOWONRequest | OwnReceiverBusy&!T1Running | ClearOwnReceiverBusy(Processing) -> RRCommandPEq0(SignalLower) -> ClearAcknowledgePending(Processing) -> StopT3(Processing) -> StartT1(Processing) | TimerRecovery | - | -
+arm | TimerRecovery | DLFLOWONRequest | OwnReceiverBusy&T1Running | ClearOwnReceiverBusy(Processing) -> RRCommandPEq0(SignalLower) -> ClearAcknowledgePending(Processing) | TimerRecovery | - | -
+arm | TimerRecovery | DLUNITDATARequest | - | UICommand(SignalLower) | TimerRecovery | - | -
+arm | TimerRecovery | DMReceived | - | DLERRORIndicationE(SignalUpper) -> DLDISCONNECTIndication(SignalUpper) -> DiscardIFrameQueue(Processing) -> StopT1(Processing) -> StopT3(Processing) | Disconnected | - | -
+arm | TimerRecovery | FRMRReceived | - | DLERRORIndicationK(SignalUpper) -> SetVersion20(Processing) -> EstablishDataLink(Subroutine) -> ClearLayer3Initiated(Processing) | AwaitingConnection | - | -
+arm | TimerRecovery | IFramePopsOffQueue | !PeerReceiverBusy&!T1Running&!VsEqVaPlusK | NSAssignVS(Processing) -> NRAssignVR(Processing) -> PAssign0(Processing) -> ICommand(SignalLower) -> VSAssignVSPlus1(Processing) -> ClearAcknowledgePending(Processing) -> StopT3(Processing) -> StartT1(Processing) | TimerRecovery | - | -
+arm | TimerRecovery | IFramePopsOffQueue | !PeerReceiverBusy&T1Running&!VsEqVaPlusK | NSAssignVS(Processing) -> NRAssignVR(Processing) -> PAssign0(Processing) -> ICommand(SignalLower) -> VSAssignVSPlus1(Processing) -> ClearAcknowledgePending(Processing) | TimerRecovery | - | -
+arm | TimerRecovery | IFramePopsOffQueue | !PeerReceiverBusy&VsEqVaPlusK | PushIFrameOnIQueue(InternalOut) | TimerRecovery | - | -
+arm | TimerRecovery | IFramePopsOffQueue | PeerReceiverBusy | PushIFrameOnIQueue(InternalOut) | TimerRecovery | - | -
+arm | TimerRecovery | IReceived | !AckPending&Command&InfoFieldLengthLeN1AndContentIsOctetAligned&NsEqVr&!OwnReceiverBusy&!PEq1&VaLeNrLeVs | CheckIFrameAcknowledged(Subroutine) -> VRAssignVRPlus1(Processing) -> ClearRejectException(Processing) -> DecrementSrejectExceptionIf0(Processing) -> DLDATAIndication(SignalUpper) -> RetrieveStoredVRIFrame(Processing) -> DLDATAIndication(SignalUpper) -> VRAssignVRPlus1(Processing) -> SetAcknowledgePending(Processing) -> LMSeizeRequest(SignalLower) | TimerRecovery | 5+3:VrIFrameStored:head | -
+arm | TimerRecovery | IReceived | !Command | DLERRORIndicationO(SignalUpper) -> DiscardIFrame(Processing) | Connected | - | -
+arm | TimerRecovery | IReceived | AckPending&Command&InfoFieldLengthLeN1AndContentIsOctetAligned&NsEqVr&!OwnReceiverBusy&!PEq1&VaLeNrLeVs | CheckIFrameAcknowledged(Subroutine) -> VRAssignVRPlus1(Processing) -> ClearRejectException(Processing) -> DecrementSrejectExceptionIf0(Processing) -> DLDATAIndication(SignalUpper) -> RetrieveStoredVRIFrame(Processing) -> DLDATAIndication(SignalUpper) -> VRAssignVRPlus1(Processing) | TimerRecovery | 5+3:VrIFrameStored:head | -
+arm | TimerRecovery | IReceived | Command&!InfoFieldLengthLeN1AndContentIsOctetAligned | DLERRORIndicationO(SignalUpper) -> EstablishDataLink(Subroutine) -> ClearLayer3Initiated(Processing) | AwaitingConnection | - | -
+arm | TimerRecovery | IReceived | Command&InfoFieldLengthLeN1AndContentIsOctetAligned&!NsEqVr&!NsGtVrPlus1&!OwnReceiverBusy&!RejectException&SREJEnabled&!SrejectExceptionGt0&VaLeNrLeVs&VrLtNsLtVrPlusK | CheckIFrameAcknowledged(Subroutine) -> SaveContentsOfIFrame(Processing) -> NRAssignVR(Processing) -> FAssign1(Processing) -> SrejectAssignSrejectPlus1(Processing) -> SREJ(SignalLower) | TimerRecovery | - | -
+arm | TimerRecovery | IReceived | Command&InfoFieldLengthLeN1AndContentIsOctetAligned&!NsEqVr&!OwnReceiverBusy&!PEq1&RejectException&VaLeNrLeVs&VrLtNsLtVrPlusK | CheckIFrameAcknowledged(Subroutine) -> DiscardContentsOfIFrame(Processing) | TimerRecovery | - | -
+arm | TimerRecovery | IReceived | Command&InfoFieldLengthLeN1AndContentIsOctetAligned&!NsEqVr&!OwnReceiverBusy&!PEq1&VaLeNrLeVs&!VrLtNsLtVrPlusK | CheckIFrameAcknowledged(Subroutine) -> DiscardContentsOfIFrame(Processing) | TimerRecovery | - | -
+arm | TimerRecovery | IReceived | Command&InfoFieldLengthLeN1AndContentIsOctetAligned&!NsEqVr&!OwnReceiverBusy&!RejectException&!SREJEnabled&VaLeNrLeVs&VrLtNsLtVrPlusK | CheckIFrameAcknowledged(Subroutine) -> DiscardContentsOfIFrame(Processing) -> SetRejectException(Processing) -> FAssignP(Processing) -> NRAssignVR(Processing) -> REJ(SignalLower) -> SetAcknowledgePending(Processing) | TimerRecovery | - | -
+arm | TimerRecovery | IReceived | Command&InfoFieldLengthLeN1AndContentIsOctetAligned&!NsEqVr&!OwnReceiverBusy&!RejectException&SREJEnabled&SrejectExceptionGt0&VaLeNrLeVs&VrLtNsLtVrPlusK | CheckIFrameAcknowledged(Subroutine) -> SaveContentsOfIFrame(Processing) -> NRAssignVR(Processing) -> FAssign0(Processing) -> SrejectAssignSrejectPlus1(Processing) -> SREJ(SignalLower) | TimerRecovery | - | -
+arm | TimerRecovery | IReceived | Command&InfoFieldLengthLeN1AndContentIsOctetAligned&!NsEqVr&!OwnReceiverBusy&PEq1&RejectException&VaLeNrLeVs&VrLtNsLtVrPlusK | CheckIFrameAcknowledged(Subroutine) -> DiscardContentsOfIFrame(Processing) -> FAssign1(Processing) -> NRAssignVR(Processing) -> RR(SignalLower) -> ClearAcknowledgePending(Processing) | TimerRecovery | - | -
+arm | TimerRecovery | IReceived | Command&InfoFieldLengthLeN1AndContentIsOctetAligned&!NsEqVr&!OwnReceiverBusy&PEq1&VaLeNrLeVs&!VrLtNsLtVrPlusK | CheckIFrameAcknowledged(Subroutine) -> DiscardContentsOfIFrame(Processing) -> FAssign1(Processing) -> NRAssignVR(Processing) -> RR(SignalLower) -> ClearAcknowledgePending(Processing) | TimerRecovery | - | -
+arm | TimerRecovery | IReceived | Command&InfoFieldLengthLeN1AndContentIsOctetAligned&!NsEqVr&NsGtVrPlus1&!OwnReceiverBusy&!RejectException&SREJEnabled&!SrejectExceptionGt0&VaLeNrLeVs&VrLtNsLtVrPlusK | CheckIFrameAcknowledged(Subroutine) -> SaveContentsOfIFrame(Processing) -> DiscardContentsOfIFrame(Processing) -> SetRejectException(Processing) -> FAssignP(Processing) -> NRAssignVR(Processing) -> REJ(SignalLower) -> SetAcknowledgePending(Processing) | TimerRecovery | - | -
+arm | TimerRecovery | IReceived | Command&InfoFieldLengthLeN1AndContentIsOctetAligned&!VaLeNrLeVs | NRRecovery(Subroutine) | AwaitingConnection | - | -
+arm | TimerRecovery | IReceived | Command&InfoFieldLengthLeN1AndContentIsOctetAligned&NsEqVr&!OwnReceiverBusy&PEq1&VaLeNrLeVs | CheckIFrameAcknowledged(Subroutine) -> VRAssignVRPlus1(Processing) -> ClearRejectException(Processing) -> DecrementSrejectExceptionIf0(Processing) -> DLDATAIndication(SignalUpper) -> RetrieveStoredVRIFrame(Processing) -> DLDATAIndication(SignalUpper) -> VRAssignVRPlus1(Processing) -> FAssign1(Processing) -> NRAssignVR(Processing) -> RR(SignalLower) -> ClearAcknowledgePending(Processing) | TimerRecovery | 5+3:VrIFrameStored:head | -
+arm | TimerRecovery | IReceived | Command&InfoFieldLengthLeN1AndContentIsOctetAligned&OwnReceiverBusy&!PEq1&VaLeNrLeVs | CheckIFrameAcknowledged(Subroutine) -> DiscardContentsOfIFrame(Processing) | TimerRecovery | - | -
+arm | TimerRecovery | IReceived | Command&InfoFieldLengthLeN1AndContentIsOctetAligned&OwnReceiverBusy&PEq1&VaLeNrLeVs | CheckIFrameAcknowledged(Subroutine) -> DiscardContentsOfIFrame(Processing) -> FAssign1(Processing) -> NRAssignVR(Processing) -> RNR(SignalLower) -> ClearAcknowledgePending(Processing) | TimerRecovery | - | -
+arm | TimerRecovery | InfoNotPermittedInFrame | - | DLERRORIndicationM(SignalUpper) -> DiscardIFrameQueue(Processing) -> EstablishDataLink(Subroutine) -> SetLayer3Initiated(Processing) | TimerRecovery | - | -
+arm | TimerRecovery | LMSEIZEConfirm | !AckPending | LMReleaseRequest(SignalLower) | TimerRecovery | - | -
+arm | TimerRecovery | LMSEIZEConfirm | AckPending | ClearAcknowledgePending(Processing) -> EnquiryResponseFEq0(Subroutine) -> LMReleaseRequest(SignalLower) | TimerRecovery | - | -
+arm | TimerRecovery | REJReceived | !CommandAndPEq1&!ResponseAndFEq1&!VaLeNrLeVs&!Version22 | ClearPeerReceiverBusy(Processing) -> NRRecovery(Subroutine) | AwaitingConnection | - | -
+arm | TimerRecovery | REJReceived | !CommandAndPEq1&!ResponseAndFEq1&!VaLeNrLeVs&Version22 | ClearPeerReceiverBusy(Processing) -> NRRecovery(Subroutine) | AwaitingV22Connection | - | -
+arm | TimerRecovery | REJReceived | !CommandAndPEq1&!ResponseAndFEq1&VaLeNrLeVs&!VsEqNr | ClearPeerReceiverBusy(Processing) -> VAAssignNR(Processing) -> InvokeRetransmission(Subroutine) -> StopT3(Processing) -> StartT1(Processing) -> ClearAcknowledgePending(Processing) | TimerRecovery | - | -
+arm | TimerRecovery | REJReceived | !CommandAndPEq1&!ResponseAndFEq1&VaLeNrLeVs&VsEqNr | ClearPeerReceiverBusy(Processing) -> VAAssignNR(Processing) | TimerRecovery | - | -
+arm | TimerRecovery | REJReceived | CommandAndPEq1&!ResponseAndFEq1&!VaLeNrLeVs&!Version22 | ClearPeerReceiverBusy(Processing) -> EnquiryResponseF1(Subroutine) -> NRRecovery(Subroutine) | AwaitingConnection | - | -
+arm | TimerRecovery | REJReceived | CommandAndPEq1&!ResponseAndFEq1&!VaLeNrLeVs&Version22 | ClearPeerReceiverBusy(Processing) -> EnquiryResponseF1(Subroutine) -> NRRecovery(Subroutine) | AwaitingV22Connection | - | -
+arm | TimerRecovery | REJReceived | CommandAndPEq1&!ResponseAndFEq1&VaLeNrLeVs&!VsEqNr | ClearPeerReceiverBusy(Processing) -> EnquiryResponseF1(Subroutine) -> VAAssignNR(Processing) -> InvokeRetransmission(Subroutine) -> StopT3(Processing) -> StartT1(Processing) -> ClearAcknowledgePending(Processing) | TimerRecovery | - | -
+arm | TimerRecovery | REJReceived | CommandAndPEq1&!ResponseAndFEq1&VaLeNrLeVs&VsEqNr | ClearPeerReceiverBusy(Processing) -> EnquiryResponseF1(Subroutine) -> VAAssignNR(Processing) | TimerRecovery | - | -
+arm | TimerRecovery | REJReceived | ResponseAndFEq1&!VaLeNrLeVs&!Version22 | ClearPeerReceiverBusy(Processing) -> StopT1(Processing) -> SelectT1Value(Subroutine) -> NRRecovery(Subroutine) | AwaitingConnection | - | -
+arm | TimerRecovery | REJReceived | ResponseAndFEq1&!VaLeNrLeVs&Version22 | ClearPeerReceiverBusy(Processing) -> StopT1(Processing) -> SelectT1Value(Subroutine) -> NRRecovery(Subroutine) | AwaitingV22Connection | - | -
+arm | TimerRecovery | REJReceived | ResponseAndFEq1&VaLeNrLeVs&!VsEqNr | ClearPeerReceiverBusy(Processing) -> StopT1(Processing) -> SelectT1Value(Subroutine) -> VAAssignNR(Processing) -> InvokeRetransmission(Subroutine) -> StopT3(Processing) -> StartT1(Processing) -> ClearAcknowledgePending(Processing) | TimerRecovery | - | -
+arm | TimerRecovery | REJReceived | ResponseAndFEq1&VaLeNrLeVs&VsEqNr | ClearPeerReceiverBusy(Processing) -> StopT1(Processing) -> SelectT1Value(Subroutine) -> VAAssignNR(Processing) -> StartT3(Processing) -> RCAssign0(Processing) | Connected | - | -
+arm | TimerRecovery | RNRReceived | !CommandAndPEq1&!ResponseAndFEq1&!VaLeNrLeVs&!Version22 | SetPeerReceiverBusy(Processing) -> NRRecovery(Subroutine) | AwaitingConnection | - | -
+arm | TimerRecovery | RNRReceived | !CommandAndPEq1&!ResponseAndFEq1&!VaLeNrLeVs&Version22 | SetPeerReceiverBusy(Processing) -> NRRecovery(Subroutine) | AwaitingV22Connection | - | -
+arm | TimerRecovery | RNRReceived | !CommandAndPEq1&!ResponseAndFEq1&VaLeNrLeVs | SetPeerReceiverBusy(Processing) -> VAAssignNR(Processing) | TimerRecovery | - | -
+arm | TimerRecovery | RNRReceived | CommandAndPEq1&!ResponseAndFEq1&!VaLeNrLeVs&!Version22 | SetPeerReceiverBusy(Processing) -> EnquiryResponseF1(Subroutine) -> NRRecovery(Subroutine) | AwaitingConnection | - | -
+arm | TimerRecovery | RNRReceived | CommandAndPEq1&!ResponseAndFEq1&!VaLeNrLeVs&Version22 | SetPeerReceiverBusy(Processing) -> EnquiryResponseF1(Subroutine) -> NRRecovery(Subroutine) | AwaitingV22Connection | - | -
+arm | TimerRecovery | RNRReceived | CommandAndPEq1&!ResponseAndFEq1&VaLeNrLeVs | SetPeerReceiverBusy(Processing) -> EnquiryResponseF1(Subroutine) -> VAAssignNR(Processing) | TimerRecovery | - | -
+arm | TimerRecovery | RNRReceived | ResponseAndFEq1&!VaLeNrLeVs&!Version22 | SetPeerReceiverBusy(Processing) -> StopT1(Processing) -> SelectT1Value(Subroutine) -> NRRecovery(Subroutine) | AwaitingConnection | - | -
+arm | TimerRecovery | RNRReceived | ResponseAndFEq1&!VaLeNrLeVs&Version22 | SetPeerReceiverBusy(Processing) -> StopT1(Processing) -> SelectT1Value(Subroutine) -> NRRecovery(Subroutine) | AwaitingV22Connection | - | -
+arm | TimerRecovery | RNRReceived | ResponseAndFEq1&VaLeNrLeVs&!VsEqNr | SetPeerReceiverBusy(Processing) -> StopT1(Processing) -> SelectT1Value(Subroutine) -> VAAssignNR(Processing) -> InvokeRetransmission(Subroutine) -> StopT3(Processing) -> StartT1(Processing) -> SetAcknowledgePending(Processing) | TimerRecovery | - | -
+arm | TimerRecovery | RNRReceived | ResponseAndFEq1&VaLeNrLeVs&VsEqNr | SetPeerReceiverBusy(Processing) -> StopT1(Processing) -> SelectT1Value(Subroutine) -> VAAssignNR(Processing) -> StartT3(Processing) -> RCAssign0(Processing) | Connected | - | -
+arm | TimerRecovery | RRReceived | !CommandAndPEq1&!ResponseAndFEq1&!VaLeNrLeVs&!Version22 | ClearPeerReceiverBusy(Processing) -> NRRecovery(Subroutine) | AwaitingConnection | - | -
+arm | TimerRecovery | RRReceived | !CommandAndPEq1&!ResponseAndFEq1&!VaLeNrLeVs&Version22 | ClearPeerReceiverBusy(Processing) -> NRRecovery(Subroutine) | AwaitingV22Connection | - | -
+arm | TimerRecovery | RRReceived | !CommandAndPEq1&!ResponseAndFEq1&VaLeNrLeVs | ClearPeerReceiverBusy(Processing) -> VAAssignNR(Processing) | TimerRecovery | - | -
+arm | TimerRecovery | RRReceived | CommandAndPEq1&!ResponseAndFEq1&!VaLeNrLeVs&!Version22 | ClearPeerReceiverBusy(Processing) -> EnquiryResponseF1(Subroutine) -> NRRecovery(Subroutine) | AwaitingConnection | - | -
+arm | TimerRecovery | RRReceived | CommandAndPEq1&!ResponseAndFEq1&!VaLeNrLeVs&Version22 | ClearPeerReceiverBusy(Processing) -> EnquiryResponseF1(Subroutine) -> NRRecovery(Subroutine) | AwaitingV22Connection | - | -
+arm | TimerRecovery | RRReceived | CommandAndPEq1&!ResponseAndFEq1&VaLeNrLeVs | ClearPeerReceiverBusy(Processing) -> EnquiryResponseF1(Subroutine) -> VAAssignNR(Processing) | TimerRecovery | - | -
+arm | TimerRecovery | RRReceived | ResponseAndFEq1&!VaLeNrLeVs&!Version22 | ClearPeerReceiverBusy(Processing) -> StopT1(Processing) -> SelectT1Value(Subroutine) -> NRRecovery(Subroutine) | AwaitingConnection | - | -
+arm | TimerRecovery | RRReceived | ResponseAndFEq1&!VaLeNrLeVs&Version22 | ClearPeerReceiverBusy(Processing) -> StopT1(Processing) -> SelectT1Value(Subroutine) -> NRRecovery(Subroutine) | AwaitingV22Connection | - | -
+arm | TimerRecovery | RRReceived | ResponseAndFEq1&VaLeNrLeVs&!VsEqNr | ClearPeerReceiverBusy(Processing) -> StopT1(Processing) -> SelectT1Value(Subroutine) -> VAAssignNR(Processing) -> InvokeRetransmission(Subroutine) -> StopT3(Processing) -> StartT1(Processing) -> SetAcknowledgePending(Processing) | TimerRecovery | - | -
+arm | TimerRecovery | RRReceived | ResponseAndFEq1&VaLeNrLeVs&VsEqNr | ClearPeerReceiverBusy(Processing) -> StopT1(Processing) -> SelectT1Value(Subroutine) -> VAAssignNR(Processing) -> StartT3(Processing) -> RCAssign0(Processing) | Connected | - | -
+arm | TimerRecovery | SABMEReceived | !VsEqVa | FAssignP(Processing) -> SetVersion22(Processing) -> UA(SignalLower) -> ClearExceptionConditions(Subroutine) -> DLERRORIndicationF(SignalUpper) -> DiscardIFrameQueue(Processing) -> DLCONNECTIndication(SignalUpper) -> StopT1(Processing) -> StopT3(Processing) -> VSAssign0(Processing) -> VAAssign0(Processing) -> VRAssign0(Processing) | Connected | - | -
+arm | TimerRecovery | SABMEReceived | VsEqVa | FAssignP(Processing) -> SetVersion22(Processing) -> UA(SignalLower) -> ClearExceptionConditions(Subroutine) -> DLERRORIndicationF(SignalUpper) -> StopT1(Processing) -> StopT3(Processing) -> VSAssign0(Processing) -> VAAssign0(Processing) -> VRAssign0(Processing) | Connected | - | -
+arm | TimerRecovery | SABMReceived | !VsEqVa | FAssignP(Processing) -> SetVersion20(Processing) -> UA(SignalLower) -> ClearExceptionConditions(Subroutine) -> DLERRORIndicationF(SignalUpper) -> DiscardIFrameQueue(Processing) -> DLCONNECTIndication(SignalUpper) -> StopT1(Processing) -> StopT3(Processing) -> VSAssign0(Processing) -> VAAssign0(Processing) -> VRAssign0(Processing) | Connected | - | -
+arm | TimerRecovery | SABMReceived | VsEqVa | FAssignP(Processing) -> SetVersion20(Processing) -> UA(SignalLower) -> ClearExceptionConditions(Subroutine) -> DLERRORIndicationF(SignalUpper) -> StopT1(Processing) -> StopT3(Processing) -> VSAssign0(Processing) -> VAAssign0(Processing) -> VRAssign0(Processing) | Connected | - | -
+arm | TimerRecovery | SREJReceived | !FEq1&Response&VaLeNrLeVs&!VsEqVa | ClearPeerReceiverBusy(Processing) -> StopT1(Processing) -> SelectT1Value(Subroutine) -> PushOldIFrameNROnQueue(InternalOut) -> LMDataRequest(SignalLower) -> StopT3(Processing) -> StartT1(Processing) -> ClearAcknowledgePending(Processing) | TimerRecovery | - | -
+arm | TimerRecovery | SREJReceived | !FEq1&Response&VaLeNrLeVs&VsEqVa | ClearPeerReceiverBusy(Processing) -> StopT1(Processing) -> SelectT1Value(Subroutine) -> StartT3(Processing) -> RCAssign0(Processing) | Connected | - | -
+arm | TimerRecovery | SREJReceived | !PEq1&!Response&VaLeNrLeVs&!VsEqVa | ClearPeerReceiverBusy(Processing) -> PushOldIFrameNROnQueue(InternalOut) -> LMDataRequest(SignalLower) -> StopT3(Processing) -> StartT1(Processing) -> ClearAcknowledgePending(Processing) | TimerRecovery | - | -
+arm | TimerRecovery | SREJReceived | !PEq1&!Response&VaLeNrLeVs&VsEqVa | ClearPeerReceiverBusy(Processing) | TimerRecovery | - | -
+arm | TimerRecovery | SREJReceived | !Response&!VaLeNrLeVs&!Version22 | ClearPeerReceiverBusy(Processing) -> NRRecovery(Subroutine) | AwaitingConnection | - | -
+arm | TimerRecovery | SREJReceived | !Response&!VaLeNrLeVs&Version22 | ClearPeerReceiverBusy(Processing) -> NRRecovery(Subroutine) | AwaitingV22Connection | - | -
+arm | TimerRecovery | SREJReceived | FEq1&Response&VaLeNrLeVs&!VsEqNr | ClearPeerReceiverBusy(Processing) -> StopT1(Processing) -> SelectT1Value(Subroutine) -> VAAssignNR(Processing) -> CheckIFrameAcknowledged(Subroutine) -> PushOldIFrameNROnQueue(InternalOut) -> LMDataRequest(SignalLower) -> StopT3(Processing) -> StartT1(Processing) -> ClearAcknowledgePending(Processing) | TimerRecovery | - | -
+arm | TimerRecovery | SREJReceived | FEq1&Response&VaLeNrLeVs&VsEqNr | ClearPeerReceiverBusy(Processing) -> StopT1(Processing) -> SelectT1Value(Subroutine) -> VAAssignNR(Processing) -> CheckIFrameAcknowledged(Subroutine) -> StartT3(Processing) -> RCAssign0(Processing) | Connected | - | -
+arm | TimerRecovery | SREJReceived | PEq1&!Response&VaLeNrLeVs&!VsEqNr | ClearPeerReceiverBusy(Processing) -> VAAssignNR(Processing) -> CheckIFrameAcknowledged(Subroutine) -> PushOldIFrameNROnQueue(InternalOut) -> LMDataRequest(SignalLower) -> StopT3(Processing) -> StartT1(Processing) -> ClearAcknowledgePending(Processing) | TimerRecovery | - | -
+arm | TimerRecovery | SREJReceived | PEq1&!Response&VaLeNrLeVs&VsEqNr | ClearPeerReceiverBusy(Processing) -> VAAssignNR(Processing) -> CheckIFrameAcknowledged(Subroutine) | TimerRecovery | - | -
+arm | TimerRecovery | SREJReceived | Response&!VaLeNrLeVs&!Version22 | ClearPeerReceiverBusy(Processing) -> StopT1(Processing) -> SelectT1Value(Subroutine) -> NRRecovery(Subroutine) | AwaitingConnection | - | -
+arm | TimerRecovery | SREJReceived | Response&!VaLeNrLeVs&Version22 | ClearPeerReceiverBusy(Processing) -> StopT1(Processing) -> SelectT1Value(Subroutine) -> NRRecovery(Subroutine) | AwaitingV22Connection | - | -
+arm | TimerRecovery | T1Expiry | !PeerReceiverBusy&RCEqN2&VsEqVa | DLERRORIndicationT(SignalUpper) -> DLDISCONNECTIndication(SignalUpper) -> DiscardIFrameQueue(Processing) -> DMResponseFEq0(SignalLower) | Disconnected | - | -
+arm | TimerRecovery | T1Expiry | !RCEqN2 | TransmitEnquiry(Subroutine) -> RCAssignRCPlus1(Processing) | TimerRecovery | - | -
+arm | TimerRecovery | T1Expiry | PeerReceiverBusy&RCEqN2&VsEqVa | DLERRORIndicationU(SignalUpper) -> DLDISCONNECTIndication(SignalUpper) -> DiscardIFrameQueue(Processing) -> DMResponseFEq0(SignalLower) | Disconnected | - | -
+arm | TimerRecovery | T1Expiry | RCEqN2&!VsEqVa | DLERRORIndicationI(SignalUpper) -> DLDISCONNECTIndication(SignalUpper) -> DiscardIFrameQueue(Processing) -> DMResponseFEq0(SignalLower) | Disconnected | - | -
+arm | TimerRecovery | UAReceived | - | DLERRORIndicationN(SignalUpper) -> EstablishDataLink(Subroutine) -> ClearLayer3Initiated(Processing) | AwaitingConnection | - | -
+arm | TimerRecovery | UIReceived | !PEq1 | UICheck(Subroutine) | TimerRecovery | - | -
+arm | TimerRecovery | UIReceived | PEq1 | UICheck(Subroutine) -> EnquiryResponseF1(Subroutine) | TimerRecovery | - | -
+arm | TimerRecovery | UOrSFrameLengthError | - | DLERRORIndicationN(SignalUpper) -> DiscardIFrameQueue(Processing) -> EstablishDataLink(Subroutine) -> SetLayer3Initiated(Processing) | TimerRecovery | - | -
+arm | Ready | MDLNEGOTIATERequest | - | InitiateClassesOfProceduresNegotiation(Subroutine) -> InitiateOptionalFunctionsNegotiation(Subroutine) -> InitiateN1Negotiation(Subroutine) -> InitiateWindowNegotiation(Subroutine) -> InitiateRetryNegotiation(Subroutine) -> InitiateT1Negotiation(Subroutine) -> AVAssign0(Processing) -> PAssign1(Processing) -> StartTM201(Processing) -> XIDCommand(SignalLower) | Negotiating | - | -
+arm | Ready | XIDCommandReceived | !PEq1 | MDLERRORIndicateA(SignalUpper) | Ready | - | -
+arm | Ready | XIDCommandReceived | PEq1 | ClassesOfProceduresNegotiationResponse(Subroutine) -> OptionalFunctionsNegotiationResponse(Subroutine) -> N1NegotiationResponse(Subroutine) -> WindowNegotiationResponse(Subroutine) -> RetryNegotiationResponse(Subroutine) -> T1NegotiationResponse(Subroutine) -> PAssign1(Processing) -> XIDResponse(SignalLower) | Ready | - | -
+arm | Ready | XIDResponseReceived | - | MDLERRORIndicateB(SignalUpper) | Ready | - | -
+saves | Negotiating | MDLNEGOTIATERequest | - | - | - | - | -
+saves | Negotiating | XIDCommandReceived | - | - | - | - | -
+arm | Negotiating | FRMRResponseReceived | !XIDRejected | - | Ready | - | -
+arm | Negotiating | FRMRResponseReceived | XIDRejected | SetSegmentorOff(Processing) -> SetVersion20Defaults(Processing) -> MDLERRORIndicateE(SignalUpper) | Ready | - | -
+arm | Negotiating | TM201Expiry | !ACGtNM201 | RCAssignRCPlus1(Processing) -> RetransmitXIDCommand(SignalLower) -> StartTM201(Processing) | Ready | - | -
+arm | Negotiating | TM201Expiry | ACGtNM201 | RCAssignRCPlus1(Processing) -> MDLERRORIndicateC(SignalUpper) | Ready | - | -
+arm | Negotiating | XIDResponseReceived | !FEq1 | MDLERRORIndicateD(SignalUpper) | Negotiating | - | -
+arm | Negotiating | XIDResponseReceived | FEq1 | CompleteClassesOfProceduresNegotiation(Subroutine) -> CompleteOptionalFunctionsNegotiation(Subroutine) -> CompleteN1Negotiation(Subroutine) -> CompleteWindowNegotiation(Subroutine) -> CompleteRetryNegotiation(Subroutine) -> CompleteT1Negotiation(Subroutine) -> StopTM201(Processing) -> MDLNEGOTIATEConfirm(SignalUpper) | Ready | - | -
+subroutine | DataLink_Subroutines | Set_Version_2_2 | - | SetHalfDuplex(Processing) -> SetSelectiveReject(Processing) -> ModuloAssign128(Processing) -> N1Assign2048(Processing) -> KAssign32(Processing) -> T2Assign3000(Processing) -> N2Assign10(Processing) | - | - | -
+subroutine | DataLink_Subroutines | UI_Check | Command&InfoFieldLengthLeN1AndContentIsOctetAligned | DLUNITDATAIndication(SignalUpper) | - | - | -
+subroutine | DataLink_Subroutines | UI_Check | Command&!InfoFieldLengthLeN1AndContentIsOctetAligned | DLERRORIndicationK(SignalUpper) | - | - | -
+subroutine | DataLink_Subroutines | UI_Check | !Command | DLERRORIndicationQ(SignalUpper) | - | - | -
+subroutine | DataLink_Subroutines | Select_T1 | RCEq0 | SRTAssign7SRT8PlusT18RemainingTimeOnT1WhenLastStopped8(Processing) -> NextT1Assign2TimesSRT(Processing) | - | - | -
+subroutine | DataLink_Subroutines | Select_T1 | !RCEq0&T1Expired | NextT1AssignRCTimes025PlusSRTTimes2(Processing) | - | - | -
+subroutine | DataLink_Subroutines | Select_T1 | !RCEq0&!T1Expired | - | - | - | -
+subroutine | DataLink_Subroutines | Set_Version_2_0 | - | SetHalfDuplex(Processing) -> SetImplicitReject(Processing) -> ModuloAssign8(Processing) -> N1Assign2048(Processing) -> KAssign8(Processing) -> T2Assign3000(Processing) -> N2Assign10(Processing) | - | - | -
+subroutine | DataLink_Subroutines | Check_Need_for_Response | CommandAndPEq1 | EnquiryResponseF1(Subroutine) | - | - | -
+subroutine | DataLink_Subroutines | Check_Need_for_Response | !CommandAndPEq1&ResponseAndFEq1 | DLERRORIndicationA(SignalUpper) | - | - | -
+subroutine | DataLink_Subroutines | Check_Need_for_Response | !CommandAndPEq1&!ResponseAndFEq1 | - | - | - | -
+subroutine | DataLink_Subroutines | Establish_Extended_Data_Link | Mod128 | ClearExceptionConditions(Processing) -> RCAssign1(Processing) -> PAssign1(Processing) -> SABME(SignalLower) -> StopT3(Processing) -> StartT1(Processing) | - | - | -
+subroutine | DataLink_Subroutines | Establish_Extended_Data_Link | !Mod128 | ClearExceptionConditions(Processing) -> RCAssign1(Processing) -> PAssign1(Processing) -> SABM(SignalLower) -> StopT3(Processing) -> StartT1(Processing) | - | - | -
+subroutine | DataLink_Subroutines | Establish_Data_Link | Mod128 | ClearExceptionConditions(Processing) -> RCAssign1(Processing) -> PAssign1(Processing) -> SABME(SignalLower) -> StopT3(Processing) -> StartT1(Processing) | - | - | -
+subroutine | DataLink_Subroutines | Establish_Data_Link | !Mod128 | ClearExceptionConditions(Processing) -> RCAssign1(Processing) -> PAssign1(Processing) -> SABM(SignalLower) -> StopT3(Processing) -> StartT1(Processing) | - | - | -
+subroutine | DataLink_Subroutines | Invoke_Retransmission | - | Backtrack(Processing) -> XAssignVS(Processing) -> VSAssignNR(Processing) -> PushOldIFrameOntoQueue(InternalOut) -> VSAssignVSPlus1(Processing) | - | 3+2:!VsEqX:tail | -
+subroutine | DataLink_Subroutines | Check_I_Frame_Acknowledged | PeerReceiverBusy&T1Running | VAAssignNR(Processing) -> StopT3(Processing) | - | - | -
+subroutine | DataLink_Subroutines | Check_I_Frame_Acknowledged | PeerReceiverBusy&!T1Running | VAAssignNR(Processing) -> StopT3(Processing) -> StartT1(Processing) | - | - | -
+subroutine | DataLink_Subroutines | Check_I_Frame_Acknowledged | NrEqVs&!PeerReceiverBusy | VAAssignNR(Processing) -> StopT1(Processing) -> StartT3(Processing) -> SelectT1Value(Subroutine) | - | - | -
+subroutine | DataLink_Subroutines | Check_I_Frame_Acknowledged | NrEqVa&!NrEqVs&!PeerReceiverBusy | - | - | - | -
+subroutine | DataLink_Subroutines | Check_I_Frame_Acknowledged | !NrEqVa&!NrEqVs&!PeerReceiverBusy | VAAssignNR(Processing) -> StartT1(Processing) | - | - | -
+subroutine | DataLink_Subroutines | Clear_Exception_Conditions | - | ClearPeerReceiverBusy(Processing) -> ClearOwnReceiverBusy(Processing) -> ClearRejectCondition(Processing) -> ClearSrejectCondition(Processing) -> ClearAcknowledgePending(Processing) -> DiscardIQueueEntries(Processing) | - | - | -
+subroutine | DataLink_Subroutines | N_r_Error_Recovery | - | DLERRORIndicationJ(SignalUpper) -> EstablishDataLink(Subroutine) -> ClearLayer3Initiated(Processing) | - | - | -
+subroutine | DataLink_Subroutines | Transmit_Enquiry | OwnReceiverBusy | PAssign1(Processing) -> NRAssignVR(Processing) -> RNRCommand(SignalLower) -> ClearAcknowledgePending(Processing) -> StartT1(Processing) | - | - | -
+subroutine | DataLink_Subroutines | Transmit_Enquiry | !OwnReceiverBusy | PAssign1(Processing) -> NRAssignVR(Processing) -> RRCommand(SignalLower) -> ClearAcknowledgePending(Processing) -> StartT1(Processing) | - | - | -
+subroutine | DataLink_Subroutines | Enquiry_Response | FEq1AndFrameEqRROrFrameEqRNROrFrameEqI&OwnReceiverBusy | NRAssignVR(Processing) -> RNRResponse(SignalLower) -> ClearAcknowledgePending(Processing) | - | - | -
+subroutine | DataLink_Subroutines | Enquiry_Response | FEq1AndFrameEqRROrFrameEqRNROrFrameEqI&Mod8&OutOfSequenceFramesInReceiveBuffer&!OwnReceiverBusy&SREJEnabled | NRAssignVR(Processing) -> DLERRORIndicationAdd(SignalUpper) -> SREJ(SignalLower) -> RRResponse(SignalLower) -> ClearAcknowledgePending(Processing) | - | - | -
+subroutine | DataLink_Subroutines | Enquiry_Response | FEq1AndFrameEqRROrFrameEqRNROrFrameEqI&Mod8&!OutOfSequenceFramesInReceiveBuffer&!OwnReceiverBusy&SREJEnabled | NRAssignVR(Processing) -> DLERRORIndicationAdd(SignalUpper) -> RRResponse(SignalLower) -> ClearAcknowledgePending(Processing) | - | - | -
+subroutine | DataLink_Subroutines | Enquiry_Response | FEq1AndFrameEqRROrFrameEqRNROrFrameEqI&!Mod8&OutOfSequenceFramesInReceiveBuffer&!OwnReceiverBusy&SREJEnabled | NRAssignVR(Processing) -> SREJ(SignalLower) -> RRResponse(SignalLower) -> ClearAcknowledgePending(Processing) | - | - | -
+subroutine | DataLink_Subroutines | Enquiry_Response | FEq1AndFrameEqRROrFrameEqRNROrFrameEqI&!Mod8&!OutOfSequenceFramesInReceiveBuffer&!OwnReceiverBusy&SREJEnabled | NRAssignVR(Processing) -> RRResponse(SignalLower) -> ClearAcknowledgePending(Processing) | - | - | -
+subroutine | DataLink_Subroutines | Enquiry_Response | FEq1AndFrameEqRROrFrameEqRNROrFrameEqI&!OwnReceiverBusy&!SREJEnabled | NRAssignVR(Processing) -> RRResponse(SignalLower) -> ClearAcknowledgePending(Processing) | - | - | -
+subroutine | DataLink_Subroutines | Enquiry_Response | !FEq1AndFrameEqRROrFrameEqRNROrFrameEqI | NRAssignVR(Processing) -> RRResponse(SignalLower) -> ClearAcknowledgePending(Processing) | - | - | -
+[watched]
+subroutine | ManagementDataLink_ClassesOfProceduresNegotiationSubroutines | Initiate_COP_Negotiation | COPNegotiationRequested | SetFullOrHalfDuplex(Processing) -> AddReceiveCOPParameterFieldToXIDCommand(Processing) | - | - | -
+subroutine | ManagementDataLink_ClassesOfProceduresNegotiationSubroutines | Initiate_COP_Negotiation | !COPNegotiationRequested | - | - | - | -
+subroutine | ManagementDataLink_ClassesOfProceduresNegotiationSubroutines | COP_Negotiation_Response | COPParameterFieldPresent&FullDuplexAcceptable | SetFullDuplex(Processing) -> AddReceiveCOPParameterFieldToXIDResponse(Processing) | - | - | -
+subroutine | ManagementDataLink_ClassesOfProceduresNegotiationSubroutines | COP_Negotiation_Response | COPParameterFieldPresent&!FullDuplexAcceptable | SetHalfDuplex(Processing) -> AddReceiveCOPParameterFieldToXIDResponse(Processing) | - | - | -
+subroutine | ManagementDataLink_ClassesOfProceduresNegotiationSubroutines | COP_Negotiation_Response | !COPParameterFieldPresent | - | - | - | -
+subroutine | ManagementDataLink_ClassesOfProceduresNegotiationSubroutines | Complete_COP_Negotiation | COPParameterFieldPresent&FullDuplexAcceptable | SetFullDuplex(Processing) | - | - | -
+subroutine | ManagementDataLink_ClassesOfProceduresNegotiationSubroutines | Complete_COP_Negotiation | COPParameterFieldPresent&!FullDuplexAcceptable | SetHalfDuplex(Processing) | - | - | -
+subroutine | ManagementDataLink_ClassesOfProceduresNegotiationSubroutines | Complete_COP_Negotiation | !COPParameterFieldPresent | - | - | - | -
+subroutine | ManagementDataLink_OptionalFunctionsSubroutines | Initiate_OF_Negotiation | OFNegotiationRequested | SelectRequiredFunctions(Processing) -> AddReceiveOFParameterFieldToXIDCommand(Processing) | - | - | -
+subroutine | ManagementDataLink_OptionalFunctionsSubroutines | Initiate_OF_Negotiation | !OFNegotiationRequested | - | - | - | -
+subroutine | ManagementDataLink_OptionalFunctionsSubroutines | OF_Negotiation_Response | Modulo128Acceptable&OFParameterFieldPresent&SREJOrREJAcceptable | SetExtended(Processing) -> SetSelectiveRejectReject(Processing) -> AddReceiveOFParameterFieldToXIDResponse(Processing) | - | - | -
+subroutine | ManagementDataLink_OptionalFunctionsSubroutines | OF_Negotiation_Response | Modulo128Acceptable&OFParameterFieldPresent&SREJAcceptable&!SREJOrREJAcceptable | SetExtended(Processing) -> SetSelectiveReject(Processing) -> AddReceiveOFParameterFieldToXIDResponse(Processing) | - | - | -
+subroutine | ManagementDataLink_OptionalFunctionsSubroutines | OF_Negotiation_Response | Modulo128Acceptable&OFParameterFieldPresent&!SREJAcceptable&!SREJOrREJAcceptable | SetExtended(Processing) -> SetImplicitReject(Processing) -> AddReceiveOFParameterFieldToXIDResponse(Processing) | - | - | -
+subroutine | ManagementDataLink_OptionalFunctionsSubroutines | OF_Negotiation_Response | !Modulo128Acceptable&OFParameterFieldPresent&SREJOrREJAcceptable | SetNormal(Processing) -> SetSelectiveRejectReject(Processing) -> AddReceiveOFParameterFieldToXIDResponse(Processing) | - | - | -
+subroutine | ManagementDataLink_OptionalFunctionsSubroutines | OF_Negotiation_Response | !Modulo128Acceptable&OFParameterFieldPresent&SREJAcceptable&!SREJOrREJAcceptable | SetNormal(Processing) -> SetSelectiveReject(Processing) -> AddReceiveOFParameterFieldToXIDResponse(Processing) | - | - | -
+subroutine | ManagementDataLink_OptionalFunctionsSubroutines | OF_Negotiation_Response | !Modulo128Acceptable&OFParameterFieldPresent&!SREJAcceptable&!SREJOrREJAcceptable | SetNormal(Processing) -> SetImplicitReject(Processing) -> AddReceiveOFParameterFieldToXIDResponse(Processing) | - | - | -
+subroutine | ManagementDataLink_OptionalFunctionsSubroutines | OF_Negotiation_Response | !OFParameterFieldPresent | - | - | - | -
+subroutine | ManagementDataLink_OptionalFunctionsSubroutines | Complete_OF_Negotiation | Modulo128Acceptable&OFParameterFieldPresent&SREJOrREJAcceptable | SetExtended(Processing) -> SetSelectiveRejectReject(Processing) | - | - | -
+subroutine | ManagementDataLink_OptionalFunctionsSubroutines | Complete_OF_Negotiation | Modulo128Acceptable&OFParameterFieldPresent&SREJAcceptable&!SREJOrREJAcceptable | SetExtended(Processing) -> SetSelectiveReject(Processing) | - | - | -
+subroutine | ManagementDataLink_OptionalFunctionsSubroutines | Complete_OF_Negotiation | Modulo128Acceptable&OFParameterFieldPresent&!SREJAcceptable&!SREJOrREJAcceptable | SetExtended(Processing) -> SetImplicitReject(Processing) | - | - | -
+subroutine | ManagementDataLink_OptionalFunctionsSubroutines | Complete_OF_Negotiation | !Modulo128Acceptable&OFParameterFieldPresent&SREJOrREJAcceptable | SetNormal(Processing) -> SetSelectiveRejectReject(Processing) | - | - | -
+subroutine | ManagementDataLink_OptionalFunctionsSubroutines | Complete_OF_Negotiation | !Modulo128Acceptable&OFParameterFieldPresent&SREJAcceptable&!SREJOrREJAcceptable | SetNormal(Processing) -> SetSelectiveReject(Processing) | - | - | -
+subroutine | ManagementDataLink_OptionalFunctionsSubroutines | Complete_OF_Negotiation | !Modulo128Acceptable&OFParameterFieldPresent&!SREJAcceptable&!SREJOrREJAcceptable | SetNormal(Processing) -> SetImplicitReject(Processing) | - | - | -
+subroutine | ManagementDataLink_OptionalFunctionsSubroutines | Complete_OF_Negotiation | !OFParameterFieldPresent | - | - | - | -
+subroutine | ManagementDataLink_N1NegotiationSubroutines | Initiate_N1_Notification | N1NotificationRequested | AddReceiveN1ParameterFieldToXIDCommand(Processing) | - | - | -
+subroutine | ManagementDataLink_N1NegotiationSubroutines | Initiate_N1_Notification | !N1NotificationRequested | - | - | - | -
+subroutine | ManagementDataLink_N1NegotiationSubroutines | N1_Notification_Response | N1ParameterFieldPresent&TransmitN1Acceptable | AcceptTransmitN1FromXIDCommand(Processing) -> AddReceiveN1ParameterFieldToXIDResponse(Processing) | - | - | -
+subroutine | ManagementDataLink_N1NegotiationSubroutines | N1_Notification_Response | N1ParameterFieldPresent&!TransmitN1Acceptable | SetTransmitN1ToDefault(Processing) -> AddReceiveN1ParameterFieldToXIDResponse(Processing) | - | - | -
+subroutine | ManagementDataLink_N1NegotiationSubroutines | N1_Notification_Response | !N1ParameterFieldPresent | - | - | - | -
+subroutine | ManagementDataLink_N1NegotiationSubroutines | Complete_N1_Notification | N1ParameterFieldPresent&TransmitN1Acceptable | AcceptReceiveN1FromXIDResponse(Processing) | - | - | -
+subroutine | ManagementDataLink_N1NegotiationSubroutines | Complete_N1_Notification | N1ParameterFieldPresent&!TransmitN1Acceptable | SetReceiveN1ToDefault(Processing) | - | - | -
+subroutine | ManagementDataLink_N1NegotiationSubroutines | Complete_N1_Notification | !N1ParameterFieldPresent | - | - | - | -
+subroutine | ManagementDataLink_WindowNegotiationSubroutines | Initiate_Window_Notification | KNotificationRequested | AddReceiveKParameterFieldToXIDCommand(Processing) | - | - | -
+subroutine | ManagementDataLink_WindowNegotiationSubroutines | Initiate_Window_Notification | !KNotificationRequested | - | - | - | -
+subroutine | ManagementDataLink_WindowNegotiationSubroutines | Window_Notification_Response | KParameterFieldPresent&TransmitKAcceptable | AcceptTransmitKFromXIDCommand(Processing) -> AddReceiveKParameterFieldToXIDResponse(Processing) | - | - | -
+subroutine | ManagementDataLink_WindowNegotiationSubroutines | Window_Notification_Response | KParameterFieldPresent&!TransmitKAcceptable | SetTransmitKToDefault(Processing) -> AddReceiveKParameterFieldToXIDResponse(Processing) | - | - | -
+subroutine | ManagementDataLink_WindowNegotiationSubroutines | Window_Notification_Response | !KParameterFieldPresent | - | - | - | -
+subroutine | ManagementDataLink_WindowNegotiationSubroutines | Complete_Window_Notification | KParameterFieldPresent&TransmitKAcceptable | AcceptReceiveKFromXIDResponse(Processing) | - | - | -
+subroutine | ManagementDataLink_WindowNegotiationSubroutines | Complete_Window_Notification | KParameterFieldPresent&!TransmitKAcceptable | SetReceiveKToDefault(Processing) | - | - | -
+subroutine | ManagementDataLink_WindowNegotiationSubroutines | Complete_Window_Notification | !KParameterFieldPresent | - | - | - | -
+subroutine | ManagementDataLink_RetryNotificationSubroutines | Initiate_Retry_Notification | N2NotificationRequested | AddReceiveN2ParameterFieldToXIDCommand(Processing) | - | - | -
+subroutine | ManagementDataLink_RetryNotificationSubroutines | Initiate_Retry_Notification | !N2NotificationRequested | - | - | - | -
+subroutine | ManagementDataLink_RetryNotificationSubroutines | Retry_Notification_Response | N2ParameterFieldPresent&TransmitN2Acceptable | AcceptTransmitN2FromXIDCommand(Processing) -> AddReceiveN2ParameterFieldToXIDResponse(Processing) | - | - | -
+subroutine | ManagementDataLink_RetryNotificationSubroutines | Retry_Notification_Response | N2ParameterFieldPresent&!TransmitN2Acceptable | SetTransmitN2ToDefault(Processing) -> AddReceiveN2ParameterFieldToXIDResponse(Processing) | - | - | -
+subroutine | ManagementDataLink_RetryNotificationSubroutines | Retry_Notification_Response | !N2ParameterFieldPresent | - | - | - | -
+subroutine | ManagementDataLink_RetryNotificationSubroutines | Complete_Retry_Notification | N2ParameterFieldPresent&TransmitN2Acceptable | AcceptReceiveN2FromXIDResponse(Processing) | - | - | -
+subroutine | ManagementDataLink_RetryNotificationSubroutines | Complete_Retry_Notification | N2ParameterFieldPresent&!TransmitN2Acceptable | SetReceiveN2ToDefault(Processing) | - | - | -
+subroutine | ManagementDataLink_RetryNotificationSubroutines | Complete_Retry_Notification | !N2ParameterFieldPresent | - | - | - | -
+subroutine | ManagementDataLink_T1NegotiationSubroutines | Initiate_T1_Negotiation | T1NegotiationRequested | AddReceiveT1ParameterFieldToXIDCommand(Processing) | - | - | -
+subroutine | ManagementDataLink_T1NegotiationSubroutines | Initiate_T1_Negotiation | !T1NegotiationRequested | - | - | - | -
+subroutine | ManagementDataLink_T1NegotiationSubroutines | T1_Negotiation_Response | T1ParameterFieldPresent&TransmitT1Acceptable | AcceptTransmitT1FromXIDCommand(Processing) -> AddReceiveT1ParameterFieldToXIDResponse(Processing) | - | - | -
+subroutine | ManagementDataLink_T1NegotiationSubroutines | T1_Negotiation_Response | T1ParameterFieldPresent&!TransmitT1Acceptable | SetTransmitT1ToDefault(Processing) -> AddReceiveT1ParameterFieldToXIDResponse(Processing) | - | - | -
+subroutine | ManagementDataLink_T1NegotiationSubroutines | T1_Negotiation_Response | !T1ParameterFieldPresent | - | - | - | -
+subroutine | ManagementDataLink_T1NegotiationSubroutines | Complete_T1_Negotiation | T1ParameterFieldPresent&TransmitT1Acceptable | AcceptReceiveT1FromXIDResponse(Processing) | - | - | -
+subroutine | ManagementDataLink_T1NegotiationSubroutines | Complete_T1_Negotiation | T1ParameterFieldPresent&!TransmitT1Acceptable | SetReceiveT1ToDefault(Processing) | - | - | -
+subroutine | ManagementDataLink_T1NegotiationSubroutines | Complete_T1_Negotiation | !T1ParameterFieldPresent | - | - | - | -

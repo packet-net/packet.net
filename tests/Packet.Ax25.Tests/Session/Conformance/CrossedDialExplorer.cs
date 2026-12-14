@@ -156,12 +156,12 @@ public sealed class CrossedDialExplorer
         private void CountReset(string owner, Packet.Ax25.Sdl.TransitionSpec t)
         {
             bool up = t.From is "Connected" or "TimerRecovery";
-            bool peerSabm = up && t.Id.Contains("sabm", StringComparison.Ordinal);
+            bool peerSabm = up && t.On is Packet.Ax25.Sdl.Ax25Event.SABMReceived or Packet.Ax25.Sdl.Ax25Event.SABMEReceived;
             bool reestablish = up && t.Next is "AwaitingConnection" or "AwaitingV22Connection";
             if (peerSabm || reestablish)
             {
                 ResetsOnTheWire++;
-                Log($"--- {owner}: reset ({t.From} {t.Id})");
+                Log($"--- {owner}: reset ({t.From} {t.On})");
             }
         }
 

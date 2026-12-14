@@ -2,6 +2,7 @@ using AwesomeAssertions;
 using FsCheck;
 using FsCheck.Xunit;
 using Packet.Ax25.Sdl;
+using Packet.Ax25.Session;
 
 namespace Packet.Ax25.Properties;
 
@@ -28,40 +29,20 @@ namespace Packet.Ax25.Properties;
 public class StateGraphInvariants
 {
     /// <summary>
-    /// Every Data-Link state machine's transition table, paired with its
-    /// declared <c>From</c> state name. Update this list when a new state
-    /// machine is transcribed.
+    /// Every state table packet.net runs, from <see cref="Ax25TableSurface"/>: the six data-link
+    /// states and the management data-link states Ready and Negotiating.
     /// </summary>
-    private static IEnumerable<(string Name, IReadOnlyList<TransitionSpec> Transitions)> AllDataLinkTables()
-    {
-        yield return (nameof(DataLink_Disconnected), DataLink_Disconnected.Transitions);
-        yield return (nameof(DataLink_AwaitingConnection), DataLink_AwaitingConnection.Transitions);
-        yield return (nameof(DataLink_AwaitingRelease), DataLink_AwaitingRelease.Transitions);
-        yield return (nameof(DataLink_Connected), DataLink_Connected.Transitions);
-        yield return (nameof(DataLink_AwaitingV22Connection), DataLink_AwaitingV22Connection.Transitions);
-        yield return (nameof(DataLink_TimerRecovery), DataLink_TimerRecovery.Transitions);
-    }
+    private static IEnumerable<(string Name, IReadOnlyList<TransitionSpec> Transitions)> AllTables()
+        => Ax25TableSurface.RunStates.Select(s => ($"{s.Machine}/{s.State}", s.Transitions));
 
-    /// <summary>
-    /// State names that are valid as a transition's <c>Next</c> target -
-    /// either a state with its own transition table, or a known terminal
-    /// state we haven't transcribed yet (e.g. TimerRecovery before figc4.5).
-    /// </summary>
-    private static readonly HashSet<string> KnownStates = new(StringComparer.Ordinal)
-    {
-        // Transcribed Data-Link states (have own tables)
-        "Disconnected",
-        "AwaitingConnection",
-        "AwaitingRelease",
-        "Connected",
-        "AwaitingV22Connection",
-        "TimerRecovery",
-    };
+    /// <summary>State names that are valid as a transition's <c>Next</c> target.</summary>
+    private static readonly HashSet<string> KnownStates =
+        Ax25TableSurface.RunStates.Select(s => s.State).ToHashSet(StringComparer.Ordinal);
 
-    [Property(DisplayName = "Every transition's Next state is a known Data-Link state name")]
+    [Property(DisplayName = "Every transition's Next state is a known run-table state name")]
     public void AllNextStatesAreKnown()
     {
-        var offenders = AllDataLinkTables()
+        var offenders = AllTables()
             .SelectMany(t => t.Transitions.Select(tx => (Table: t.Name, Transition: tx)))
             .Where(x => !KnownStates.Contains(x.Transition.Next))
             .Select(x => $"{x.Table}::{x.Transition.Id} → '{x.Transition.Next}'")
@@ -76,7 +57,7 @@ public class StateGraphInvariants
     {
         // The codegen emits From = the YAML's `state:` field. Within a single
         // transition table, every transition must have the same From.
-        foreach (var (name, transitions) in AllDataLinkTables())
+        foreach (var (name, transitions) in AllTables())
         {
             if (transitions.Count == 0)
             {
@@ -92,7 +73,7 @@ public class StateGraphInvariants
     [Property(DisplayName = "Transition ids are unique within each state's table")]
     public void TransitionIdsAreUniqueWithinTable()
     {
-        foreach (var (name, transitions) in AllDataLinkTables())
+        foreach (var (name, transitions) in AllTables())
         {
             var duplicates = transitions
                 .GroupBy(t => t.Id, StringComparer.Ordinal)
@@ -109,7 +90,7 @@ public class StateGraphInvariants
     {
         var idRegex = new System.Text.RegularExpressions.Regex(@"^t\d{2,3}_[a-z0-9_]+$");
 
-        var offenders = AllDataLinkTables()
+        var offenders = AllTables()
             .SelectMany(t => t.Transitions.Select(tx => (Table: t.Name, Id: tx.Id)))
             .Where(x => !idRegex.IsMatch(x.Id))
             .Select(x => $"{x.Table}::{x.Id}")
@@ -124,7 +105,7 @@ public class StateGraphInvariants
         // Verb is the generated Ax25ActionVerb enum (Packet.Ax25.Sdl 0.8.0+),
         // so "non-empty" is now "a defined enum member" - a table carrying an
         // out-of-range cast would be a codegen bug.
-        var offenders = AllDataLinkTables()
+        var offenders = AllTables()
             .SelectMany(t => t.Transitions.SelectMany(tx =>
                 tx.Actions.Select((a, i) => (Table: t.Name, Id: tx.Id, Index: i, Verb: a.Verb))))
             .Where(x => !Enum.IsDefined(x.Verb))
@@ -137,7 +118,7 @@ public class StateGraphInvariants
     [Property(DisplayName = "Every action's Kind is a defined ActionKind value")]
     public void AllActionKindsAreDefined()
     {
-        var offenders = AllDataLinkTables()
+        var offenders = AllTables()
             .SelectMany(t => t.Transitions.SelectMany(tx =>
                 tx.Actions.Select((a, i) => (Table: t.Name, Id: tx.Id, Index: i, Kind: a.Kind))))
             .Where(x => !Enum.IsDefined(x.Kind))
@@ -156,7 +137,7 @@ public class StateGraphInvariants
         // decision_branch_completeness lints check the deeper partition
         // property; this test just enforces the shape.)
 
-        foreach (var (name, transitions) in AllDataLinkTables())
+        foreach (var (name, transitions) in AllTables())
         {
             var byEvent = transitions.GroupBy(t => t.On);
             foreach (var group in byEvent)
@@ -176,7 +157,7 @@ public class StateGraphInvariants
     [Property(DisplayName = "Every implementation reference has either spec_prose+cite or path+function")]
     public void ImplementationReferencesAreWellFormed()
     {
-        var offenders = AllDataLinkTables()
+        var offenders = AllTables()
             .SelectMany(t => t.Transitions.SelectMany(tx =>
                 tx.References.Select((r, i) => (Table: t.Name, Id: tx.Id, Index: i, Ref: r))))
             .Where(x =>
@@ -203,7 +184,7 @@ public class StateGraphInvariants
         // appearing in two different state tables is legal in principle
         // (they're scoped by `From`) but is a smell that suggests
         // copy-paste drift. Surface globally-duplicated ids for review.
-        var allIds = AllDataLinkTables()
+        var allIds = AllTables()
             .SelectMany(t => t.Transitions.Select(tx => (Table: t.Name, Id: tx.Id)))
             .ToArray();
 

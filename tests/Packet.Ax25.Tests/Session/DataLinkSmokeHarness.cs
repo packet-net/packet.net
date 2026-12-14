@@ -2,6 +2,7 @@ using AwesomeAssertions;
 using Microsoft.Extensions.Time.Testing;
 using Packet.Ax25.Sdl;
 using Packet.Ax25.Session;
+using Packet.Ax25.Tests.Session.Tables;
 using Packet.Core;
 using Ax25Event = Packet.Ax25.Session.Ax25Event;
 using SdlEvent = Packet.Ax25.Sdl.Ax25Event;
@@ -12,10 +13,10 @@ namespace Packet.Ax25.Tests.Session;
 /// Shared driver for the per-state data-link smoke tests
 /// (<c>DataLink&lt;State&gt;SmokeTests</c>). Each of the six data-link states
 /// has a thin test class that feeds its codegen-emitted transition table
-/// (e.g. <see cref="DataLink_Disconnected.Transitions"/>) through
+/// (<c>Ax25TableSurface.DataLinkTransitionsByState</c>) through
 /// <see cref="AssertTransitionFiresAsDeclared"/> as a
-/// <c>[Theory]</c>+<c>[MemberData]</c> over the live <c>TransitionSpec.Id</c>s,
-/// so coverage is <i>derived from the table</i> - a transition added or renamed
+/// <c>[Theory]</c>+<c>[MemberData]</c> over the live arms in table order,
+/// so coverage is <i>derived from the table</i> - an arm added or changed
 /// upstream in <c>Packet.Ax25.Sdl</c> auto-appears (or fails) rather than
 /// silently slipping past a hand-maintained list.
 /// </summary>
@@ -38,15 +39,16 @@ namespace Packet.Ax25.Tests.Session;
 internal static class DataLinkSmokeHarness
 {
     /// <summary>
-    /// Drive <paramref name="transitionId"/> from <paramref name="table"/> (the
-    /// state whose initial state is <paramref name="initialState"/>) and assert
-    /// it fires exactly as the table declares: unique guard match, declared next
-    /// state, declared action sequence in order.
+    /// Drive <paramref name="arm"/> (found from the table surface by its state and position, never
+    /// by generated id) and assert it fires exactly as the table declares: unique guard match,
+    /// declared next state, declared action sequence in order.
     /// </summary>
-    public static void AssertTransitionFiresAsDeclared(
-        IReadOnlyList<TransitionSpec> table, string initialState, string transitionId)
+    public static void AssertTransitionFiresAsDeclared(TableArm arm)
     {
-        var transition = table.Single(t => t.Id == transitionId);
+        var transition = arm.Transition
+            ?? throw new InvalidOperationException("a subroutine path is not a transition arm");
+        var initialState = arm.State;
+        var table = Ax25TableSurface.DataLinkStates.Single(s => s.State == initialState).Transitions;
 
         // Bind every atom mentioned anywhere on the page to false, then apply the
         // target transition's satisfying overrides. Binding the siblings lets the
@@ -67,14 +69,14 @@ internal static class DataLinkSmokeHarness
             .Where(t => guards.Evaluate(t.Guard))
             .ToList();
         matching.Should().ContainSingle(
-            $"transition '{transitionId}' on event '{transition.On}' with derived guards must match exactly one transition (a collision implies the page's guards are not mutually exclusive under the derivation, or the derivation is too weak)");
-        matching[0].Id.Should().Be(transitionId,
-            "the matched transition should be the one we're targeting");
+            $"arm {arm.Describe()} with derived guards must match exactly one transition (a collision implies the page's guards are not mutually exclusive under the derivation, or the derivation is too weak)");
+        ReferenceEquals(matching[0], transition).Should().BeTrue(
+            $"the matched transition should be the one we're targeting ({arm.Describe()})");
 
         session.PostEvent(EventFor(transition.On));
 
         session.CurrentState.Should().Be(transition.Next,
-            $"transition '{transitionId}' should land on '{transition.Next}'");
+            $"arm {arm.Describe()} should land on '{transition.Next}'");
 
         // Loops run against this harness's empty session state, so a head-test
         // (while) loop body executes zero times and is absent from the recorded
@@ -95,7 +97,7 @@ internal static class DataLinkSmokeHarness
             .ToArray();
 
         recorder.Recorded.Should().Equal(expectedRecorded,
-            $"transition '{transitionId}' actions should fire in declared order (head-test loop bodies run zero times against empty harness state)");
+            $"arm {arm.Describe()} actions should fire in declared order (head-test loop bodies run zero times against empty harness state)");
     }
 
     // ─── Guard derivation ──────────────────────────────────────────────
@@ -220,15 +222,7 @@ internal static class DataLinkSmokeHarness
         var recorder = new RecordingActionDispatcher();
         var session = new Ax25Session(
             ctx, scheduler, recorder, guards,
-            transitionsByState: new Dictionary<string, IReadOnlyList<TransitionSpec>>
-            {
-                ["Disconnected"] = DataLink_Disconnected.Transitions,
-                ["AwaitingConnection"] = DataLink_AwaitingConnection.Transitions,
-                ["AwaitingV22Connection"] = DataLink_AwaitingV22Connection.Transitions,
-                ["Connected"] = DataLink_Connected.Transitions,
-                ["AwaitingRelease"] = DataLink_AwaitingRelease.Transitions,
-                ["TimerRecovery"] = DataLink_TimerRecovery.Transitions,
-            },
+            transitionsByState: Ax25TableSurface.DataLinkTransitionsByState,
             initialState: initialState);
         return (session, recorder, guards);
     }

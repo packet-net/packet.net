@@ -1,4 +1,6 @@
 using Packet.Ax25.Sdl;
+using Packet.Ax25.Session;
+using Packet.Ax25.Tests.Session.Tables;
 
 namespace Packet.Ax25.Tests.Session;
 
@@ -15,11 +17,11 @@ namespace Packet.Ax25.Tests.Session;
 public class DataLinkAwaitingV22ConnectionSmokeTests
 {
     public static IEnumerable<object[]> AllTransitions() =>
-        DataLink_AwaitingV22Connection.Transitions.Select(t => new object[] { t.Id });
+        Enumerable.Range(0, Ax25TableSurface.DataLinkStates.Single(s => s.State == "AwaitingV22Connection").Transitions.Count)
+            .Select(i => new object[] { i });
 
     [Theory]
     [MemberData(nameof(AllTransitions))]
-    public void Transition_Fires_As_Declared(string transitionId) =>
-        DataLinkSmokeHarness.AssertTransitionFiresAsDeclared(
-            DataLink_AwaitingV22Connection.Transitions, "AwaitingV22Connection", transitionId);
+    public void Transition_Fires_As_Declared(int armIndex) =>
+        DataLinkSmokeHarness.AssertTransitionFiresAsDeclared(TableArm.At("AwaitingV22Connection", armIndex));
 }

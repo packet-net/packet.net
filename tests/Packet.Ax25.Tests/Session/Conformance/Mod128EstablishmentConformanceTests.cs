@@ -1,7 +1,10 @@
 using AwesomeAssertions;
 using Packet.Ax25;
+using Packet.Ax25.Sdl;
 using Packet.Ax25.Session;
+using Packet.Ax25.Tests.Session.Tables;
 using Xunit;
+using SdlEvent = Packet.Ax25.Sdl.Ax25Event;
 
 namespace Packet.Ax25.Tests.Session.Conformance;
 
@@ -32,6 +35,24 @@ public class Mod128EstablishmentConformanceTests
     private static bool IsSabme(Ax25Frame f) => UBase(f) == SabmeBase;
     private static bool IsSabm(Ax25Frame f) => UBase(f) == SabmBase;
 
+    private static GuardTerm[] G(params (Ax25Guard Atom, bool Negate)[] terms) =>
+        terms.Select(t => new GuardTerm(t.Atom, t.Negate)).ToArray();
+
+    private static TableArm ConnectRequest() =>
+        TableArm.Find("Disconnected", SdlEvent.DLCONNECTRequest, G());
+    private static TableArm V22ConnectComplete() =>
+        TableArm.Find("AwaitingV22Connection", SdlEvent.UAReceived,
+            G((Ax25Guard.FEq1, false), (Ax25Guard.Layer3Initiated, false)));
+    private static TableArm V21ConnectComplete() =>
+        TableArm.Find("AwaitingConnection", SdlEvent.UAReceived,
+            G((Ax25Guard.FEq1, false), (Ax25Guard.Layer3Initiated, false)));
+    private static TableArm V22T1Retry() =>
+        TableArm.Find("AwaitingV22Connection", SdlEvent.T1Expiry, G((Ax25Guard.RCEqN2, true)));
+    private static TableArm V22FrmrFallback() =>
+        TableArm.Find("AwaitingV22Connection", SdlEvent.FRMRReceived, G());
+    private static TableArm V22DmTeardown() =>
+        TableArm.Find("AwaitingV22Connection", SdlEvent.DMReceived, G((Ax25Guard.FEq1, false)));
+
     /// <summary>1 - a mod-128 connect routes the initiator through
     /// AwaitingV22Connection (figc4.6), and both stations reach Connected with
     /// IsExtended. Proven on the live FiredTransitions ledger.</summary>
@@ -49,11 +70,11 @@ public class Mod128EstablishmentConformanceTests
         // DL-CONNECT left Disconnected via t03, and the connection completed via
         // the figc4.6 UA-received transition - a transition that exists ONLY in
         // AwaitingV22Connection, so its firing proves the route.
-        h.FiredTransitions.Should().Contain(("Disconnected", "t03_dl_connect_request"),
+        h.FiredTransitions.Should().Contain(ConnectRequest(),
             "the connect leaves Disconnected via figc4.2 t03 (Establish Data Link → SABME)");
-        h.FiredTransitions.Should().Contain(("AwaitingV22Connection", "t12_ua_received_yes_yes"),
+        h.FiredTransitions.Should().Contain(V22ConnectComplete(),
             "the redirect parks the initiator in AwaitingV22Connection, whose figc4.6 UA handler completes the mod-128 connect");
-        h.FiredTransitions.Should().NotContain(("AwaitingConnection", "t04_ua_received_yes_yes"),
+        h.FiredTransitions.Should().NotContain(V21ConnectComplete(),
             "a mod-128 connect must NOT complete through the mod-8 figc4.2 AwaitingConnection state");
 
         h.A.State.Should().Be("Connected");
@@ -99,7 +120,7 @@ public class Mod128EstablishmentConformanceTests
         // T1 fires → figc4.6 t13_t1_expiry_no: RC++, resend SABME (P=1), restart T1.
         h.AdvanceT1();
 
-        h.FiredTransitions.Should().Contain(("AwaitingV22Connection", "t13_t1_expiry_no"),
+        h.FiredTransitions.Should().Contain(V22T1Retry(),
             "the T1 retry runs the figc4.6 resend-SABME transition, not the figc4.2 resend-SABM one");
         h.B.ReceivedFromPeer.Should().NotBeEmpty("the retry was sent (and this time delivered)");
         // Every *establishment* frame the responder sees is a SABME - the link
@@ -157,7 +178,7 @@ public class Mod128EstablishmentConformanceTests
         h.Inject(h.A, new FrmrReceived(
             Ax25Frame.Frmr(h.A.Context.Local, h.A.Context.Remote, info: stackalloc byte[] { 0x00, 0x00, 0x00 })));
 
-        h.FiredTransitions.Should().Contain(("AwaitingV22Connection", "t14_frmr_received"),
+        h.FiredTransitions.Should().Contain(V22FrmrFallback(),
             "the FRMR runs the figc4.6 §975 fallback transition — reachable only because the #44 redirect parked the connect here");
         // ax25spec#45 fix: Version 2.0 forced before Establish, so the re-establish is a SABM.
         h.B.ReceivedFromPeer.Should().Contain(f => IsSabm(f),
@@ -200,7 +221,7 @@ public class Mod128EstablishmentConformanceTests
         // (t14_frmr_received) - version 2.0 is forced and the link re-establishes
         // via SABM, exactly like the FRMR fallback. The peer B (v2.2-capable) UAs
         // the SABM and both reach mod-8 Connected.
-        h.FiredTransitions.Should().Contain(("AwaitingV22Connection", "t14_frmr_received"),
+        h.FiredTransitions.Should().Contain(V22FrmrFallback(),
             "Ax25Spec48 substitutes the DM for the figc4.6 FRMR-fallback transition (degrade to v2.0 + re-establish)");
         h.B.ReceivedFromPeer.Should().Contain(f => IsSabm(f),
             "the degrade re-establishes with SABM (v2.0), not SABME — IsExtended is forced false before Establish_Data_Link");
@@ -234,7 +255,7 @@ public class Mod128EstablishmentConformanceTests
         h.Inject(h.A, new DmReceived(
             Ax25Frame.Dm(h.A.Context.Local, h.A.Context.Remote, finalBit: true)));
 
-        h.FiredTransitions.Should().Contain(("AwaitingV22Connection", "t11_dm_received_yes"),
+        h.FiredTransitions.Should().Contain(V22DmTeardown(),
             "with the quirk off, a DM with F=1 runs the figure-literal figc4.6 teardown transition");
         h.A.State.Should().Be("Disconnected", "the figure-literal not-capable DM abandons the connect");
         h.A.Signals.Should().Contain(s => s is DataLinkDisconnectIndication,

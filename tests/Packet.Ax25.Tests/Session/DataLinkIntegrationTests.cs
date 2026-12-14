@@ -122,15 +122,7 @@ public class DataLinkIntegrationTests
         var recorder = new RecordingActionDispatcher();
         var session = new Ax25Session(
             ctx, scheduler, recorder, guardEvaluator,
-            transitionsByState: new Dictionary<string, IReadOnlyList<TransitionSpec>>
-            {
-                ["Disconnected"] = DataLink_Disconnected.Transitions,
-                ["AwaitingConnection"] = DataLink_AwaitingConnection.Transitions,
-                ["AwaitingRelease"] = DataLink_AwaitingRelease.Transitions,
-                ["Connected"] = DataLink_Connected.Transitions,
-                ["AwaitingV22Connection"] = DataLink_AwaitingV22Connection.Transitions,
-                ["TimerRecovery"] = DataLink_TimerRecovery.Transitions,
-            },
+            transitionsByState: Ax25TableSurface.DataLinkTransitionsByState,
             initialState: initialState);
         return (session, recorder, guards);
     }

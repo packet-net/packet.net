@@ -26,7 +26,7 @@ Override: include `[skip-plan]` or `[no-plan-update]` in any commit message or t
 
 ### Spec-compliant by default; pragmatism is a named flag
 
-Packet.NET's philosophy: **the libraries produce and accept exactly what AX.25 v2.2 / APRS101 / KISS-TNC-protocol describe by default.** Pragmatic accommodations for real-world peers (BPQ, Xrouter, direwolf, the wild APRS-IS feed, station firmwares) exist - but they're **named** flags on a `…ParseOptions` record, not silent defaults baked into the parser.
+Packet.NET's philosophy: **the libraries produce and accept exactly what the AX.25 2.3 draft / AX.25 v2.2 / APRS101 / KISS-TNC-protocol describe by default.** The session state machines follow the AX.25 2.3 draft tables in `Packet.Ax25.Sdl` as the draft moves; the tests in `tests/Packet.Ax25.Tests/Session/Tables` fail with the missing binding, arm diff or quirk to remove when a table version changes. Pragmatic accommodations for real-world peers (BPQ, Xrouter, direwolf, the wild APRS-IS feed, station firmwares) exist - but they're **named** flags on a `…ParseOptions` record, not silent defaults baked into the parser.
 
 When you encounter a frame the strict spec rejects:
 
@@ -81,6 +81,10 @@ dotnet test --filter "Category=HardwareLoop"
 - Interop: `--filter "Category=Interop"` - only on the interop CI job after the compose stack is up.
 
 Apply traits via `[Trait("Category", "HardwareLoop")]` or `[Trait("Category", "Interop")]` on the test class.
+
+## Following the AX.25 tables
+
+The session tests under `tests/Packet.Ax25.Tests/Session/Tables` read `Ax25TableSurface`: an unbound verb, guard or event, an unresolved subroutine call or a quirk precondition whose defect is gone fails naming what changed. The checked-in arm snapshot (`tests/Packet.Ax25.Tests/Session/Tables/ax25-tables.snapshot.txt`) is compared line by line without generated ids; when a `Packet.Ax25.Sdl` bump changes a table packet.net runs, review the arm diff and regenerate the snapshot deliberately with `PDN_UPDATE_TABLE_SNAPSHOT=1`, then commit it. CI never sets that variable.
 
 ## Conditional skips
 

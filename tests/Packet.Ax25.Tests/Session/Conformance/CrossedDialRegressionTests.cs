@@ -111,7 +111,7 @@ public class CrossedDialRegressionTests(ITestOutputHelper output)
 
         var outcome = Replay(cfg, prefix).Finish();
         output.WriteLine(outcome.Describe());
-        outcome.Trace.Should().Contain(t => t.Contains("A: reset (Connected t17_ua_received", StringComparison.Ordinal),
+        outcome.Trace.Should().Contain(t => t.Contains("A: reset (Connected UAReceived", StringComparison.Ordinal),
             "the dropped UA is dispatched once B's sequence restarts, rather than B's new frame being taken for a duplicate");
         outcome.Harness.A.Delivered.Should().NotContain(d => d.SequenceEqual(new byte[] { 0x32, 0x31 }),
             "and A neither delivered it as new nor acknowledged it as a duplicate");
