@@ -157,9 +157,10 @@ public class MdlXidResponderTests
         rig.Mdl.State.Should().Be("Ready");
     }
 
-    /// <summary>ax25spec#132: crossed XID commands. With the quirk both ends answer the other's
-    /// command and carry on negotiating; as drawn the command is saved (the arm does not exist in
-    /// Negotiating) and goes unanswered here, because holding saved inputs is not yet implemented.</summary>
+    /// <summary>ax25spec#132: crossed XID commands. With the quirk the command received while
+    /// negotiating is answered at once and our own exchange carries on. Without it the command
+    /// is saved (figure C5.2 Negotiating Saves) and answered once our own exchange ends and the
+    /// MDL enters Ready (docs/explorer.md pinned semantic 19).</summary>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -185,11 +186,31 @@ public class MdlXidResponderTests
         }
         else
         {
-            rig.Sent.Should().HaveCount(1);
+            rig.Sent.Should().HaveCount(1, "the command is held, not answered, while negotiating");
             rig.Context.K.Should().NotBe(3);
         }
 
         rig.Signals.Should().BeEmpty();
+
+        // Finish our own exchange with a response echoing the command we sent. Entering Ready
+        // releases the saved command, which Ready's XID Command arm answers (P = 1).
+        Ax25Frame.TryParse(rig.Sent[0], out var ownCommand).Should().BeTrue();
+        rig.Mdl.OnXidReceived(Ax25Frame.Xid(
+            Local, Remote, ownCommand!.Info.Span, isCommand: false, pollFinal: true));
+
+        rig.Mdl.State.Should().Be("Ready");
+        rig.Signals.OfType<MdlNegotiateConfirmSignal>().Should().ContainSingle();
+        if (quirk)
+        {
+            rig.Sent.Should().HaveCount(2, "the quirk answered the command at once and saved nothing");
+        }
+        else
+        {
+            rig.Sent.Should().HaveCount(2, "the saved command is released into Ready and answered then");
+            Ax25Frame.TryParse(rig.Sent[1], out var released).Should().BeTrue();
+            released!.IsResponse.Should().BeTrue();
+            released.PollFinal.Should().BeTrue();
+        }
     }
 
     [Fact]
@@ -209,5 +230,78 @@ public class MdlXidResponderTests
         b.Sent.Should().HaveCount(2);
         a.Mdl.State.Should().Be("Negotiating");
         b.Mdl.State.Should().Be("Negotiating");
+    }
+
+    /// <summary>ax25spec#132 off: both sides of a crossed XID command save the other's command
+    /// rather than answer it (figure C5.2 Negotiating Saves). Each is answered when that
+    /// station's own exchange ends and its MDL enters Ready.</summary>
+    [Fact]
+    public void Both_crossed_commands_are_saved_with_the_132_quirk_off_and_answered_when_each_negotiation_ends()
+    {
+        var quirks = Ax25SessionQuirks.Default with { Ax25Spec132MdlAnswersXidCommandWhileNegotiating = false };
+        using var a = new Rig(NewContext(extended: true, srej: true, quirks: quirks));
+        using var b = new Rig(NewContext(extended: true, srej: true, quirks: quirks));
+        a.Mdl.Negotiate();
+        b.Mdl.Negotiate();
+        var fromA = Ax25Frame.TryParse(a.Sent[0], out var ca) ? ca! : throw new InvalidOperationException();
+        var fromB = Ax25Frame.TryParse(b.Sent[0], out var cb) ? cb! : throw new InvalidOperationException();
+
+        a.Mdl.RespondToXidCommand(fromB);
+        b.Mdl.RespondToXidCommand(fromA);
+
+        a.Sent.Should().ContainSingle("the crossed command is saved while negotiating, not answered");
+        b.Sent.Should().ContainSingle("the crossed command is saved while negotiating, not answered");
+        a.Mdl.State.Should().Be("Negotiating");
+        b.Mdl.State.Should().Be("Negotiating");
+        a.Signals.Should().BeEmpty();
+        b.Signals.Should().BeEmpty();
+
+        // Each own exchange completes; Ready then releases that station's saved command.
+        a.Mdl.OnXidReceived(Ax25Frame.Xid(
+            Local, Remote, fromA.Info.Span, isCommand: false, pollFinal: true));
+        b.Mdl.OnXidReceived(Ax25Frame.Xid(
+            Local, Remote, fromB.Info.Span, isCommand: false, pollFinal: true));
+
+        a.Mdl.State.Should().Be("Ready");
+        b.Mdl.State.Should().Be("Ready");
+        a.Signals.OfType<MdlNegotiateConfirmSignal>().Should().ContainSingle();
+        b.Signals.OfType<MdlNegotiateConfirmSignal>().Should().ContainSingle();
+        a.Sent.Should().HaveCount(2);
+        b.Sent.Should().HaveCount(2);
+        Ax25Frame.TryParse(a.Sent[1], out var responseA).Should().BeTrue();
+        Ax25Frame.TryParse(b.Sent[1], out var responseB).Should().BeTrue();
+        responseA!.IsResponse.Should().BeTrue();
+        responseB!.IsResponse.Should().BeTrue();
+        responseA.PollFinal.Should().BeTrue();
+        responseB.PollFinal.Should().BeTrue();
+    }
+
+    /// <summary>Figure C5.2 Negotiating saves MDL-NEGOTIATE Request: a second request while the
+    /// first exchange is open causes nothing and is held; it runs from Ready when the first
+    /// exchange ends (docs/explorer.md pinned semantic 19).</summary>
+    [Fact]
+    public void An_MDL_negotiate_request_while_negotiating_is_held_and_runs_after()
+    {
+        using var rig = new Rig(NewContext(extended: true, srej: true));
+        rig.Mdl.Negotiate();
+        rig.Mdl.State.Should().Be("Negotiating");
+        rig.Sent.Should().ContainSingle();
+
+        rig.Mdl.Negotiate();
+        rig.Mdl.State.Should().Be("Negotiating");
+        rig.Sent.Should().ContainSingle("the held request causes nothing while negotiating");
+        rig.Signals.Should().BeEmpty();
+
+        Ax25Frame.TryParse(rig.Sent[0], out var first).Should().BeTrue();
+        rig.Mdl.OnXidReceived(Ax25Frame.Xid(
+            Local, Remote, first!.Info.Span, isCommand: false, pollFinal: true));
+
+        rig.Mdl.State.Should().Be("Negotiating", "the held request starts a second exchange from Ready");
+        rig.Signals.OfType<MdlNegotiateConfirmSignal>().Should().ContainSingle("the first exchange confirmed");
+        rig.Sent.Should().HaveCount(2);
+        Ax25Frame.TryParse(rig.Sent[1], out var second).Should().BeTrue();
+        second!.IsCommand.Should().BeTrue();
+        second.PollFinal.Should().BeTrue();
+        rig.Scheduler.IsRunning(Ax25TimerNames.TM201).Should().BeTrue();
     }
 }

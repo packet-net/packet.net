@@ -78,8 +78,9 @@ internal sealed class Ax25GracefulClose
     /// <remarks>
     /// Awaiting Connection (or Awaiting v2.2 Connection) on a session a connection already wraps
     /// is a reset of the established link (an FRMR, an unexpected UA, an N(R) error), not a
-    /// fresh dial: the wrapper only exists once a dial has connected. A DL-DISCONNECT request has
-    /// no effect there, so the close waits for the reset to settle like any other wait.
+    /// fresh dial: the wrapper only exists once a dial has connected. A DL-DISCONNECT request
+    /// posted there is held by the session (AX.25 2.3 fix E) and acted on when the state changes,
+    /// so the close waits for the reset to settle like any other wait.
     /// <paramref name="peerRestarted"/>, when given, is called if the peer starts the link over
     /// with a SABM(E) while the close is pending: the close is dropped and the owner hands the
     /// link on as a fresh connect, since no SessionAccepted is raised for a SABM in Connected.
@@ -224,7 +225,8 @@ internal sealed class Ax25GracefulClose
                 }
                 break;
             case "AwaitingConnection" or "AwaitingV22Connection":
-                // The link is being reset; T1/N2 bound that too.
+                // The link is being reset or dialled; a DL-DISCONNECT request is held there and
+                // acted on when the state changes, and T1/N2 bound that wait too.
                 break;
             default:
                 // Disconnected or Awaiting Release: the link is ending by another route.

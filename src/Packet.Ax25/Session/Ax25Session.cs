@@ -39,6 +39,13 @@ public sealed class Ax25Session
     private readonly object dispatchGate = new();
     private bool dispatching;
 
+    // Inputs the current state saved (the figure's Save symbol), head first in arrival order.
+    // Consumed in the first state entered that does not save them (Ax25TableSurface;
+    // docs/explorer.md pinned semantic 19; AX.25 2.2 C1.2). Queue discards and link resets
+    // leave this queue alone.
+    private readonly List<Ax25Event> heldInputs = new();
+    private bool releasingHeldInputs;
+
     // Early-inbound replay buffer. A consumer that wraps this session (the node's
     // Ax25NodeConnection) subscribes to DataLinkSignalEmitted, but for an OUTBOUND
     // session that is already connected by the time it is wrapped, the peer may have
@@ -101,6 +108,9 @@ public sealed class Ax25Session
 
     /// <summary>Current state name, matching the SDL <c>state:</c> field.</summary>
     public string CurrentState { get; private set; }
+
+    /// <summary>Inputs held by a save, in arrival order. Internal for the table-surface tests.</summary>
+    internal IReadOnlyList<Ax25Event> HeldInputs => heldInputs;
 
     /// <summary>
     /// <see cref="CurrentState"/> as it stands once any dispatch in progress has finished,
@@ -383,6 +393,12 @@ public sealed class Ax25Session
     /// </summary>
     /// <remarks>
     /// <para>
+    /// An input the current state saves (its generated <c>Saves</c> list in
+    /// <see cref="Ax25TableSurface"/>) causes nothing and is held in arrival order; after a
+    /// committed transition the held inputs the entered state does not save are dispatched
+    /// again through this path, in order (docs/explorer.md pinned semantic 19; AX.25 2.2 C1.2).
+    /// </para>
+    /// <para>
     /// Events with no matching transition are passed to
     /// <see cref="onUnhandledEvent"/> (or silently dropped). The current
     /// state is unchanged in that case.
@@ -469,6 +485,16 @@ public sealed class Ax25Session
 
     private void DispatchEvent(Ax25Event evt)
     {
+        // SDL save (docs/explorer.md pinned semantic 19; AX.25 2.2 C1.2): an input the current
+        // state saves causes nothing in this state. It joins the held inputs, after any already
+        // held, and waits for a state that does not save it. An explicit save takes precedence
+        // over any arm, catch-all or unhandled path.
+        if (IsSavedHere(evt))
+        {
+            heldInputs.Add(evt);
+            return;
+        }
+
         if (!transitionsByState.ContainsKey(CurrentState))
         {
             throw new InvalidOperationException($"no transitions defined for current state '{CurrentState}'");
@@ -512,6 +538,7 @@ public sealed class Ax25Session
             return;
         }
 
+        bool committed = false;
         if (droppedUa is { } ua && PeerSequenceRestarted(evt))
         {
             // The peer's sequence starts over: it reset on the SABM(E) this UA answered. Run the
@@ -519,17 +546,72 @@ public sealed class Ax25Session
             // establishment state then discards as the figure does; the peer resets again on our
             // SABM(E) and both ends start from zero, told.
             droppedUa = null;
-            DispatchFigure(ua);
+            committed |= DispatchFigure(ua);
         }
         else if (droppedUa is not null && IsInSequenceIFrame(evt))
         {
             droppedUa = null;
         }
 
-        DispatchFigure(evt);
+        committed |= DispatchFigure(evt);
+        if (committed)
+        {
+            ReleaseHeldInputs();
+        }
     }
 
-    private void DispatchFigure(Ax25Event evt)
+    private bool IsSavedHere(Ax25Event evt)
+    {
+        // ax25spec#132: figure C5.2 saves an XID command received while negotiating. With the
+        // quirk on it is answered at once by Ready's XID Command arms (figure C5.1) and the
+        // negotiation carries on, so it is not held.
+        if (evt is XidCommandReceived
+            && string.Equals(CurrentState, "Negotiating", StringComparison.Ordinal)
+            && Context.Quirks.Ax25Spec132MdlAnswersXidCommandWhileNegotiating)
+        {
+            return false;
+        }
+
+        return Ax25TableSurface.Saves(CurrentState, ToSdlEvent(evt));
+    }
+
+    /// <summary>
+    /// After a committed transition, consume the held inputs the new state does not save, in
+    /// arrival order, through the normal dispatch path; each released transition may enter a
+    /// state that releases the next. Inputs the new state still saves keep their place. A
+    /// replayed input is handled exactly as a fresh one would be (docs/explorer.md pinned
+    /// semantic 19), including the unhandled path when the state has no arm for it.
+    /// </summary>
+    private void ReleaseHeldInputs()
+    {
+        if (releasingHeldInputs)
+        {
+            return;
+        }
+
+        releasingHeldInputs = true;
+        try
+        {
+            while (true)
+            {
+                var index = heldInputs.FindIndex(h => !IsSavedHere(h));
+                if (index < 0)
+                {
+                    return;
+                }
+
+                var input = heldInputs[index];
+                heldInputs.RemoveAt(index);
+                DispatchEvent(input);
+            }
+        }
+        finally
+        {
+            releasingHeldInputs = false;
+        }
+    }
+
+    private bool DispatchFigure(Ax25Event evt)
     {
         var stateTransitions = transitionsByState[CurrentState];
 
@@ -578,7 +660,7 @@ public sealed class Ax25Session
             if (match is null)
             {
                 onUnhandledEvent?.Invoke(evt);
-                return;
+                return false;
             }
 
             // figc4.6 DM-no-degrade gap (Ax25Spec48DmRejectionDegradesToV20): a DM
@@ -655,6 +737,7 @@ public sealed class Ax25Session
             // observers. Raised here rather than inside the try so a throwing
             // observer can't trip the timer-rollback path.
             TransitionFired?.Invoke(this, match);
+            return true;
         }
         finally
         {
