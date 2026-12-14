@@ -300,6 +300,7 @@ public static class Ax25SessionBindings
         FrmrResponseReceived f => f.Frame,
         XidReceived f => f.Frame,
         XidResponseReceived f => f.Frame,
+        XidCommandReceived f => f.Frame,
         TestReceived f => f.Frame,
         IOrSCommandReceived f => f.Frame,
         AllOtherCommands f => f.Frame,

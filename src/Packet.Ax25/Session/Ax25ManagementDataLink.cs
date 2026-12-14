@@ -40,8 +40,8 @@ namespace Packet.Ax25.Session;
 /// numbers). The per-parameter subroutine pages (figures C5.3 to C5.8) are not run:
 /// their bodies test the wrong value and most calls name no subroutine (#130, #131),
 /// so each box is bound by hand to the §6.3.2 rule for its parameter, in
-/// <see cref="XidNegotiator"/>. The XID command <em>responder</em> (figure C5.1, Ready) is
-/// still hand-written, in <see cref="RespondToXidCommand"/>.
+/// <see cref="XidNegotiator"/>. The same goes for the six Response boxes of the XID Command
+/// arms of Ready (figure C5.1); the arms themselves run from the tables.
 /// </para>
 /// </remarks>
 public sealed class Ax25ManagementDataLink
@@ -57,6 +57,12 @@ public sealed class Ax25ManagementDataLink
     private XidParameters commandBeingBuilt = new();
     private XidParameters sentOffer = new();
     private ReadOnlyMemory<byte> lastCommand;
+
+    // The same for the responder: the offer and the command's parameters, fixed by the first
+    // Response box of a command, and the response being built across the six.
+    private XidParameters responderOffer = new();
+    private XidParameters responderCommand = new();
+    private XidParameters responseBeingBuilt = new();
 
     /// <summary>
     /// Our XID offer - an explicit set if one was supplied at construction, else
@@ -175,6 +181,8 @@ public sealed class Ax25ManagementDataLink
             retransmitXidCommand: _ => sendFrame(lastCommand),
             initiateNegotiation: InitiateNegotiation,
             completeNegotiation: CompleteNegotiation,
+            respondToNegotiation: RespondNegotiation,
+            sendXidResponse: SendXidResponse,
             // The FRMR path (figure C5.2) acts on the REAL link, not the MDL's own context.
             setSegmentorOff: _ => linkContext.SegmenterReassemblerEnabled = false,
             // The COMPLETE §6.3.2 version 2.0 default set, applied to the real link context.
@@ -257,56 +265,23 @@ public sealed class Ax25ManagementDataLink
     public bool IsNegotiating => machine.CurrentState == "Negotiating";
 
     /// <summary>
-    /// Handle an inbound XID <em>command</em> as the <strong>responder</strong>:
-    /// merge the command's offered parameters with our own offer per §6.3.2,
-    /// apply the agreed values to our link context, and reply with an XID
-    /// <em>response</em> (F=1) carrying those agreed values. A v2.2 connection is
-    /// thereby made on both sides.
+    /// Handle an inbound XID <em>command</em> as the <strong>responder</strong>: post it to the
+    /// machine, whose Ready state (figure C5.1, XID Command) answers it when P = 1 with an XID
+    /// response (F = 1) carrying the values agreed per §6.3.2, and raises MDL-ERROR (A) when
+    /// P = 0. A v2.2 connection is thereby made on both sides.
     /// </summary>
     /// <remarks>
-    /// <para>
-    /// <b>This is the un-transcribed figc5.1 path.</b> The prose-bootstrap MDL
-    /// machine encodes only the <em>initiator</em> side (Ready reacts to
-    /// MDL-NEGOTIATE Request and an unexpected XID <em>response</em>); the
-    /// XID-<em>command</em>-reception column of figc5.1 - the responder generating
-    /// the XID response - is explicitly NOT transcribed (the YAML header flags it
-    /// as figure detail awaiting the figc5.x backfill). So this responder
-    /// behaviour cannot be driven from the generated tables; it is implemented
-    /// directly in the runtime here, deriving the response from the same
-    /// normative §6.3.2 reverts-to rules (<see cref="XidNegotiator"/>) the
-    /// initiator applies. When figc5.1 is redrawn this should move onto the SDL.
-    /// </para>
-    /// <para>
-    /// Per §6.3.2 ¶7 the responder "chooses to accept the values offered, or
-    /// other acceptable values, and places these values in the XID response." We
-    /// place the <em>agreed</em> (post-merge) values, which is the strongest form
-    /// of "acceptable values" and guarantees both stations converge on the
-    /// identical reverts-to result.
-    /// </para>
+    /// Per §6.3.2 ¶7 the responder "chooses to accept the values offered, or other acceptable
+    /// values, and places these values in the XID response." We place the <em>agreed</em>
+    /// (post-merge) values, which guarantees both stations converge on the identical
+    /// reverts-to result. In Negotiating the command is answered at once, not saved, unless
+    /// <see cref="Ax25SessionQuirks.Ax25Spec132MdlAnswersXidCommandWhileNegotiating"/> is off.
     /// </remarks>
     public void RespondToXidCommand(Ax25Frame command)
     {
         ArgumentNullException.ThrowIfNull(command);
-
-        XidParameters commandParams =
-            !command.Info.IsEmpty && XidInfoField.TryParse(command.Info.Span, out var parsed)
-                ? parsed
-                : new XidParameters();
-
-        // Apply the §6.3.2 merge to our link context (our offer vs theirs).
-        XidNegotiator.ApplyNegotiated(linkContext, Offered, commandParams);
-
-        // Echo the agreed values back in the response so the initiator's merge
-        // (its offer vs our response) lands on the identical result.
-        var agreed = DefaultOfferFor(linkContext);
-        var response = Ax25Frame.Xid(
-            destination: mdlContext.Remote,
-            source: mdlContext.Local,
-            info: XidInfoField.Encode(agreed),
-            isCommand: false,
-            pollFinal: true,           // F=1 - the initiator's figc5.2 F_eq_1 diamond requires it
-            digipeaters: mdlContext.Digipeaters);
-        responderSendFrame(response.ToBytes());
+        SyncQuirks();
+        machine.PostEvent(new XidCommandReceived(command));
     }
 
     private void OnMdlSignal(MdlSignal signal) => MdlSignalEmitted?.Invoke(this, signal);
@@ -369,6 +344,55 @@ public sealed class Ax25ManagementDataLink
 
         // The link's parameters are settled (see Ax25SessionContext.ParametersNegotiated).
         linkContext.ParametersNegotiated = true;
+    }
+
+    // One of the six Response boxes (figure C5.1, XID Command): merge that one parameter of the
+    // received command (our offer against it, §6.3.2) into the REAL link context, and put the
+    // agreed value in the response being built. The first box of a command fixes our offer and
+    // reads the command's parameters; an empty or malformed information field means "no
+    // parameters offered".
+    private void RespondNegotiation(XidParameter parameter, TransitionContext tx)
+    {
+        if (parameter == XidParameter.ClassesOfProcedures)
+        {
+            responderOffer = Offered;
+            var frame = tx.IncomingFrame;
+            responderCommand =
+                frame is { } f && !f.Info.IsEmpty && XidInfoField.TryParse(f.Info.Span, out var parsed)
+                    ? parsed
+                    : new XidParameters();
+            responseBeingBuilt = new XidParameters();
+        }
+
+        XidNegotiator.Apply(parameter, linkContext, responderOffer, responderCommand);
+        linkContext.ParametersNegotiated = true;
+
+        var agreed = DefaultOfferFor(linkContext);
+        responseBeingBuilt = parameter switch
+        {
+            XidParameter.ClassesOfProcedures => responseBeingBuilt with { ClassesOfProcedures = agreed.ClassesOfProcedures },
+            XidParameter.OptionalFunctions => responseBeingBuilt with { HdlcOptionalFunctions = agreed.HdlcOptionalFunctions },
+            XidParameter.N1 => responseBeingBuilt with { IFieldLengthRxBits = agreed.IFieldLengthRxBits },
+            XidParameter.Window => responseBeingBuilt with { WindowSizeRx = agreed.WindowSizeRx },
+            XidParameter.Retry => responseBeingBuilt with { Retries = agreed.Retries },
+            XidParameter.T1 => responseBeingBuilt with { AckTimerMillis = agreed.AckTimerMillis },
+            _ => throw new ArgumentOutOfRangeException(nameof(parameter), parameter, null),
+        };
+    }
+
+    // The XID Response verb: send the response built in this chain. F is the pending P/F bit,
+    // which P := 1 just set, so the frame goes out with F = 1 and the initiator's F = 1 diamond
+    // (figure C5.2) accepts it.
+    private void SendXidResponse(TransitionContext tx)
+    {
+        var response = Ax25Frame.Xid(
+            destination: mdlContext.Remote,
+            source: mdlContext.Local,
+            info: XidInfoField.Encode(responseBeingBuilt),
+            isCommand: false,
+            pollFinal: tx.Pending.PfBit ?? true,
+            digipeaters: mdlContext.Digipeaters);
+        responderSendFrame(response.ToBytes());
     }
 
     /// <summary>

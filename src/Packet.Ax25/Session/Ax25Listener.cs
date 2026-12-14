@@ -1604,7 +1604,7 @@ public sealed partial class Ax25Listener : IAsyncDisposable
         // handler, and would FRMR-handle a FRMR as a full link reset):
         //
         //  • XID *command* → we are the responder: build + send the XID
-        //    response (the un-transcribed figc5.1 responder path).
+        //    response (figure C5.1, XID Command, run from the tables).
         //  • XID *response* while negotiating → we are the initiator: figc5.2
         //    applies the negotiated parameters.
         //  • FRMR while negotiating → figc5.2 §6.3.2 ¶1 v2.0 fallback.

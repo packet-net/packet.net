@@ -526,6 +526,16 @@ public sealed record Ax25SessionQuirks
     public bool Ax25Spec128MdlFrmrStopsTm201 { get; init; } = true;
 
     /// <summary>
+    /// Work around <c>packethacking/ax25spec#132</c>: figure C5.2 saves an XID command received
+    /// while negotiating, so it goes unanswered until our own exchange ends. When <c>true</c>
+    /// (default) it is answered at once by Ready's XID Command arm (figure C5.1) and the
+    /// negotiation carries on, which is what an answering station has always done. When
+    /// <c>false</c> it is saved as drawn. Delete once the figure answers it.
+    /// </summary>
+    [Ax25SpecIssue(132)]
+    public bool Ax25Spec132MdlAnswersXidCommandWhileNegotiating { get; init; } = true;
+
+    /// <summary>
     /// Work around <c>packethacking/ax25spec#9</c>: the figures only reset the
     /// retry counter RC on the Timer-Recovery checkpoint branch where
     /// <i>everything</i> is acknowledged (figc4.5's RR-response F=1 path with
@@ -643,6 +653,7 @@ public sealed record Ax25SessionQuirks
         Ax25Spec126MdlRetryCountIsOneCounter = false,
         Ax25Spec127MdlRetryStaysNegotiating = false,
         Ax25Spec128MdlFrmrStopsTm201 = false,
+        Ax25Spec132MdlAnswersXidCommandWhileNegotiating = false,
         Ax25Spec9AckProgressResetsRc = false,
         Ax25Spec13ClampSrejWindowToHalfModulus = false,
     };
