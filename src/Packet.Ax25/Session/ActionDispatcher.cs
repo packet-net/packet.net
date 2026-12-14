@@ -57,7 +57,11 @@ public sealed class ActionDispatcher : IActionDispatcher
     private readonly Action<InternalSignal> sendInternal;
     private readonly Action<MdlSignal> sendMdl;
     private readonly Action<TransitionContext> sendXidCommand;
-    private readonly Action<TransitionContext> applyNegotiatedParameters;
+    private readonly Action<TransitionContext> retransmitXidCommand;
+    private readonly Action<XidParameter> initiateNegotiation;
+    private readonly Action<XidParameter, TransitionContext> completeNegotiation;
+    private readonly Action<Ax25SessionContext> setSegmentorOff;
+    private readonly Action<Ax25SessionContext> setVersion20Defaults;
     private readonly Action<Ax25SessionContext> setVersion20;
     private readonly ISubroutineRegistry subroutines;
 
@@ -292,12 +296,28 @@ public sealed class ActionDispatcher : IActionDispatcher
     /// a no-op; only the MDL driver wires it (the data-link machine never emits
     /// this verb).
     /// </param>
-    /// <param name="applyNegotiatedParameters">
-    /// Called when the MDL <c>Apply Negotiated Parameters</c> subroutine verb
-    /// fires (figc5.2) - the §6.3.2 reverts-to merge of our offer and the peer's
-    /// XID response. Defaults to a no-op (the figc5.3-figc5.8 per-parameter
-    /// subroutines are an un-transcribed placeholder); the MDL driver supplies
-    /// the real merge via <see cref="XidNegotiator"/>.
+    /// <param name="retransmitXidCommand">
+    /// Called when the MDL <c>Retransmit XID command</c> verb fires: send the last command again.
+    /// Defaults to a no-op; only the MDL driver wires it.
+    /// </param>
+    /// <param name="initiateNegotiation">
+    /// Called for each of the six MDL <c>Initiate ... Negotiation</c> verbs: put that one parameter
+    /// of our offer into the XID command being built (§6.3.2). Defaults to a no-op.
+    /// </param>
+    /// <param name="completeNegotiation">
+    /// Called for each of the six MDL <c>Complete ... Negotiation</c> verbs: merge that one
+    /// parameter (our offer against the peer's XID response, §6.3.2) into the link. Defaults to a
+    /// no-op; the MDL driver supplies the merge via <see cref="XidNegotiator"/>.
+    /// </param>
+    /// <param name="setSegmentorOff">
+    /// Called when the MDL <c>Set Segmentor Off</c> verb fires. Defaults to clearing
+    /// <see cref="Ax25SessionContext.SegmenterReassemblerEnabled"/> on the dispatching context; the
+    /// MDL driver points it at the real link context.
+    /// </param>
+    /// <param name="setVersion20Defaults">
+    /// Called when the MDL <c>Set Version 2.0 Defaults</c> verb fires (§6.3.2 version 2.0 defaults).
+    /// Defaults to <see cref="XidNegotiator.ApplyVersion20Defaults"/> on the dispatching context; the
+    /// MDL driver points it at the real link context.
     /// </param>
     /// <param name="setVersion20">
     /// Called when the shared <c>set_version_2_0</c> verb fires. Defaults to the
@@ -318,7 +338,11 @@ public sealed class ActionDispatcher : IActionDispatcher
         ISubroutineRegistry? subroutines = null,
         Action<MdlSignal>? sendMdl = null,
         Action<TransitionContext>? sendXidCommand = null,
-        Action<TransitionContext>? applyNegotiatedParameters = null,
+        Action<TransitionContext>? retransmitXidCommand = null,
+        Action<XidParameter>? initiateNegotiation = null,
+        Action<XidParameter, TransitionContext>? completeNegotiation = null,
+        Action<Ax25SessionContext>? setSegmentorOff = null,
+        Action<Ax25SessionContext>? setVersion20Defaults = null,
         Action<Ax25SessionContext>? setVersion20 = null)
     {
         this.onTimerExpiry = onTimerExpiry ?? throw new ArgumentNullException(nameof(onTimerExpiry));
@@ -337,7 +361,11 @@ public sealed class ActionDispatcher : IActionDispatcher
         // the MDL driver overrides it with the full §1436 v2.0 default set.
         this.sendMdl = sendMdl ?? (_ => { });
         this.sendXidCommand = sendXidCommand ?? (_ => { });
-        this.applyNegotiatedParameters = applyNegotiatedParameters ?? (_ => { });
+        this.retransmitXidCommand = retransmitXidCommand ?? (_ => { });
+        this.initiateNegotiation = initiateNegotiation ?? (_ => { });
+        this.completeNegotiation = completeNegotiation ?? ((_, _) => { });
+        this.setSegmentorOff = setSegmentorOff ?? (c => c.SegmenterReassemblerEnabled = false);
+        this.setVersion20Defaults = setVersion20Defaults ?? XidNegotiator.ApplyVersion20Defaults;
         this.setVersion20 = setVersion20 ?? DowngradeToVersion20;
     }
 
@@ -407,11 +435,12 @@ public sealed class ActionDispatcher : IActionDispatcher
     /// every figure-spelling variant has already been folded to one typed
     /// member before it reaches us (no runtime alias map, no string
     /// normalisation). The dispatch below is a switch <em>expression</em>
-    /// over that closed set: a new or renamed verb that lands without a
-    /// matching arm is a compile error (CS8509), which with
-    /// <c>TreatWarningsAsErrors</c> on fails the build - killing the
-    /// verb-vs-dispatch bug class (UI-reception #258, DL-DATA-while-
-    /// connecting #263) at compile time rather than at runtime.
+    /// over the verbs of the machines packet.net runs. A verb with no arm
+    /// (those of machines packet.net does not run, or one a new package version
+    /// added to a machine it does) throws <see cref="SdlVerbNotBoundException"/>
+    /// naming it; the table-surface test names every such verb the run tables
+    /// use, so the verb-vs-dispatch bug class (UI-reception #258,
+    /// DL-DATA-while-connecting #263) fails in the build, not on air.
     /// </para>
     /// <para>
     /// Each arm has side effects (mutate ctx, arm/cancel timers, send
@@ -477,37 +506,12 @@ public sealed class ActionDispatcher : IActionDispatcher
             verb = Ax25ActionVerb.NRAssignVR;
         }
 
-        // Quirk Ax25Spec47TimerRecoveryDrainAdvancesVR (default on): figc4.5's
-        // in-sequence I_received stored-frame drain loop body draws
-        // `V(r) := V(r) - 1`, where the structurally-identical figc4.4 (Connected)
-        // handler uses `V(r) := V(r) + 1`. The drain must ADVANCE V(R) past each
-        // consecutively-stored (SREJ-gap-filled) frame it delivers; the decrement
-        // leaves V(R) under-advanced, so the peer's next genuine window retransmit
-        // is re-accepted and re-delivered and the link fails to converge
-        // (packethacking/ax25spec#47; direwolf's dl_data_indication drain advances vr). The
-        // verb `V(r) := V(r) - 1` (VRAssignVR1) appears ONLY in these three figc4.5
-        // drain loops, so rewriting it to VRAssignVRPlus1 is precisely scoped - no
-        // trigger gate needed. Remove once ax25sdl ships a corrected figc4.5.
-        if (ctx.Quirks.Ax25Spec47TimerRecoveryDrainAdvancesVR
-            && verb == Ax25ActionVerb.VRAssignVR1)
-        {
-            verb = Ax25ActionVerb.VRAssignVRPlus1;
-        }
-
-        // Exhaustive dispatch. Every arm yields a value (via Do for the
-        // void-returning ones) so the compiler enforces completeness; the
-        // result is discarded. A missing or renamed enum member fails the
-        // build with CS8509 (an error here, TreatWarningsAsErrors) - that is
-        // the whole point: a new verb cannot ship without a handler.
-        //
-        // CS8524 is the *separate* "you didn't handle an out-of-band integer
-        // cast of the enum" diagnostic. We suppress only that one: the verb
-        // always originates from the generated Packet.Ax25.Sdl tables, so it
-        // is only ever a defined member; an `(Ax25ActionVerb)999` cast is
-        // unreachable. Suppressing CS8524 here (and deliberately NOT adding a
-        // `_ =>` wildcard arm, which would swallow future named members) keeps
-        // CS8509's named-member exhaustiveness fully active.
-#pragma warning disable CS8524
+        // One arm per verb of the machines packet.net runs (the data link and the
+        // management data link), then a wildcard that throws for the verbs of machines
+        // it does not run. Each arm yields a value (via Do for the void-returning
+        // ones); the result is discarded. A verb a new Packet.Ax25.Sdl version adds
+        // to a machine we do run is not caught by the compiler here: the table-surface
+        // test names it.
         _ = verb switch
         {
             // ─── Flag mutations ────────────────────────────────────────
@@ -726,12 +730,45 @@ public sealed class ActionDispatcher : IActionDispatcher
             // Apply Negotiated Parameters (figc5.2, subroutine placeholder): the
             // §6.3.2 reverts-to merge. The MDL driver supplies the real merge
             // (XidNegotiator.ApplyNegotiated); default is a no-op.
-            Ax25ActionVerb.ApplyNegotiatedParameters => Do(() => applyNegotiatedParameters(tx)),
+            // The six per-parameter negotiation boxes and the XID command they feed
+            // (figures C5.1 / C5.2). Initiate puts one parameter of our offer in the
+            // command being built; Complete merges one parameter of the response.
+            Ax25ActionVerb.InitiateClassesOfProceduresNegotiation => Do(() => initiateNegotiation(XidParameter.ClassesOfProcedures)),
+            Ax25ActionVerb.InitiateOptionalFunctionsNegotiation => Do(() => initiateNegotiation(XidParameter.OptionalFunctions)),
+            Ax25ActionVerb.InitiateN1Negotiation => Do(() => initiateNegotiation(XidParameter.N1)),
+            Ax25ActionVerb.InitiateWindowNegotiation => Do(() => initiateNegotiation(XidParameter.Window)),
+            Ax25ActionVerb.InitiateRetryNegotiation => Do(() => initiateNegotiation(XidParameter.Retry)),
+            Ax25ActionVerb.InitiateT1Negotiation => Do(() => initiateNegotiation(XidParameter.T1)),
+            Ax25ActionVerb.CompleteClassesOfProceduresNegotiation => Do(() => completeNegotiation(XidParameter.ClassesOfProcedures, tx)),
+            Ax25ActionVerb.CompleteOptionalFunctionsNegotiation => Do(() => completeNegotiation(XidParameter.OptionalFunctions, tx)),
+            Ax25ActionVerb.CompleteN1Negotiation => Do(() => completeNegotiation(XidParameter.N1, tx)),
+            Ax25ActionVerb.CompleteWindowNegotiation => Do(() => completeNegotiation(XidParameter.Window, tx)),
+            Ax25ActionVerb.CompleteRetryNegotiation => Do(() => completeNegotiation(XidParameter.Retry, tx)),
+            Ax25ActionVerb.CompleteT1Negotiation => Do(() => completeNegotiation(XidParameter.T1, tx)),
+            Ax25ActionVerb.RetransmitXIDCommand => Do(() => retransmitXidCommand(tx)),
+            // AV := 0 clears the retry count. The one-counter quirk (ax25spec#126) makes AV, RC
+            // and AC the same variable, which is how the count has always run.
+            Ax25ActionVerb.AVAssign0 => Do(() =>
+            {
+                if (ctx.Quirks.Ax25Spec126MdlRetryCountIsOneCounter)
+                {
+                    ctx.RC = 0;
+                }
+                else
+                {
+                    ctx.AV = 0;
+                }
+            }),
+            // FRMR response: the peer cannot do XID, so version 2.0 (§6.3.2).
+            Ax25ActionVerb.SetSegmentorOff => Do(() => setSegmentorOff(ctx)),
+            Ax25ActionVerb.SetVersion20Defaults => Do(() => setVersion20Defaults(ctx)),
             // MDL → Layer 3 primitives (figc5.x, §5.1 / §C5.3).
             Ax25ActionVerb.MDLNEGOTIATEConfirm => Do(() => sendMdl(new MdlNegotiateConfirmSignal())),
+            Ax25ActionVerb.MDLERRORIndicateA => Do(() => sendMdl(new MdlErrorIndicateSignal("A"))),
             Ax25ActionVerb.MDLERRORIndicateB => Do(() => sendMdl(new MdlErrorIndicateSignal("B"))),
             Ax25ActionVerb.MDLERRORIndicateC => Do(() => sendMdl(new MdlErrorIndicateSignal("C"))),
             Ax25ActionVerb.MDLERRORIndicateD => Do(() => sendMdl(new MdlErrorIndicateSignal("D"))),
+            Ax25ActionVerb.MDLERRORIndicateE => Do(() => sendMdl(new MdlErrorIndicateSignal("E"))),
 
             Ax25ActionVerb.PushOnIFrameQueue => Do(() => PushOnIFrameQueue(tx)),
             Ax25ActionVerb.PushOnIFrameQueueNoteWordOrder => Do(() => PushOnIFrameQueue(tx)),
@@ -971,11 +1008,6 @@ public sealed class ActionDispatcher : IActionDispatcher
             Ax25ActionVerb.VSAssignVSPlus1 => Do(() => ctx.VS = ctx.IncrementSeq(ctx.VS)),
             Ax25ActionVerb.VRAssign0 => Do(() => ctx.VR = 0),
             Ax25ActionVerb.VRAssignVRPlus1 => Do(() => ctx.VR = ctx.IncrementSeq(ctx.VR)),
-            // figc4.5 Timer Recovery draws the stored-frame drain with
-            // V(r) := V(r) - 1. The decrement is surprising for a drain and is
-            // flagged for spec-author confirmation (ax25spec#47); encoded
-            // faithfully here pending that review.
-            Ax25ActionVerb.VRAssignVR1 => Do(() => ctx.VR = ctx.DecrementSeq(ctx.VR)),
             Ax25ActionVerb.VAAssign0 => Do(() => ctx.VA = 0),
             Ax25ActionVerb.XAssignVS => Do(() => ctx.X = ctx.VS),
             Ax25ActionVerb.VSAssignNR => Do(() => ctx.VS = ExtractNr(tx)),
@@ -1042,8 +1074,11 @@ public sealed class ActionDispatcher : IActionDispatcher
             // the fresh-frame drain (figc4.4 t03 "I frame pops off queue") would
             // renumber it to the post-loop V(s) (=X). See EmitOldIFrame.
             Ax25ActionVerb.PushOldIFrameOntoQueue => Do(() => EmitOldIFrame(tx, ctx.VS)),
+
+            // Verbs of machines packet.net does not run (physical layer, link multiplexer,
+            // reassembler, management data-link subroutine bodies).
+            _ => throw new SdlVerbNotBoundException(verb),
         };
-#pragma warning restore CS8524
     }
 
     /// <summary>

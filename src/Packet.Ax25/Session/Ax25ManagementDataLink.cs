@@ -5,9 +5,9 @@ using Packet.Core;
 namespace Packet.Ax25.Session;
 
 /// <summary>
-/// The runtime driver for the AX.25 v2.2 <strong>management data-link (MDL)</strong>
+/// The runtime driver for the AX.25 <strong>management data-link (MDL)</strong>
 /// state machine - the XID parameter-negotiation FSM of Appendix C5
-/// (figc5.1 <c>Ready</c> / figc5.2 <c>Negotiating</c>). It is the consumer of the
+/// (figures C5.1 <c>Ready</c> / C5.2 <c>Negotiating</c>). It is the consumer of the
 /// <c>MDL-NEGOTIATE Request</c> poke the data-link side emits after the UA on a
 /// v2.2 connect (figc4.6), and it drives the single XID command/response
 /// exchange that turns SREJ / segmentation / modulo / window / T1 / N2 from
@@ -16,14 +16,13 @@ namespace Packet.Ax25.Session;
 /// <remarks>
 /// <para>
 /// This is a small (2-state) sibling of <see cref="Ax25Session"/>. It is driven
-/// from the same generated tables (<see cref="ManagementDataLink_Ready"/> /
+/// from the generated tables (<see cref="ManagementDataLink_Ready"/> /
 /// <see cref="ManagementDataLink_Negotiating"/>) through the same
 /// <see cref="Ax25Session"/> / <see cref="ActionDispatcher"/> / <see cref="GuardEvaluator"/>
-/// machinery the data-link uses - reusing that infrastructure rather than
-/// hand-rolling a second interpreter. The MDL-specific behaviour rides on the
-/// dispatcher's injectable MDL hooks (the <c>XID_command</c> builder, the
-/// <c>Apply Negotiated Parameters</c> merge, the full-v2.0 <c>Set Version 2.0</c>,
-/// the MDL→L3 signal sink, the TM201 timer).
+/// machinery the data-link uses. The MDL-specific behaviour rides on the
+/// dispatcher's injectable MDL hooks: the six per-parameter
+/// <c>Initiate</c> / <c>Complete ... Negotiation</c> boxes, the XID command, the
+/// FRMR fallback, the MDL-to-L3 signal sink and TM201.
 /// </para>
 /// <para>
 /// <b>State isolation.</b> The MDL machine reads/writes <c>RC</c> and arms TM201;
@@ -36,12 +35,13 @@ namespace Packet.Ax25.Session;
 /// context's <see cref="Ax25SessionContext.N2"/>.
 /// </para>
 /// <para>
-/// <b>Provenance.</b> The MDL SDL pages are a deliberate prose-derived bootstrap
-/// (Tom-directed; figc5.x not yet redrawn, marked <c>verification_pending</c>).
-/// The figc5.3-figc5.8 per-parameter "reverts-to" subroutines are collapsed in
-/// the SDL to a single <c>Apply Negotiated Parameters</c> placeholder; its
-/// runtime body lives in <see cref="XidNegotiator"/>. See the
-/// management-data-link YAML headers in packet-net/ax25sdl and §5.Z of docs/plan.md.
+/// <b>Provenance.</b> The tables are figures C5.1 and C5.2 as drawn, which carry
+/// open defects (packethacking/ax25spec #126, #127, #128; see the quirks of those
+/// numbers). The per-parameter subroutine pages (figures C5.3 to C5.8) are not run:
+/// their bodies test the wrong value and most calls name no subroutine (#130, #131),
+/// so each box is bound by hand to the §6.3.2 rule for its parameter, in
+/// <see cref="XidNegotiator"/>. The XID command <em>responder</em> (figure C5.1, Ready) is
+/// still hand-written, in <see cref="RespondToXidCommand"/>.
 /// </para>
 /// </remarks>
 public sealed class Ax25ManagementDataLink
@@ -51,6 +51,12 @@ public sealed class Ax25ManagementDataLink
     private readonly Ax25SessionContext linkContext;
     private readonly XidParameters? explicitOffer;
     private readonly Action<ReadOnlyMemory<byte>> responderSendFrame;
+
+    // The XID command being built across the six Initiate boxes of one MDL-NEGOTIATE Request,
+    // and (once sent) the offer the response is merged against and the bytes a retry resends.
+    private XidParameters commandBeingBuilt = new();
+    private XidParameters sentOffer = new();
+    private ReadOnlyMemory<byte> lastCommand;
 
     /// <summary>
     /// Our XID offer - an explicit set if one was supplied at construction, else
@@ -141,6 +147,7 @@ public sealed class Ax25ManagementDataLink
             Remote = linkContext.Remote,
             Digipeaters = linkContext.Digipeaters,
             N2 = nm201 ?? linkContext.N2,
+            Quirks = linkContext.Quirks,
         };
 
         Ax25Session? selfRef = null;
@@ -152,6 +159,7 @@ public sealed class Ax25ManagementDataLink
                 // TM201_expiry event. Any other timer name is a wiring bug.
                 if (name == Ax25TimerNames.TM201)
                 {
+                    SyncQuirks();
                     selfRef!.PostEvent(new Tm201Expiry());
                 }
                 else
@@ -163,15 +171,14 @@ public sealed class Ax25ManagementDataLink
             // the non-null contract. XID goes out via sendXidCommand instead.
             sendSFrame: _ => { },
             sendMdl: OnMdlSignal,
-            sendXidCommand: tx => sendFrame(BuildXidCommand().ToBytes()),
-            // Apply Negotiated Parameters: parse the peer's XID response off the
-            // triggering frame and run the §6.3.2 reverts-to merge into the REAL
-            // data-link context.
-            applyNegotiatedParameters: ApplyNegotiatedParameters,
-            // Set Version 2.0 here means the COMPLETE §1436 v2.0 default set
-            // applied to the real link context (not merely IsExtended=false) -
-            // the figc5.2 FRMR path draws a single "Set Version 2.0" box.
-            setVersion20: _ => XidNegotiator.ApplyVersion20Defaults(linkContext));
+            sendXidCommand: SendXidCommand,
+            retransmitXidCommand: _ => sendFrame(lastCommand),
+            initiateNegotiation: InitiateNegotiation,
+            completeNegotiation: CompleteNegotiation,
+            // The FRMR path (figure C5.2) acts on the REAL link, not the MDL's own context.
+            setSegmentorOff: _ => linkContext.SegmenterReassemblerEnabled = false,
+            // The COMPLETE §6.3.2 version 2.0 default set, applied to the real link context.
+            setVersion20Defaults: _ => XidNegotiator.ApplyVersion20Defaults(linkContext));
         // NB: TM201's duration is left at the dispatcher default (3000 ms - the
         // management analogue of T1; §C5.3 gives no numeric default). We do NOT
         // seed it from linkContext.T1V here: the MDL driver is built before the
@@ -180,11 +187,10 @@ public sealed class Ax25ManagementDataLink
         // negotiation outcome is independent of the retry cadence; only the
         // give-up timing depends on TM201, and 3000 ms is the spec's T1 default.
 
-        // The standard exhaustive binding table over the MDL context: it binds
-        // every Ax25Guard atom, including RC_eq_NM201 (figc5.2's TM201-expiry
-        // retry-limit diamond - RC == NM201, with NM201 carried in the MDL
-        // context's N2) and F_eq_1 (the figc5.2 XID-response final-bit diamond,
-        // reading the MDL machine's current trigger frame).
+        // The standard binding table over the MDL context: it binds AC > NM201
+        // (figc5.2's TM201-expiry retry-limit diamond, with NM201 carried in the MDL
+        // context's N2), F_eq_1 (the XID-response final-bit diamond, reading the MDL
+        // machine's current trigger frame) and XID Rejected? (the FRMR diamond).
         var bindings = Ax25SessionBindings.CreateDefault(
             mdlContext, scheduler, () => selfRef?.CurrentTrigger);
         var guards = new GuardEvaluator(bindings);
@@ -207,7 +213,11 @@ public sealed class Ax25ManagementDataLink
     /// <c>Negotiating</c>. This is the handler the data-link side's
     /// <see cref="MdlNegotiateRequestSignal"/> poke maps to.
     /// </summary>
-    public void Negotiate() => machine.PostEvent(new MdlNegotiateRequest());
+    public void Negotiate()
+    {
+        SyncQuirks();
+        machine.PostEvent(new MdlNegotiateRequest());
+    }
 
     /// <summary>
     /// Feed an inbound XID frame to the MDL machine. The frame is routed as an
@@ -221,19 +231,21 @@ public sealed class Ax25ManagementDataLink
     public void OnXidReceived(Ax25Frame frame)
     {
         ArgumentNullException.ThrowIfNull(frame);
+        SyncQuirks();
         machine.PostEvent(new XidResponseReceived(frame));
     }
 
     /// <summary>
-    /// Feed an inbound FRMR frame to the MDL machine (figc5.2 t02): a pre-v2.2
-    /// peer rejecting our XID command. From <c>Negotiating</c> this triggers the
-    /// §6.3.2 ¶1 version-2.0 fallback. A FRMR arriving in <c>Ready</c> (no
-    /// command outstanding) has no MDL transition and is ignored.
+    /// Feed an inbound FRMR frame to the MDL machine (figure C5.2, FRMR Response): a pre-v2.2
+    /// peer rejecting our XID command. From <c>Negotiating</c>, a FRMR that rejects the XID
+    /// triggers the §6.3.2 ¶1 version-2.0 fallback and MDL-ERROR (E). A FRMR arriving in
+    /// <c>Ready</c> (no command outstanding) has no MDL transition and is ignored.
     /// </summary>
     public void OnFrmrReceived(Ax25Frame frame)
     {
         ArgumentNullException.ThrowIfNull(frame);
-        machine.PostEvent(new FrmrReceived(frame));
+        SyncQuirks();
+        machine.PostEvent(new FrmrResponseReceived(frame));
     }
 
     /// <summary>
@@ -299,34 +311,65 @@ public sealed class Ax25ManagementDataLink
 
     private void OnMdlSignal(MdlSignal signal) => MdlSignalEmitted?.Invoke(this, signal);
 
-    private void ApplyNegotiatedParameters(TransitionContext tx)
+    // The MDL's context holds the quirk set it was built with; follow the link's, which a
+    // caller may replace after construction.
+    private void SyncQuirks() => mdlContext.Quirks = linkContext.Quirks;
+
+    // One of the six Initiate boxes: add that one parameter of our offer to the command
+    // being built. The first box of a request starts a fresh command.
+    private void InitiateNegotiation(XidParameter parameter)
     {
-        // The triggering frame is the peer's XID response; parse its info field.
-        // A malformed / empty info field means "no parameters offered" → the
-        // merge falls through to the spec defaults per field (§4.3.3.7 ¶1024).
-        var frame = tx.IncomingFrame;
-        XidParameters response;
-        if (frame is { } f && !f.Info.IsEmpty
-            && XidInfoField.TryParse(f.Info.Span, out var parsed))
+        if (parameter == XidParameter.ClassesOfProcedures)
         {
-            response = parsed;
-        }
-        else
-        {
-            response = new XidParameters();
+            commandBeingBuilt = new XidParameters();
         }
 
-        XidNegotiator.ApplyNegotiated(linkContext, Offered, response);
+        var offer = Offered;
+        commandBeingBuilt = parameter switch
+        {
+            XidParameter.ClassesOfProcedures => commandBeingBuilt with { ClassesOfProcedures = offer.ClassesOfProcedures },
+            XidParameter.OptionalFunctions => commandBeingBuilt with { HdlcOptionalFunctions = offer.HdlcOptionalFunctions },
+            XidParameter.N1 => commandBeingBuilt with { IFieldLengthRxBits = offer.IFieldLengthRxBits },
+            XidParameter.Window => commandBeingBuilt with { WindowSizeRx = offer.WindowSizeRx },
+            XidParameter.Retry => commandBeingBuilt with { Retries = offer.Retries },
+            XidParameter.T1 => commandBeingBuilt with { AckTimerMillis = offer.AckTimerMillis },
+            _ => throw new ArgumentOutOfRangeException(nameof(parameter), parameter, null),
+        };
     }
 
-    private Ax25Frame BuildXidCommand()
-        => Ax25Frame.Xid(
+    // The XID command verb: send the command built in this chain, P from the pending P/F bit
+    // (P := 1 ran before it). What was sent is what the response is merged against.
+    private void SendXidCommand(TransitionContext tx)
+    {
+        sentOffer = commandBeingBuilt;
+        var command = Ax25Frame.Xid(
             destination: mdlContext.Remote,
             source: mdlContext.Local,
-            info: XidInfoField.Encode(Offered),
+            info: XidInfoField.Encode(sentOffer),
             isCommand: true,
-            pollFinal: true,           // error A ("XID command without P=1", §C5.3) implies P=1
+            pollFinal: tx.Pending.PfBit ?? true,
             digipeaters: mdlContext.Digipeaters);
+        lastCommand = command.ToBytes();
+        responderSendFrame(lastCommand);
+    }
+
+    // One of the six Complete boxes: merge that one parameter of the peer's XID response (our
+    // sent offer against it, §6.3.2) into the REAL link context. A malformed or empty
+    // information field means "no parameters offered", so each parameter falls to its default
+    // (§4.3.3.7 ¶1024).
+    private void CompleteNegotiation(XidParameter parameter, TransitionContext tx)
+    {
+        var frame = tx.IncomingFrame;
+        XidParameters response =
+            frame is { } f && !f.Info.IsEmpty && XidInfoField.TryParse(f.Info.Span, out var parsed)
+                ? parsed
+                : new XidParameters();
+
+        XidNegotiator.Apply(parameter, linkContext, sentOffer, response);
+
+        // The link's parameters are settled (see Ax25SessionContext.ParametersNegotiated).
+        linkContext.ParametersNegotiated = true;
+    }
 
     /// <summary>
     /// Derive a sensible offered XID parameter set from a session context - our

@@ -75,6 +75,13 @@ public sealed record DiscReceived(Ax25Frame Frame) : Ax25Event("DISC_received");
 public sealed record UaReceived(Ax25Frame Frame) : Ax25Event("UA_received");
 public sealed record DmReceived(Ax25Frame Frame) : Ax25Event("DM_received");
 public sealed record FrmrReceived(Ax25Frame Frame) : Ax25Event("FRMR_received");
+
+/// <summary>
+/// An FRMR received while the management data link is negotiating: a peer that cannot do XID
+/// rejecting our XID command (figure C5.2, FRMR Response). The data link sees the same frame as
+/// <see cref="FrmrReceived"/>.
+/// </summary>
+public sealed record FrmrResponseReceived(Ax25Frame Frame) : Ax25Event("FRMR_response_received");
 public sealed record XidReceived(Ax25Frame Frame) : Ax25Event("XID_received");
 public sealed record TestReceived(Ax25Frame Frame) : Ax25Event("TEST_received");
 

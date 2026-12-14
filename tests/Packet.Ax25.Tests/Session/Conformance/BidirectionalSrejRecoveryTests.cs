@@ -25,10 +25,9 @@ namespace Packet.Ax25.Tests.Session.Conformance;
 /// frames but left V(R) pointing at an already-delivered sequence number - and the
 /// peer's next genuine (still-unacknowledged) window retransmit was then taken for
 /// new data and <b>re-delivered</b>. Reproduced identically on this C# reference
-/// and on ax25-ts at the merged #285 commit. Fixed by
-/// <see cref="Ax25SessionQuirks.Ax25Spec47TimerRecoveryDrainAdvancesVR"/> (default
-/// on, off under <see cref="Ax25SessionQuirks.StrictlyFaithful"/>). The same fix is
-/// mirrored to ax25-ts.
+/// and on ax25-ts at the merged #285 commit. Fixed in the tables themselves from
+/// Packet.Ax25.Sdl 0.14.0 (fix A of the AX.25 2.3 move; the quirk that rewrote the verb
+/// is gone), so this scenario now runs on the figure as drawn.
 /// </para>
 /// <para>
 /// <b>R2 - simultaneous-bidirectional ring-wrap recovers via selective replay.</b>
@@ -128,37 +127,6 @@ public class BidirectionalSrejRecoveryTests
         h.A.Delivered.Select(p => (int)p[0]).Should().Equal(new[] { 0x80, 0x81 });
         h.B.Delivered.Select(p => (int)p[0]).Should().Equal(new[] { 0x01 });
         h.AssertConverged();
-    }
-
-    /// <summary>Quirk-isolation tripwire: with <i>only</i>
-    /// <see cref="Ax25SessionQuirks.Ax25Spec47TimerRecoveryDrainAdvancesVR"/> turned
-    /// off (every other correction still on), the same scenario reproduces the
-    /// figc4.5-drain defect exactly - A delivers B's stream twice and the link does
-    /// not converge. This proves the figc4.5 decrement is the sole cause of R1 (not
-    /// some other quirk) and that the default-on quirk is what closes it. If this
-    /// stops reproducing, the figure has likely been corrected upstream and the quirk
-    /// can be retired.</summary>
-    [Fact]
-    public void Bidirectional_mod8_srej_lowN_reproduces_defect_with_only_spec47_off()
-    {
-        var quirks = Ax25SessionQuirks.Default with { Ax25Spec47TimerRecoveryDrainAdvancesVR = false };
-        var h = TwoStationHarness.Build(srej: true, k: 4, n2: 80, quirks: quirks);
-        h.Connect();
-        h.CheckAfterEachStep = false;
-        h.Link.Drop = FiniteDrops(1, 3);
-
-        h.Submit(h.A, 0x01);
-        h.Submit(h.B, 0x80);
-        h.Submit(h.B, 0x81);
-        for (int r = 0; r < 160 && !Converged(h); r++)
-        {
-            h.AdvanceT1();
-        }
-
-        // The faithful-decrement defect: B's two payloads delivered to A twice, and
-        // the link never reconverges (V(R) was left under-advanced).
-        h.A.Delivered.Select(p => (int)p[0]).Should().Equal(new[] { 0x80, 0x81, 0x80, 0x81 });
-        Converged(h).Should().BeFalse();
     }
 
     /// <summary>Generative sweep of the simultaneous-bidirectional low-n SREJ regime

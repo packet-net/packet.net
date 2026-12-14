@@ -492,39 +492,38 @@ public sealed record Ax25SessionQuirks
     public bool Ax25Spec48DmRejectionDegradesToV20 { get; init; } = true;
 
     /// <summary>
-    /// Work around <c>packethacking/ax25spec#47</c>: figc4.5 (Timer Recovery) draws the
-    /// in-sequence <c>I_received</c> stored-frame drain loop with
-    /// <c>V(r) := V(r) - 1</c> in its body, where the structurally-identical
-    /// figc4.4 (Connected) handler - same path, same pre-loop <c>V(r) := V(r) + 1</c>
-    /// - uses <c>V(r) := V(r) + 1</c>. The drain delivers each consecutively-stored
-    /// (previously SREJ-gap-filled) frame and must <i>advance</i> V(R) past it; a
-    /// decrement makes V(R) net-stationary (or regress) the moment one stored frame
-    /// is drained, so a station recovering in Timer Recovery delivers the gap-filled
-    /// frames but leaves V(R) pointing back at an already-delivered sequence number.
-    /// The peer's next (genuine, still-unacknowledged-window) retransmit is then
-    /// taken as new data and <b>re-delivered</b>, and the link fails to converge -
-    /// reproduced under simultaneous bidirectional SREJ at low n (k = 4): A delivers
-    /// the peer's two-frame stream twice (<c>[0x80,0x81,0x80,0x81]</c>).
+    /// Work around <c>packethacking/ax25spec#126</c>: the management data-link figures (C5.1,
+    /// C5.2) clear a retry count as <c>AV</c>, increment it as <c>RC</c> and test it as
+    /// <c>AC</c> against NM201. Run as drawn, <c>AC</c> never changes, so the XID retry limit
+    /// is never reached. When <c>true</c> (default) the three are one counter: <c>AV := 0</c>
+    /// clears <c>RC</c>, and <c>AC &gt; NM201</c> reads it after the increment the same arm
+    /// makes, so the XID command goes out NM201 + 1 times in all, as it always has.
+    /// When <c>false</c> (<see cref="StrictlyFaithful"/>) they are three separate variables.
+    /// Delete once the figures name one variable.
     /// </summary>
-    /// <remarks>
-    /// When <c>true</c> (default), the figc4.5 stored-frame drain advances V(R)
-    /// (the loop-body <c>V(r) := V(r) - 1</c> verb is rewritten to
-    /// <c>V(r) := V(r) + 1</c> in <see cref="ActionDispatcher"/>), matching figc4.4
-    /// and §6.4.2.1 ("accepts the received I frame, increments its receive state
-    /// variable"), so a Timer-Recovery stored-frame drain leaves V(R) correctly past
-    /// the delivered frames. The verb <c>V(r) := V(r) - 1</c> appears <i>only</i> in
-    /// these three figc4.5 drain loops (no other transition uses it), so the rewrite
-    /// is inert everywhere else. When <c>false</c>, the figure runs as drawn (the
-    /// decrement, reproducing the duplicate-delivery / non-convergence for strict
-    /// conformance study). De-facto corroboration: direwolf's
-    /// <c>dl_data_indication</c> drain (<c>ax25_link.c</c>) advances <c>state-&gt;vr</c>
-    /// as it pulls each stored frame off <c>rxdata_by_ns[]</c> - it never decrements.
-    /// Delete once ax25sdl ships a figc4.5 carrying the corrected increment
-    /// (packethacking/ax25spec#47). The figc4.4 (Connected) handler is already correct, so no
-    /// quirk is needed there.
-    /// </remarks>
-    [Ax25SpecIssue(47)]
-    public bool Ax25Spec47TimerRecoveryDrainAdvancesVR { get; init; } = true;
+    [Ax25SpecIssue(126)]
+    public bool Ax25Spec126MdlRetryCountIsOneCounter { get; init; } = true;
+
+    /// <summary>
+    /// Work around <c>packethacking/ax25spec#127</c>: figure C5.2 sends the TM201 expiry retry
+    /// (retransmit the XID command, start TM201) to <c>Ready</c>, where a late XID response
+    /// is an unexpected one (error B) and a second TM201 expiry has no arm. When <c>true</c>
+    /// (default) the retry stays in <c>Negotiating</c>. When <c>false</c> it goes to
+    /// <c>Ready</c> as drawn. Delete once the figure keeps the retry in Negotiating.
+    /// </summary>
+    [Ax25SpecIssue(127)]
+    public bool Ax25Spec127MdlRetryStaysNegotiating { get; init; } = true;
+
+    /// <summary>
+    /// Work around <c>packethacking/ax25spec#128</c>: the FRMR response arms of figure C5.2
+    /// go to <c>Ready</c> without stopping TM201, which then expires in <c>Ready</c> where
+    /// it has no arm. When <c>true</c> (default) both FRMR arms stop TM201 first. The
+    /// MDL-ERROR (E) the Yes arm raises is left as drawn: C5.3 does not define code E, and
+    /// the listener treats anything but a confirm as "not negotiated". Delete once the
+    /// figure stops TM201 on both arms.
+    /// </summary>
+    [Ax25SpecIssue(128)]
+    public bool Ax25Spec128MdlFrmrStopsTm201 { get; init; } = true;
 
     /// <summary>
     /// Work around <c>packethacking/ax25spec#9</c>: the figures only reset the
@@ -641,7 +640,9 @@ public sealed record Ax25SessionQuirks
         Ax25Spec44Mod128ConnectRoutesToV22 = false,
         Ax25Spec45FrmrFallbackReestablishesV20 = false,
         Ax25Spec48DmRejectionDegradesToV20 = false,
-        Ax25Spec47TimerRecoveryDrainAdvancesVR = false,
+        Ax25Spec126MdlRetryCountIsOneCounter = false,
+        Ax25Spec127MdlRetryStaysNegotiating = false,
+        Ax25Spec128MdlFrmrStopsTm201 = false,
         Ax25Spec9AckProgressResetsRc = false,
         Ax25Spec13ClampSrejWindowToHalfModulus = false,
     };

@@ -144,9 +144,12 @@ public class TransitionCoverageTests
             ("TimerRecovery",         "t21_t1_expiry_yes_yes_no"),   // W3: idle recovery N2 exhaustion, peer not busy → Disconnected
             // MDL (management_data_link) - XID negotiation FSM, on the ledger via V5a.
             ("Ready",                 "t01_mdl_negotiate_request"),  // XID command sent on a v2.2 connect
-            ("Negotiating",           "t01_xid_response_received_yes"), // negotiation completes (F=1)
-            ("Negotiating",           "t02_frmr_received"),          // pre-v2.2 peer FRMRs → v2.0 fallback
-            ("Negotiating",           "t03_tm201_expiry_yes"),       // NM201 retry limit → MDL-ERROR C
+            ("Negotiating",           "t04_xid_response_received_yes"), // negotiation completes (F=1)
+            ("Negotiating",           "t05_frmr_response_received_yes"), // pre-v2.2 peer FRMRs the XID → v2.0 fallback, MDL-ERROR E
+            ("Negotiating",           "t05_frmr_response_received_no"), // FRMR of something other than the XID → Ready, no fallback
+            ("Negotiating",           "t02_tm201_expiry_yes"),       // NM201 retry limit → MDL-ERROR C
+            ("TimerRecovery",         "t18_rr_received_no_no_no_yes"), // fix D: bare RR, N(R) out of window, mod-128 → AwaitingV22Connection
+            ("TimerRecovery",         "t19_rnr_received_no_no_no_yes"), // fix D: bare RNR, N(R) out of window, mod-128 → AwaitingV22Connection
         };
         foreach (var (state, id) in mustHit)
         {
@@ -188,8 +191,14 @@ public class TransitionCoverageTests
         // the retransmission that put A in TimerRecovery left the flag set; it now
         // needs the honest scenario (block 39: two peer I frames queued ahead of
         // the LM-SEIZE confirm the first one raises).
-        hit.Should().BeGreaterThanOrEqualTo(242,
-            "the scenario battery should behaviourally exercise every reachable one of the 254 transitions " +
+        // Then 242 -> 244, denominator 254 -> 258 (Packet.Ax25.Sdl 0.14.0, the AX.25 2.3 tables):
+        // fix D splits Timer Recovery's bare RR and RNR N(R)-error arms on Version 2.2 (+2, driven by
+        // a mod-128 case each, blocks 35 and 36); fix E removes Awaiting Connection's DL-DISCONNECT
+        // arm (-1, a save now); the MDL gains the Ready XID Command arms (+2, unreachable until the
+        // XID responder runs on the tables, slice 3 of the move), TM201 expiry and FRMR response
+        // arms (+1 net, the FRMR "no" arm driven in block 26b). The two data-while-re-establishing arms are driven by block 40h (fix B), so 246; the unreachable residue is 12.
+        hit.Should().BeGreaterThanOrEqualTo(246,
+            "the scenario battery should behaviourally exercise every reachable one of the 258 transitions " +
             "(the 12 remaining are documented-unreachable in block 41); " +
             "if this drops, a scenario regressed or a path stopped being reached");
     }
@@ -514,7 +523,7 @@ public class TransitionCoverageTests
             {
                 h.InjectFrameBytes(h.A, Ax25Frame.Dm(la, re, finalBit: false).ToBytes());  // DM F=0 → stay
                 h.InjectFrameBytes(h.A, Ax25Frame.Disc(la, re).ToBytes());                 // DISC → stay
-                h.A.Session.PostEvent(new DlDataRequest(new byte[] { 0x01 }));             // buffered while connecting (t09)
+                h.A.Session.PostEvent(new DlDataRequest(new byte[] { 0x01 }));             // dropped while connecting (t09, fix B)
                 h.Settle();
                 h.AdvanceT1();                                                             // T1 → retransmit SABM
                 h.InjectFrameBytes(h.A, Ax25Frame.Dm(la, re, finalBit: true).ToBytes());   // DM F=1 → Disconnected
@@ -927,7 +936,7 @@ public class TransitionCoverageTests
         }
 
         // 25. MDL error D - an XID response without F=1 while Negotiating (stays
-        // Negotiating, TM201 still running). Negotiating t01_xid_response_received_no.
+        // Negotiating, TM201 still running). Negotiating t04_xid_response_received_no.
         {
             var h = New(extended: true, srej: true, k: 8);
             h.Link.Drop = f => (f.Control & 0xEF) == 0xAF && f.IsCommand && f.Source.Callsign.Equals(h.A.Context.Local);
@@ -942,22 +951,35 @@ public class TransitionCoverageTests
         }
 
         // 26. MDL v2.0 fallback - a pre-v2.2 peer FRMRs the XID command (figc5.2
-        // t02_frmr_received → full §1436 v2.0 defaults, confirm, → Ready).
+        // t05_frmr_response_received_yes → full §1436 v2.0 defaults, MDL-ERROR E, → Ready).
         {
             var h = New(extended: true, srej: true, k: 8);
             h.Link.Drop = f => (f.Control & 0xEF) == 0xAF && f.IsCommand && f.Source.Callsign.Equals(h.A.Context.Local);
             h.StartNegotiation(h.A);
             if (h.A.MdlState == "Negotiating")
             {
-                h.A.Mdl.OnFrmrReceived(Ax25Frame.Frmr(h.A.Context.Local, h.A.Context.Remote, info: ReadOnlySpan<byte>.Empty));
+                h.A.Mdl.OnFrmrReceived(Ax25Frame.Frmr(h.A.Context.Local, h.A.Context.Remote, info: stackalloc byte[] { 0xBF, 0x00, 0x01 }));
+                h.Settle();
+            }
+            Collect(h);
+        }
+        // 26b. A FRMR of some other frame while negotiating (t05_frmr_response_received_no):
+        // nothing to fall back from, → Ready.
+        {
+            var h = New(extended: true, srej: true, k: 8);
+            h.Link.Drop = f => (f.Control & 0xEF) == 0xAF && f.IsCommand && f.Source.Callsign.Equals(h.A.Context.Local);
+            h.StartNegotiation(h.A);
+            if (h.A.MdlState == "Negotiating")
+            {
+                h.A.Mdl.OnFrmrReceived(Ax25Frame.Frmr(h.A.Context.Local, h.A.Context.Remote, info: stackalloc byte[] { 0x00, 0x00, 0x01 }));
                 h.Settle();
             }
             Collect(h);
         }
 
         // 27. MDL TM201 retry + NM201 exhaustion (error C): drop every XID
-        // command so no reply comes; TM201 retries (t03_tm201_expiry_no) then
-        // gives up at RC==NM201 (t03_tm201_expiry_yes → MDL-ERROR C, → Ready).
+        // command so no reply comes; TM201 retries (t02_tm201_expiry_no) then
+        // gives up at AC>NM201 (t02_tm201_expiry_yes → MDL-ERROR C, → Ready).
         {
             var h = New(extended: true, srej: true, k: 8, n2: 2);
             h.Link.Drop = f => (f.Control & 0xEF) == 0xAF && f.Source.Callsign.Equals(h.A.Context.Local);
@@ -1310,8 +1332,10 @@ public class TransitionCoverageTests
 
         // 35. TimerRecovery RR receive column (figc4.5 t18) - the branches the
         // mod-128 block doesn't reach. N(R)=5 with V(a)=V(s)=0..2 is out of window.
-        // bare RR response F=0, N(R) out of window → t18_rr_received_no_no_no.
+        // bare RR response F=0, N(R) out of window, mod-8 → t18_rr_received_no_no_no_no (fix D:
+        // AwaitingConnection; mod-128 → t18_rr_received_no_no_no_yes, AwaitingV22Connection).
         { var h = InTimerRecovery(2); h.InjectFrameBytes(h.A, Rr(h.A, nr: 5, isCmd: false, pf: false, ext: false)); Collect(h); }
+        { var h = InTimerRecovery(2, extended: true, k: 8); h.InjectFrameBytes(h.A, Rr(h.A, nr: 5, isCmd: false, pf: false, ext: true)); Collect(h); }
         // Out-of-window duplicate I with P=1 while recovering ->
         // t22_i_received_yes_yes_yes_no_no_no_yes. This is where the on-air fault
         // actually fired: the peer's checkpoint retransmission, driven by a stale
@@ -1330,8 +1354,10 @@ public class TransitionCoverageTests
         // 36. TimerRecovery RNR receive column (figc4.5 t19).
         // bare RNR response F=0, N(R) in window → t19_rnr_received_no_no_yes.
         { var h = InTimerRecovery(2); h.InjectFrameBytes(h.A, Rnr(h.A, nr: 1, isCmd: false, pf: false, ext: false)); Collect(h); }
-        // bare RNR response F=0, N(R) out of window → t19_rnr_received_no_no_no.
+        // bare RNR response F=0, N(R) out of window, mod-8 → t19_rnr_received_no_no_no_no (fix D),
+        // mod-128 → t19_rnr_received_no_no_no_yes.
         { var h = InTimerRecovery(2); h.InjectFrameBytes(h.A, Rnr(h.A, nr: 5, isCmd: false, pf: false, ext: false)); Collect(h); }
+        { var h = InTimerRecovery(2, extended: true, k: 8); h.InjectFrameBytes(h.A, Rnr(h.A, nr: 5, isCmd: false, pf: false, ext: true)); Collect(h); }
         // RNR command P=1, N(R) out of window, mod-8 → t19_rnr_received_no_yes_no_no.
         { var h = InTimerRecovery(2); h.InjectFrameBytes(h.A, Rnr(h.A, nr: 5, isCmd: true, pf: true, ext: false)); Collect(h); }
         // RNR command P=1, N(R) out of window, mod-128 → t19_rnr_received_no_yes_no_yes.
@@ -1465,8 +1491,30 @@ public class TransitionCoverageTests
             Collect(h);
         }
 
+        // 40h. Fix B: with Layer 3 NOT the initiator (the data link re-establishing itself after
+        // a FRMR), DL-DATA Request queues (AwaitingConnection t09_dl_data_request_no, and
+        // AwaitingV22Connection t04_dl_data_request_no on mod-128) and is sent once, in order,
+        // when the UA arrives.
+        foreach (var ext in new[] { false, true })
+        {
+            var h = New(extended: ext, k: ext ? 8 : 4); h.Connect();
+            h.Link.Drop = f => f.Source.Callsign.Equals(h.B.Context.Local) && (f.Control & 0xEF) == 0x63; // B's UA
+            h.InjectFrameBytes(h.A, FrmrTo(h.A));
+            h.A.State.Should().Be(ext ? "AwaitingV22Connection" : "AwaitingConnection");
+            h.A.Context.Layer3Initiated.Should().BeFalse();
+            h.A.Session.PostEvent(new DlDataRequest(new byte[] { 0x51 }));
+            h.A.Session.PostEvent(new DlDataRequest(new byte[] { 0x52 }));
+            h.Settle();
+            h.Link.Drop = null;
+            h.InjectFrameBytes(h.A, Ax25Frame.Ua(h.A.Context.Local, h.A.Context.Remote, finalBit: true).ToBytes());
+            h.Settle();
+            h.B.Delivered.Select(p => (int)p[0]).Should().Equal(new[] { 0x51, 0x52 },
+                "data queued while the data link re-establishes itself is delivered once, in order");
+            Collect(h);
+        }
+
         // ──────────────────────────────────────────────────────────────────
-        // 41. GENUINELY-UNREACHABLE residue (documented, not forced). These 13
+        // 41. GENUINELY-UNREACHABLE residue (documented, not forced). These 12
         // transitions exist in the figc4.x figures but cannot fire end-to-end
         // through this runtime - driving them would require an artificial poke that
         // contradicts the runtime's own invariants, so they are deliberately left
@@ -1483,13 +1531,8 @@ public class TransitionCoverageTests
         //      TimerRecovery/t03_i_frame_pops_off_queue_no_yes              - window-full at pop never synthesised
         //      TimerRecovery/t03_i_frame_pops_off_queue_no_no_no           - T1 is always running in TR, so the
         //                                                                     T1-not-running pop arm can't fire
-        //  • Layer3Initiated is set true by the only transition that ENTERS each of
-        //    these initiator-only establishment states (figc4.1/4.2's DL-CONNECT
-        //    handler runs Set_Layer_3_Initiated; the responder goes straight
-        //    Disconnected→Connected on SABM/SABME and never parks here), so the
-        //    layer_3_initiated=No data arm is unreachable:
-        //      AwaitingConnection/t09_dl_data_request_no
-        //      AwaitingV22Connection/t04_dl_data_request_no
+        //  • Ready/t02_xid_command_received_yes, _no: the XID command is answered by the
+        //    hand-written responder until slice 3 of the AX.25 2.3 move runs these arms.
         //  • TimerRecovery/t06_dl_flow_on_request_yes_no needs own_receiver_busy ∧
         //    ¬T1_running - but T1 is, by definition, always running while recovering,
         //    so the T1-not-running arm of the flow-on column can't fire there.

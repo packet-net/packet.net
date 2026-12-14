@@ -9,10 +9,13 @@ namespace Packet.Ax25.Session;
 /// <remarks>
 /// The binding table maps every <see cref="Ax25Guard"/> atom the SDL's guard
 /// expressions can reference to a closure that reads its current value. The
-/// table is <em>exhaustive</em> over the <see cref="Ax25Guard"/> closed set -
-/// the codegen emits typed atoms, and the <c>switch</c> below binds every
-/// member, so a newly-introduced atom is a compile error (CS8509) here rather
-/// than an unbound-identifier surprise at runtime.
+/// table binds every atom the machines packet.net runs (the data link and the
+/// management data link) reference. The package also carries atoms of machines
+/// packet.net does not run (physical layer, link multiplexer, reassembler,
+/// management data-link subroutines); those fall to the wildcard arm, which
+/// throws <see cref="SdlGuardNotBoundException"/> naming the atom when it is
+/// evaluated. The table-surface test finds an atom the run tables use and this
+/// switch lacks, naming it, so a new package version cannot slip one through.
 /// </remarks>
 public static class Ax25SessionBindings
 {
@@ -136,11 +139,10 @@ public static class Ax25SessionBindings
         // `# legacy binding:` comments), so protocol behaviour is identical by
         // construction.
         //
-        // CS8524 (only the unnamed out-of-range cast is unhandled - i.e. every
-        // named member IS handled) is suppressed: we never construct an
-        // out-of-range Ax25Guard, and adding a `_ =>` arm would silently swallow
-        // a future named member instead of failing the build via CS8509.
-#pragma warning disable CS8524
+        // The final arm covers the atoms of machines packet.net does not run. It
+        // returns a closure that throws when evaluated, so the gap is named at the
+        // moment a table that reaches it runs, and TableSurfaceTests names every
+        // such atom the run tables use.
         Func<bool> BindAtom(Ax25Guard atom)
             => atom switch
             {
@@ -193,7 +195,20 @@ public static class Ax25SessionBindings
                 // NM201 carried in the (MDL) context's N2. Never reached by the
                 // data-link machine; the MDL driver overrides this entry with the
                 // identical closure over its own context.
-                Ax25Guard.RCEqNM201 => () => context.RC == context.N2,
+                //
+                // Management data link (figures C5.1 / C5.2), NM201 carried in the MDL
+                // context's N2. AC > NM201 is tested by the arm BEFORE its own
+                // RC := RC + 1 runs, where the figure draws the increment first. With
+                // the one-counter quirk (#126) the count after the increment is
+                // RC + 1, so the test is RC + 1 > N2: the XID command goes out
+                // NM201 + 1 times, as it did when this was RC == NM201 tested before.
+                // As drawn (quirk off) AC is a variable nothing ever writes.
+                Ax25Guard.ACGtNM201 => () => context.Quirks.Ax25Spec126MdlRetryCountIsOneCounter
+                    ? context.RC + 1 > context.N2
+                    : context.AC > context.N2,
+                // XID Rejected? (figure C5.2, FRMR response): the FRMR's rejected
+                // control octet is an XID, or it carries no information field to say.
+                Ax25Guard.XIDRejected => () => FrmrRejectsXid(currentTrigger?.Invoke()),
 
                 // ─── Frame-aware: poll/final + command/response ────────────
                 Ax25Guard.PEq1 => IncomingPollFinal,
@@ -230,8 +245,10 @@ public static class Ax25SessionBindings
                 // ─── Frame-content validity ────────────────────────────────
                 // legacy binding: info_field_valid
                 Ax25Guard.InfoFieldLengthLeN1AndContentIsOctetAligned => InfoFieldValid,
+
+                // Atoms of machines packet.net does not run.
+                _ => () => throw new SdlGuardNotBoundException(atom),
             };
-#pragma warning restore CS8524
 
         var bindings = new Dictionary<Ax25Guard, Func<bool>>();
         foreach (Ax25Guard atom in Enum.GetValues<Ax25Guard>())
@@ -280,6 +297,7 @@ public static class Ax25SessionBindings
         UaReceived f => f.Frame,
         DmReceived f => f.Frame,
         FrmrReceived f => f.Frame,
+        FrmrResponseReceived f => f.Frame,
         XidReceived f => f.Frame,
         XidResponseReceived f => f.Frame,
         TestReceived f => f.Frame,
@@ -287,6 +305,26 @@ public static class Ax25SessionBindings
         AllOtherCommands f => f.Frame,
         _ => null,
     };
+
+    /// <summary>
+    /// <c>XID Rejected?</c>: the FRMR's first information octet is the control field of the
+    /// frame it rejects (§4.3.3.9), and an XID command's is 0xAF or 0xBF. A FRMR with no
+    /// information field cannot say what it rejects; it is taken as rejecting the XID,
+    /// which is what an answer to our only outstanding command means.
+    /// </summary>
+    private static bool FrmrRejectsXid(Ax25Event? e)
+        => FrmrRejectsXid(GetIncomingFrame(e));
+
+    /// <inheritdoc cref="FrmrRejectsXid(Ax25Event?)"/>
+    internal static bool FrmrRejectsXid(Ax25Frame? frame)
+    {
+        if (frame is null || frame.Info.IsEmpty)
+        {
+            return true;
+        }
+
+        return (frame.Info.Span[0] & 0xEF) == 0xAF;
+    }
 
     /// <summary>Extract N(R) from the incoming frame (mode-aware: 3-bit mod-8 /
     /// 7-bit extended mod-128), or <c>null</c> if no frame.</summary>

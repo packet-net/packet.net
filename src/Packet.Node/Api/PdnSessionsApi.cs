@@ -297,17 +297,32 @@ public static class PdnSessionsApi
                 return Results.Accepted();
             }
 
-            var sent = await host.RunExclusiveAsync(() =>
+            // 0 = no such session, 1 = not connected (still dialling, or released), 2 = sent.
+            // Data offered before the connect confirm is dropped by the data link (AX.25 2.3,
+            // figure C4.2), so a send to a session that is not up is refused, not lost.
+            var outcome = await host.RunExclusiveAsync(() =>
             {
                 if (FindSession(host, id) is not { } match)
                 {
-                    return Task.FromResult(false);
+                    return Task.FromResult(0);
+                }
+                // Up, or the data link re-establishing itself (Layer 3 did not ask for it), where
+                // the table queues the data. A Layer 3 dial not yet confirmed drops it: refuse.
+                bool up = IsSendable(match.Session.CurrentState, match.Session.Context.Layer3Initiated);
+                if (!up)
+                {
+                    return Task.FromResult(1);
                 }
                 match.Listener.SendData(match.Session, bytes, Ax25Frame.PidNoLayer3);
-                return Task.FromResult(true);
+                return Task.FromResult(2);
             }, ct).ConfigureAwait(false);
 
-            return sent ? Results.Accepted() : Results.NotFound();
+            return outcome switch
+            {
+                2 => Results.Accepted(),
+                1 => Results.Conflict(new { error = "The session is not connected." }),
+                _ => Results.NotFound(),
+            };
         });
 
         // Per-session interactive output stream (Server-Sent Events). The browser's console
@@ -433,6 +448,15 @@ public static class PdnSessionsApi
     // The short id form means "the session to this port's own callsign", so it matches MyCall
     // rather than "any local". Null if the port isn't running / nothing matches / the id is
     // malformed. Caller holds the gate.
+    /// <summary>
+    /// Whether data offered to a session in <paramref name="state"/> is carried: the link is up, or
+    /// the data link is re-establishing it itself (Layer 3 did not ask), where the table queues it.
+    /// A Layer 3 dial not yet confirmed drops it.
+    /// </summary>
+    internal static bool IsSendable(string state, bool layer3Initiated)
+        => state is "Connected" or "TimerRecovery"
+            || (state is "AwaitingConnection" or "AwaitingV22Connection" && !layer3Initiated);
+
     private static SessionMatch? FindSession(NodeHostedService host, string id)
     {
         if (!SessionIds.TryParse(id, out var portId, out var peer, out var local))

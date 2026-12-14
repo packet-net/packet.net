@@ -1638,7 +1638,10 @@ public sealed partial class Ax25Listener : IAsyncDisposable
             cached.Mdl.OnXidReceived(frame);
             return true;
         }
-        if (cached.Mdl.IsNegotiating && cachedClassified is FrmrReceived)
+        // Only a FRMR that rejects the XID is the MDL's (figure C5.2); any other FRMR is the
+        // data link's, which raises DL-ERROR and re-establishes.
+        if (cached.Mdl.IsNegotiating && cachedClassified is FrmrReceived
+            && Ax25SessionBindings.FrmrRejectsXid(frame))
         {
             cached.Mdl.OnFrmrReceived(frame);
             return true;
