@@ -24,6 +24,9 @@ public sealed class RemoteStation : IAsyncDisposable
         listener = new Ax25Listener(transport, new Ax25ListenerOptions
         {
             MyCall = myCall,
+            // Attached before the dial: the node's banner may follow its UA immediately,
+            // so detaching and re-adding the handler after ConnectAsync returns would
+            // leave a window where the banner is signalled to nobody.
             ConfigureSession = s => s.DataLinkSignalEmitted += OnSignal,
             // Small N2 bounds ConnectAsync's (N2+1)·T1V backstop at 30 s instead of
             // the 66 s spec default, so a starved handshake fails fast instead of
@@ -46,11 +49,6 @@ public sealed class RemoteStation : IAsyncDisposable
     public async Task ConnectAsync(Callsign nodeCall, CancellationToken ct = default)
     {
         session = await listener.ConnectAsync(nodeCall, ct).ConfigureAwait(false);
-        // ConnectAsync attaches via ConfigureSession only for sessions IT builds;
-        // make sure our handler is attached (idempotent - duplicate handlers would
-        // double-count, so attach exactly once here for the outbound session).
-        session.DataLinkSignalEmitted -= OnSignal;
-        session.DataLinkSignalEmitted += OnSignal;
     }
 
     /// <summary>Send a console line (CR-terminated) to the node.</summary>
