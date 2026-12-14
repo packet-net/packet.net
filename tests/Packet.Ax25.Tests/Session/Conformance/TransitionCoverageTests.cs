@@ -931,7 +931,8 @@ public class TransitionCoverageTests
             var h = New(extended: true, srej: true, k: 8); h.Connect(); Collect(h);
         }
 
-        // 23b. MDL error A - an XID command with P=0 (Ready t02_xid_command_received_no): not answered.
+        // 23b. MDL error A - an XID command with P=0 (Ready t02_xid_command_received_no): not answered,
+        // as figure C5.1 draws; section 4.3.3.7 has no P=0 exception (packethacking/ax25spec#129).
         {
             var h = New(extended: true, srej: true, k: 8);
             var info = Packet.Ax25.Xid.XidInfoField.Encode(new Packet.Ax25.Xid.XidParameters { WindowSizeRx = 4 });

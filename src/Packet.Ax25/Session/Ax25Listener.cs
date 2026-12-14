@@ -1733,7 +1733,8 @@ public sealed partial class Ax25Listener : IAsyncDisposable
         // active link yet). §4.3.3.7 has a station answer an XID command -
         // "A station receiving an XID command returns an XID response unless a UA is
         // pending or a FRMR condition exists" (the 2.3 tables answer only P=1 and
-        // raise MDL-ERROR (A) for P=0, figure C5.1) - and §6.3.2 has negotiation happen
+        // raise MDL-ERROR (A) for P=0, figure C5.1; the text
+        // has no P=0 exception, packethacking/ax25spec#129) - and §6.3.2 has negotiation happen
         // *before* the connection so the subsequent SABM's link adopts the negotiated
         // parameters. The MDL (Annex C5.3) is a connection-independent machine, so
         // answering here is plain spec-compliant behaviour, not a pragmatic opt-in.

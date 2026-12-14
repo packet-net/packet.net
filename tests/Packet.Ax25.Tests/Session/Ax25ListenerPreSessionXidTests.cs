@@ -14,7 +14,8 @@ namespace Packet.Ax25.Tests.Session;
 /// sends an XID *command* with no active link yet. §4.3.3.7 has a station answer an XID
 /// command ("A station receiving an XID command returns an XID response unless a
 /// UA is pending or a FRMR condition exists"); the 2.3 tables (figure C5.1) answer
-/// only a command with P=1, and raise MDL-ERROR (A) for P=0; the MDL (Annex
+/// only a command with P=1, and raise MDL-ERROR (A) for P=0 (the text has no P=0
+/// exception: packethacking/ax25spec#129); the MDL (Annex
 /// C5.3) is a connection-independent machine, so the listener must answer even
 /// with no cached session. The subsequent SABM then establishes a link that has
 /// adopted the negotiated parameters (SREJ when both sides offered it).

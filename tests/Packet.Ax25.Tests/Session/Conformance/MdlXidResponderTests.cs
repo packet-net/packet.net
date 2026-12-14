@@ -141,7 +141,8 @@ public class MdlXidResponderTests
     }
 
     /// <summary>Figure C5.1, XID Command, P not 1 (the P = 0 arm is new in the 2.3 tables):
-    /// MDL-ERROR (A), no response, link untouched.</summary>
+    /// MDL-ERROR (A), no response, link untouched. Section 4.3.3.7 has no P = 0 exception, so the
+    /// figure and the text disagree: packethacking/ax25spec#129.</summary>
     [Fact]
     public void A_P0_command_is_not_answered_and_raises_error_A()
     {
