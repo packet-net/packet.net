@@ -10,11 +10,13 @@ namespace Packet.Ax25.Tests.Session.Tables;
 /// The checked-in snapshot of every arm in the tables packet.net runs: the six data-link states,
 /// the management data-link states Ready and Negotiating, their saves, the figure C4.7
 /// subroutine paths, and the six management data-link subroutine pages it watches but does not
-/// run. One line per arm (state, event, guard, actions in order, next state, loops), without
-/// generated ids or arm-list order, so a changed action order, guard, next state or binding fails
-/// with an arm-level diff even when every verb is already bound. A rule that only renumbers ids
-/// or reorders exclusive arms or guard conjuncts does not fail.
-/// Regenerate deliberately with PDN_UPDATE_TABLE_SNAPSHOT=1; CI never sets it.
+/// run. One line per arm (state, event, guard, actions in order with their shape kind, next state,
+/// loops and undefined branches), without generated ids or arm-list order, so a changed action
+/// order, guard, next state or binding fails with an arm-level diff even when every verb is already
+/// bound. Arms within a state are sorted by text, which relies on arms for the same event being
+/// mutually exclusive; DataLinkSmokeHarness.AssertTransitionFiresAsDeclared checks that unique
+/// guard match. A rule that only renumbers ids, arm-list order or guard conjunct order does not
+/// fail. Regenerate deliberately with PDN_UPDATE_TABLE_SNAPSHOT=1; CI never sets it.
 /// </summary>
 public sealed class TableSnapshotTests
 {
@@ -37,11 +39,14 @@ public sealed class TableSnapshotTests
             ? File.ReadAllText(snapshotPath).Replace("\r\n", "\n", StringComparison.Ordinal)
             : string.Empty;
 
-        expected.Should().Be(actual,
-            $"the AX.25 tables packet.net runs differ from the snapshot (Packet.Ax25.Sdl {TableArm.PackageVersion}). " +
-            "Review the arm-level diff; if the change is expected, regenerate deliberately with " +
-            $"PDN_UPDATE_TABLE_SNAPSHOT=1 and commit {SnapshotRelativePath}.{Environment.NewLine}" +
-            Diff(expected, actual));
+        if (!string.Equals(expected, actual, StringComparison.Ordinal))
+        {
+            throw new Xunit.Sdk.XunitException(
+                $"the AX.25 tables packet.net runs differ from the snapshot (Packet.Ax25.Sdl {TableArm.PackageVersion}). " +
+                "Review the arm-level diff; if the change is expected, regenerate deliberately with " +
+                $"PDN_UPDATE_TABLE_SNAPSHOT=1 and commit {SnapshotRelativePath}.{Environment.NewLine}" +
+                Diff(expected, actual));
+        }
     }
 
     internal static string Render()
@@ -49,7 +54,7 @@ public sealed class TableSnapshotTests
         var lines = new List<string>
         {
             "# AX.25 2.3 run-table snapshot for packet.net. Regenerate with PDN_UPDATE_TABLE_SNAPSHOT=1.",
-            "# kind | table | name | guard | actions | next | loops",
+            "# kind | table | name | guard | actions | next | loops | undefined branches",
             "[run]",
         };
 
@@ -57,11 +62,11 @@ public sealed class TableSnapshotTests
         {
             foreach (var saved in state.Saves.OrderBy(e => e.ToString(), StringComparer.Ordinal))
             {
-                lines.Add($"saves | {state.State} | {saved} | - | - | - | -");
+                lines.Add($"saves | {state.State} | {saved} | - | - | - | - | -");
             }
 
             var arms = state.Transitions
-                .Select(t => $"arm | {t.From} | {t.On} | {GuardText(t.Guard)} | {ActionsText(t.Actions)} | {t.Next} | {LoopsText(t.Loops)}")
+                .Select(t => $"arm | {t.From} | {t.On} | {GuardText(t.Guard)} | {ActionsText(t.Actions)} | {t.Next} | {LoopsText(t.Loops)} | {UndefinedText(t.UndefinedBranches)}")
                 .OrderBy(line => line, StringComparer.Ordinal);
             lines.AddRange(arms);
         }
@@ -72,7 +77,7 @@ public sealed class TableSnapshotTests
             {
                 lines.Add(
                     $"subroutine | {Ax25TableSurface.DataLinkSubroutinesPage.ClassName} | {sub.Name} | " +
-                    $"{GuardText(path.Guard)} | {ActionsText(path.Actions)} | - | {LoopsText(path.Loops)}");
+                    $"{GuardText(path.Guard)} | {ActionsText(path.Actions)} | - | {LoopsText(path.Loops)} | -");
             }
         }
 
@@ -85,7 +90,7 @@ public sealed class TableSnapshotTests
                 {
                     lines.Add(
                         $"subroutine | {page.ClassName} | {sub.Name} | " +
-                        $"{GuardText(path.Guard)} | {ActionsText(path.Actions)} | - | {LoopsText(path.Loops)}");
+                        $"{GuardText(path.Guard)} | {ActionsText(path.Actions)} | - | {LoopsText(path.Loops)} | -");
                 }
             }
         }
@@ -102,12 +107,18 @@ public sealed class TableSnapshotTests
 
     private static string ActionsText(IReadOnlyList<ActionStep> actions) => actions.Count == 0
         ? "-"
-        : string.Join(" -> ", actions.Select(a => a.Verb.ToString()));
+        : string.Join(" -> ", actions.Select(a => $"{a.Verb}({a.Kind})"));
 
     private static string LoopsText(IReadOnlyList<LoopRange> loops) => loops.Count == 0
         ? "-"
         : string.Join(";", loops.Select(l =>
             $"{l.Start}+{l.Length}:{(l.Predicate.Negate ? "!" : "")}{l.Predicate.Atom}:{(l.TestAtEnd ? "tail" : "head")}"));
+
+    private static string UndefinedText(IReadOnlyList<UndefinedSpecBranch>? branches) =>
+        branches is null || branches.Count == 0
+            ? "-"
+            : string.Join(";", branches.Select(b =>
+                $"{b.DecisionId}:{(string.IsNullOrWhiteSpace(b.Question) ? "" : b.Question + ":")}{b.Predicate}"));
 
     private static string Diff(string expected, string actual)
     {

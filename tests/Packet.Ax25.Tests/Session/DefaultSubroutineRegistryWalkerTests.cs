@@ -21,25 +21,16 @@ public class DefaultSubroutineRegistryWalkerTests
     [Fact]
     public void KnownSubroutines_Reflects_Generated_Specs_Plus_Legacy_Aliases()
     {
-        // Packet.Ax25.Sdl v0.5.0's figc4.7 transcription emits 11
-        // subroutines (was 13 - Establish_Data_Link and
-        // Establish_Extended_Data_Link are skipped pending the n50
-        // missing-edge graphml fix at packet-net/ax25sdl#11; supplied
-        // hand-coded for now). The registry also exposes 4 legacy
-        // aliases - the historic Enquiry_Response_F_0 / _F_1, plus the
-        // post-rename aliases Select_T1_Value / Check_Need_For_Response
-        // emitted as action verbs by older state-machine yamls.
-        DefaultSubroutineRegistry.KnownSubroutines.Should().HaveCount(17);
-        DefaultSubroutineRegistry.KnownSubroutines.Should().Contain(new[]
+        var generated = Ax25TableSurface.DataLinkSubroutinesPage.Subroutines.Select(s => s.Name).ToList();
+        generated.Should().NotBeEmpty();
+        DefaultSubroutineRegistry.KnownSubroutines.Should().Contain(generated,
+            "every generated data-link subroutine on the surface must be known to the registry");
+        DefaultSubroutineRegistry.KnownSubroutines.Except(generated).Should().BeEquivalentTo(new[]
         {
-            "N_r_Error_Recovery",
-            "Clear_Exception_Conditions",
-            "Set_Version_2_0",
-            "Set_Version_2_2",
-            "Establish_Data_Link",
-            "Establish_Extended_Data_Link",
-            "Enquiry_Response_F_0",   // legacy alias
-            "Enquiry_Response_F_1",   // legacy alias
+            "Select_T1_Value",          // legacy alias
+            "Check_Need_For_Response",  // legacy alias
+            "Enquiry_Response_F_0",     // context-binding alias
+            "Enquiry_Response_F_1",     // context-binding alias
         });
     }
 

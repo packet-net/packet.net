@@ -82,6 +82,10 @@ dotnet test --filter "Category=HardwareLoop"
 
 Apply traits via `[Trait("Category", "HardwareLoop")]` or `[Trait("Category", "Interop")]` on the test class.
 
+## Following the AX.25 tables
+
+The session tests under `tests/Packet.Ax25.Tests/Session/Tables` read `Ax25TableSurface`: an unbound verb, guard or event, an unresolved subroutine call or a quirk precondition whose defect is gone fails naming what changed. The checked-in arm snapshot (`tests/Packet.Ax25.Tests/Session/Tables/ax25-tables.snapshot.txt`) is compared line by line without generated ids; when a `Packet.Ax25.Sdl` bump changes a table packet.net runs, review the arm diff and regenerate the snapshot deliberately with `PDN_UPDATE_TABLE_SNAPSHOT=1`, then commit it. CI never sets that variable.
+
 ## Conditional skips
 
 xUnit 2 has no native `Skip` API. Use `Xunit.SkippableFact` from the `Xunit.SkippableFact` package:

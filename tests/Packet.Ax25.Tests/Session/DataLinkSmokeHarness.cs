@@ -13,10 +13,10 @@ namespace Packet.Ax25.Tests.Session;
 /// Shared driver for the per-state data-link smoke tests
 /// (<c>DataLink&lt;State&gt;SmokeTests</c>). Each of the six data-link states
 /// has a thin test class that feeds its codegen-emitted transition table
-/// (e.g. <see cref="Ax25TableSurface.DataLinkTransitionsByState["Disconnected"]"/>) through
+/// (<c>Ax25TableSurface.DataLinkTransitionsByState</c>) through
 /// <see cref="AssertTransitionFiresAsDeclared"/> as a
-/// <c>[Theory]</c>+<c>[MemberData]</c> over the live <c>TransitionSpec.Id</c>s,
-/// so coverage is <i>derived from the table</i> - a transition added or renamed
+/// <c>[Theory]</c>+<c>[MemberData]</c> over the live arms in table order,
+/// so coverage is <i>derived from the table</i> - an arm added or changed
 /// upstream in <c>Packet.Ax25.Sdl</c> auto-appears (or fails) rather than
 /// silently slipping past a hand-maintained list.
 /// </summary>

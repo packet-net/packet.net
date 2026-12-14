@@ -165,12 +165,15 @@ internal static class Ax25TableSurface
             "per-parameter MDL body tests the wrong value (#130)"),
     ];
 
+    private static readonly Lazy<IReadOnlyList<TableUse>> UsesLazy = new(BuildUses);
+
     /// <summary>
     /// Every verb, guard and event the run tables use, with the table place that uses them.
-    /// Computed at start-up from the generated tables: state transitions and saves, plus every
-    /// path of the C4.7 subroutines the data-link tables call through the registry.
+    /// Computed lazily from the generated tables for the table-surface tests: state transitions
+    /// and saves, plus every path of the C4.7 subroutines the data-link tables call through the
+    /// registry. Nothing in production reads it.
     /// </summary>
-    public static IReadOnlyList<TableUse> Uses { get; } = BuildUses();
+    public static IReadOnlyList<TableUse> Uses => UsesLazy.Value;
 
     private static List<TableUse> BuildUses()
     {

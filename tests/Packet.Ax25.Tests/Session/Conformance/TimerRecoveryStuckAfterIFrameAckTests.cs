@@ -239,12 +239,12 @@ public class TimerRecoveryStuckAfterIFrameAckTests
 
         h.A.Context.VA.Should().Be(h.A.Context.VS, "the RR acknowledges the retransmission");
         h.A.State.Should().Be("TimerRecovery", "a non-F=1 RR does not complete recovery");
-        IsT1Running(h.A).Should().BeTrue("t18_rr_received_no_no_yes does not stop T1, so the poll cycle will run");
+        IsT1Running(h.A).Should().BeTrue("the non-F=1 RR response arm in TimerRecovery does not stop T1, so the poll cycle will run");
 
         h.AdvanceT1();   // T1 expiry -> RR P=1 -> RR F=1 N(r)=V(s) -> Connected.
 
         h.A.State.Should().Be("Connected", "an F=1 response with N(r)=V(s) is figc4.5's exit");
-        h.A.Context.RC.Should().Be(0, "t18_rr_received_yes_yes_yes resets RC");
+        h.A.Context.RC.Should().Be(0, "the F=1 RR response arm with N(R)=V(s) resets RC");
         IsT3Running(h.A).Should().BeTrue();
         h.AssertConverged();
     }
@@ -303,7 +303,7 @@ public class TimerRecoveryStuckAfterIFrameAckTests
         answer[0].FrameType.Should().Be(Ax25FrameType.Rr);
         answer[0].IsCommand.Should().BeFalse("Enquiry Response is a response");
         answer[0].PollFinal.Should().BeTrue("with F=1");
-        h.A.State.Should().Be("TimerRecovery", "t18_rr_received_no_yes_yes stays in TimerRecovery");
+        h.A.State.Should().Be("TimerRecovery", "the non-F=1 RR response arm in TimerRecovery stays in TimerRecovery");
         IsT1Running(h.A).Should().BeFalse();
         h.B.State.Should().Be("Connected");
     }
@@ -332,13 +332,13 @@ public class TimerRecoveryStuckAfterIFrameAckTests
         h.Link.Drop = null;
 
         h.A.State.Should().Be("TimerRecovery");
-        IsT1Running(h.A).Should().BeTrue("t03_i_frame_pops_off_queue_no_no_no starts T1");
+        IsT1Running(h.A).Should().BeTrue("the I-frame-pops arm stops T3 and starts T1");
         IsT3Running(h.A).Should().BeFalse("... and stops T3");
         h.A.Context.RC.Should().Be(1, "sending data does not reset RC");
 
         FireT1(h);
 
-        h.A.Context.RC.Should().Be(2, "figc4.5 t21_t1_expiry_no counts on from the stale RC=1, where a Connected station would have set RC := 1");
+        h.A.Context.RC.Should().Be(2, "the T1-expiry retry arm counts on from the stale RC=1, where a Connected station would have set RC := 1");
 
         h.Settle();
         for (int r = 0; r < 8 && h.A.State != "Connected"; r++)
@@ -386,7 +386,7 @@ public class TimerRecoveryStuckAfterIFrameAckTests
         dflt.A.Context.RC.Should().Be(2);
 
         LoseSecondFrameAndRetransmitOrDie(strict, 0x06, 0x07);
-        strict.A.State.Should().Be("Disconnected", "figc4.5 t21_t1_expiry_yes_no: RC reached N2 across three successful recoveries");
+        strict.A.State.Should().Be("Disconnected", "the N2 give-up arm: RC reached N2 across three successful recoveries");
         strict.A.Signals.OfType<DataLinkErrorIndication>().Should().NotBeEmpty("DL-ERROR I");
         strict.A.Signals.OfType<DataLinkDisconnectIndication>().Should().ContainSingle();
         strict.Settle();

@@ -9,7 +9,7 @@ namespace Packet.Ax25.Tests.Session.Tables;
 /// <summary>
 /// A generated transition arm or subroutine path found by its table identity (state, event and
 /// guard, or subroutine name and guard), never by its generated id. A lookup miss fails naming
-/// the Package.Ax25.Sdl version, so a renumbered or changed table version says what it now holds.
+/// the Packet.Ax25.Sdl version, so a renumbered or changed table version says what it now holds.
 /// </summary>
 internal sealed class TableArm : IEquatable<TableArm>
 {
@@ -75,6 +75,32 @@ internal sealed class TableArm : IEquatable<TableArm>
         }
 
         return new TableArm(table.Machine, state, table.Transitions[index]);
+    }
+
+    public static TableArm FindByAction(string state, SdlEvent on, Ax25ActionVerb action)
+    {
+        var table = Ax25TableSurface.RunStates.SingleOrDefault(s => s.State == state)
+            ?? throw new InvalidOperationException(
+                $"no table surface state '{state}' in Packet.Ax25.Sdl {PackageVersion}");
+        var matches = table.Transitions
+            .Where(t => t.On == on && t.Actions.Any(a => a.Verb == action))
+            .Select(t => new TableArm(table.Machine, state, t))
+            .ToList();
+        if (matches.Count == 0)
+        {
+            throw new InvalidOperationException(
+                $"no arm in Packet.Ax25.Sdl {PackageVersion} for {state} | {on} containing {action}; " +
+                $"the table has: {string.Join("; ", table.Transitions.Where(t => t.On == on).Select(t => Describe(t)))}");
+        }
+
+        if (matches.Count > 1)
+        {
+            throw new InvalidOperationException(
+                $"more than one arm in Packet.Ax25.Sdl {PackageVersion} for {state} | {on} containing {action}: " +
+                string.Join("; ", matches.Select(m => m.Describe())));
+        }
+
+        return matches[0];
     }
 
     public static TableArm FromTransition(TransitionSpec transition)

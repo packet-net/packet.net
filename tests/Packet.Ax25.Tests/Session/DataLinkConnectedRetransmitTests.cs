@@ -108,7 +108,7 @@ public class DataLinkConnectedRetransmitTests
         rig.A.Session.PostEvent(new RejReceived(rej));
 
         rig.A.Session.CurrentState.Should().Be("Connected",
-            "REJ with N(r) in window stays in Connected (t25_rej_received_yes)");
+            "REJ with N(r) in window stays in Connected");
         rig.A.Context.VA.Should().Be(1,
             "V(a) must catch up to N(r) — the spec's 'V(a) := N(r)' action");
     }

@@ -132,7 +132,7 @@ public class TimerRecoveryConformanceTests
 
         var fromA = h.B.ReceivedFromPeer.Skip(seenByB).ToList();
         fromA.Should().ContainSingle("the confirm flushes exactly one frame");
-        fromA[0].FrameType.Should().Be(Ax25FrameType.Rr, "figc4.5 t20_lm_seize_confirm_yes answers with Enquiry Response F=0");
+        fromA[0].FrameType.Should().Be(Ax25FrameType.Rr, "the LM-SEIZE confirm arm answers with Enquiry Response F=0");
         fromA[0].IsCommand.Should().BeFalse("... a response");
         fromA[0].PollFinal.Should().BeFalse("... with F=0");
         fromA[0].Nr.Should().Be(1, "... acknowledging B's frame");
