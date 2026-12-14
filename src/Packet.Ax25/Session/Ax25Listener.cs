@@ -1014,7 +1014,13 @@ public sealed partial class Ax25Listener : IAsyncDisposable
         cached.Mdl.MdlSignalEmitted += OnMdl;
         try
         {
-            cached.Mdl.Negotiate();
+            // A probe already negotiating (a previous exchange still running on this cached
+            // session) is already what this wait is for; posting another request would now be
+            // saved by figure C5.2 and start a second XID exchange when the first ends.
+            if (!cached.Mdl.IsNegotiating)
+            {
+                cached.Mdl.Negotiate();
+            }
 
             // Optimistic short probe, NOT a full connection-retry budget. A peer that
             // does pre-session XID (BPQ) answers on the FIRST frame - its XID response is
@@ -2319,7 +2325,10 @@ public sealed partial class Ax25Listener : IAsyncDisposable
             // whose caller sent no XID, or a peer that ignored ours and answers only here.
             sendInternal: sig =>
             {
-                if (sig is MdlNegotiateRequestSignal && !ctx.ParametersNegotiated)
+                // A request while the MDL is already negotiating is saved by figure C5.2, so it
+                // would start a second XID exchange when the first ends; the figure's own drop
+                // (no arm in Negotiating before saves) is kept by not posting it at all.
+                if (sig is MdlNegotiateRequestSignal && !ctx.ParametersNegotiated && !mdl.IsNegotiating)
                 {
                     mdl.Negotiate();
                 }

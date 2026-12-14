@@ -1095,8 +1095,9 @@ public class TransitionCoverageTests
             }
             Collect(h);
         }
-        // 30b. DL-DISCONNECT request while connecting (t01 → still AwaitingConnection,
-        // it just discards the queue). Fresh rig so 30's terminal SABM doesn't matter.
+        // 30b. DL-DISCONNECT request while connecting is held, not a transition (fix E: there
+        // is no arm in AwaitingConnection; the figure saves the input). Fresh rig so 30's
+        // terminal SABM doesn't matter.
         {
             var h = New();
             h.Link.Drop = f => f.Source.Callsign.Equals(h.B.Context.Local) && (f.Control & 0xEF) == 0x63;
@@ -1104,7 +1105,7 @@ public class TransitionCoverageTests
             h.Settle();
             if (h.A.State == "AwaitingConnection")
             {
-                h.A.Session.PostEvent(new DlDisconnectRequest());   // t01
+                h.A.Session.PostEvent(new DlDisconnectRequest());   // saved, no transition
             }
 
             Collect(h);

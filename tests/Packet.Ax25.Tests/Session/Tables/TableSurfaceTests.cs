@@ -3,6 +3,7 @@ using Microsoft.Extensions.Time.Testing;
 using Packet.Ax25.Sdl;
 using Packet.Ax25.Session;
 using Xunit;
+using Ax25Event = Packet.Ax25.Session.Ax25Event;
 using SdlEvent = Packet.Ax25.Sdl.Ax25Event;
 
 namespace Packet.Ax25.Tests.Session.Tables;
@@ -21,16 +22,16 @@ public sealed class TableSurfaceTests
 {
     private sealed record Use(Ax25ActionVerb? Verb, Ax25Guard? Guard, SdlEvent? Event, string Where);
 
-    private static readonly (string State, IReadOnlyList<TransitionSpec> Arms)[] RunStates =
+    private static readonly (string State, IReadOnlyList<TransitionSpec> Arms, IReadOnlyList<SdlEvent> Saves)[] RunStates =
     {
-        ("Disconnected", DataLink_Disconnected.Transitions),
-        ("AwaitingConnection", DataLink_AwaitingConnection.Transitions),
-        ("AwaitingV22Connection", DataLink_AwaitingV22Connection.Transitions),
-        ("Connected", DataLink_Connected.Transitions),
-        ("AwaitingRelease", DataLink_AwaitingRelease.Transitions),
-        ("TimerRecovery", DataLink_TimerRecovery.Transitions),
-        ("Ready", ManagementDataLink_Ready.Transitions),
-        ("Negotiating", ManagementDataLink_Negotiating.Transitions),
+        ("Disconnected", DataLink_Disconnected.Transitions, DataLink_Disconnected.Saves),
+        ("AwaitingConnection", DataLink_AwaitingConnection.Transitions, DataLink_AwaitingConnection.Saves),
+        ("AwaitingV22Connection", DataLink_AwaitingV22Connection.Transitions, DataLink_AwaitingV22Connection.Saves),
+        ("Connected", DataLink_Connected.Transitions, DataLink_Connected.Saves),
+        ("AwaitingRelease", DataLink_AwaitingRelease.Transitions, DataLink_AwaitingRelease.Saves),
+        ("TimerRecovery", DataLink_TimerRecovery.Transitions, DataLink_TimerRecovery.Saves),
+        ("Ready", ManagementDataLink_Ready.Transitions, ManagementDataLink_Ready.Saves),
+        ("Negotiating", ManagementDataLink_Negotiating.Transitions, ManagementDataLink_Negotiating.Saves),
     };
 
     private static string Describe(GuardTerm[]? g) => g is null || g.Length == 0
@@ -39,8 +40,13 @@ public sealed class TableSurfaceTests
 
     private static IEnumerable<Use> Uses()
     {
-        foreach (var (state, arms) in RunStates)
+        foreach (var (state, arms, saves) in RunStates)
         {
+            foreach (var saved in saves)
+            {
+                yield return new Use(null, null, saved, $"saves in {state}");
+            }
+
             foreach (var arm in arms)
             {
                 var where = $"{state} [{arm.OnLabel ?? arm.On.ToString()}{Describe(arm.Guard?.ToArray())}]";
@@ -179,5 +185,67 @@ public sealed class TableSurfaceTests
 
         gaps.Should().BeEmpty(string.Join(Environment.NewLine,
             gaps.Select(e => $"Ax25Event.{e} has no runtime event; used by {Users(uses, u => u.Event == e)}")));
+    }
+
+    private static Ax25Event RuntimeEvent(SdlEvent on) => on switch
+    {
+        SdlEvent.DLDISCONNECTRequest => new DlDisconnectRequest(),
+        SdlEvent.MDLNEGOTIATERequest => new MdlNegotiateRequest(),
+        SdlEvent.XIDCommandReceived => new XidCommandReceived(Ax25Frame.Xid(
+            new Packet.Core.Callsign("N0AAA", 1),
+            new Packet.Core.Callsign("N0BBB", 1),
+            ReadOnlySpan<byte>.Empty,
+            isCommand: true,
+            pollFinal: true)),
+        _ => throw new InvalidOperationException(
+            $"no runtime event factory for saved input Ax25Event.{on}; add one so the table-surface test covers its save"),
+    };
+
+    /// <summary>
+    /// Every saved input the run tables list is in the production save surface and is actually
+    /// held by <see cref="Ax25Session"/> rather than dispatched, dropped unhandled or sent to a
+    /// catch-all. Runs under StrictlyFaithful so the #132 quirk, which deliberately answers an
+    /// XID command received while negotiating, does not mask the table's Negotiating save list.
+    /// </summary>
+    [Fact]
+    public void Every_saved_input_in_the_run_tables_is_held_by_the_session()
+    {
+        foreach (var (state, arms, saves) in RunStates)
+        {
+            Ax25TableSurface.SavesByState.Should().ContainKey(state,
+                $"the production table surface must carry the save list of run state {state}");
+            Ax25TableSurface.SavesByState[state].Should().Equal(saves,
+                $"the production table surface must match the generated save list of {state}");
+
+            foreach (var on in saves)
+            {
+                var (ctx, scheduler) = Rig();
+                using (scheduler)
+                {
+                    ctx.Quirks = Ax25SessionQuirks.StrictlyFaithful;
+                    var dispatcher = new ActionDispatcher(_ => { }, _ => { });
+                    var guards = new GuardEvaluator(Ax25SessionBindings.CreateDefault(ctx, scheduler));
+                    var unhandled = new List<Ax25Event>();
+                    var fired = new List<TransitionSpec>();
+                    var session = new Ax25Session(
+                        ctx, scheduler, dispatcher, guards,
+                        transitionsByState: new Dictionary<string, IReadOnlyList<TransitionSpec>> { [state] = arms },
+                        initialState: state,
+                        onUnhandledEvent: unhandled.Add);
+                    session.TransitionFired += (_, t) => fired.Add(t);
+
+                    var evt = RuntimeEvent(on);
+                    session.PostEvent(evt);
+
+                    session.CurrentState.Should().Be(state,
+                        "a saved input changes nothing in the state that saves it");
+                    unhandled.Should().BeEmpty($"{state} saves Ax25Event.{on}; it must not reach the unhandled path");
+                    fired.Should().BeEmpty($"{state} saves Ax25Event.{on}; no arm may run for it");
+                    session.HeldInputs.Should().ContainSingle(
+                        $"{state} saves Ax25Event.{on}; it must be in the held-input queue")
+                        .Which.Should().BeSameAs(evt);
+                }
+            }
+        }
     }
 }
