@@ -2,7 +2,9 @@ using AwesomeAssertions;
 using Packet.Ax25;
 using Packet.Ax25.Sdl;
 using Packet.Ax25.Session;
+using Packet.Ax25.Tests.Session.Tables;
 using Xunit.Abstractions;
+using SdlEvent = Packet.Ax25.Sdl.Ax25Event;
 
 namespace Packet.Ax25.Tests.Session.Conformance;
 
@@ -48,171 +50,82 @@ public class TransitionCoverageTests
     public TransitionCoverageTests(ITestOutputHelper output) => this.output = output;
 
     private static readonly (string State, IReadOnlyList<TransitionSpec> Table)[] Tables =
-    {
-        ("Disconnected",          DataLink_Disconnected.Transitions),
-        ("AwaitingConnection",    DataLink_AwaitingConnection.Transitions),
-        ("AwaitingV22Connection", DataLink_AwaitingV22Connection.Transitions),
-        ("Connected",             DataLink_Connected.Transitions),
-        ("AwaitingRelease",       DataLink_AwaitingRelease.Transitions),
-        ("TimerRecovery",         DataLink_TimerRecovery.Transitions),
-        // The management_data_link (MDL / XID-negotiation) machine. Its Ready /
-        // Negotiating transitions register on the same ledger via the harness's
-        // forwarding of Ax25ManagementDataLink.TransitionFired (V5a). Its state
-        // names don't collide with the data-link states above.
-        ("Ready",                 ManagementDataLink_Ready.Transitions),
-        ("Negotiating",           ManagementDataLink_Negotiating.Transitions),
-    };
+        Ax25TableSurface.RunStates.Select(s => (s.State, s.Transitions)).ToArray();
+
+    private static GuardTerm[] G(params (Ax25Guard Atom, bool Negate)[] terms) =>
+        terms.Select(t => new GuardTerm(t.Atom, t.Negate)).ToArray();
+
+    /// <summary>
+    /// The arms block 41 documents as unreachable end-to-end through this runtime, looked up by
+    /// state, event and guard. Everything else in the run tables must be behaviourally exercised
+    /// by the battery.
+    /// </summary>
+    private static TableArm[] DocumentedUnreachableArms() =>
+    [
+        // No pop is synthesised outside Connected / TimerRecovery.
+        TableArm.Find("AwaitingConnection", SdlEvent.IFramePopsOffQueue, G((Ax25Guard.Layer3Initiated, false))),
+        TableArm.Find("AwaitingConnection", SdlEvent.IFramePopsOffQueue, G((Ax25Guard.Layer3Initiated, true))),
+        TableArm.Find("AwaitingV22Connection", SdlEvent.IFramePopsOffQueue, G((Ax25Guard.Layer3Initiated, false))),
+        TableArm.Find("AwaitingV22Connection", SdlEvent.IFramePopsOffQueue, G((Ax25Guard.Layer3Initiated, true))),
+        // The synthesiser never pops while the peer is busy or the send window is full.
+        TableArm.Find("Connected", SdlEvent.IFramePopsOffQueue, G((Ax25Guard.PeerReceiverBusy, false))),
+        TableArm.Find("Connected", SdlEvent.IFramePopsOffQueue,
+            G((Ax25Guard.PeerReceiverBusy, true), (Ax25Guard.VsEqVaPlusK, false))),
+        TableArm.Find("TimerRecovery", SdlEvent.IFramePopsOffQueue, G((Ax25Guard.PeerReceiverBusy, false))),
+        TableArm.Find("TimerRecovery", SdlEvent.IFramePopsOffQueue,
+            G((Ax25Guard.PeerReceiverBusy, true), (Ax25Guard.VsEqVaPlusK, false))),
+        // T1 is always running in TimerRecovery, so the T1-not-running arms cannot fire there.
+        TableArm.Find("TimerRecovery", SdlEvent.IFramePopsOffQueue,
+            G((Ax25Guard.PeerReceiverBusy, true), (Ax25Guard.VsEqVaPlusK, true), (Ax25Guard.T1Running, true))),
+        TableArm.Find("TimerRecovery", SdlEvent.DLFLOWONRequest,
+            G((Ax25Guard.OwnReceiverBusy, false), (Ax25Guard.T1Running, true))),
+    ];
 
     [Fact]
-    public void Behavioural_coverage_meets_the_curated_floor_and_is_reported()
+    public void Behavioural_coverage_exercises_every_arm_except_the_documented_unreachable_ones()
     {
         var fired = RunBatteryAndCollectFired();
+        var allArms = Ax25TableSurface.RunStates
+            .SelectMany(s => s.Transitions)
+            .Select(TableArm.FromTransition)
+            .ToList();
+        var unreachable = DocumentedUnreachableArms();
 
-        // ── Report (per-state hit/total + the misses) ──────────────────
+        // Report (per-state hit/total + the misses).
         int total = 0, hit = 0;
-        foreach (var (state, table) in Tables)
+        foreach (var state in Ax25TableSurface.RunStates)
         {
-            var ids = table.Select(t => t.Id).ToList();
-            var covered = ids.Where(id => fired.Contains((state, id))).ToList();
-            total += ids.Count;
+            var arms = state.Transitions.Select(TableArm.FromTransition).ToList();
+            var covered = arms.Where(fired.Contains).ToList();
+            total += arms.Count;
             hit += covered.Count;
-            output.WriteLine($"{state,-22} {covered.Count,3}/{ids.Count,-3} behavioural");
-            var misses = ids.Where(id => !fired.Contains((state, id))).ToList();
+            output.WriteLine($"{state.State,-22} {covered.Count,3}/{arms.Count,-3} behavioural");
+            var misses = arms.Where(a => !fired.Contains(a)).Select(a => a.Describe()).ToList();
             if (misses.Count > 0)
             {
                 output.WriteLine($"    miss: {string.Join(", ", misses)}");
             }
         }
-        output.WriteLine($"\nTOTAL {hit}/{total} transitions behaviourally exercised by the battery");
+        output.WriteLine($"\nTOTAL {hit}/{total} arms behaviourally exercised by the battery");
 
-        // ── Assert: each reachable state is behaviourally exercised (a curated,
-        // robust must-hit - confirmed-fired ids the battery is built to drive).
-        // The W3 lift (this PR) walks every REACHABLE receive / primitive /
-        // catch-all column across all six data-link states, both moduli, so
-        // Disconnected and AwaitingRelease are now fully exercised (17/17, 20/20),
-        // AwaitingConnection / AwaitingV22Connection sit at 22/25 (only the
-        // genuinely-unreachable residue left - see block 41), Connected at 64/66
-        // and TimerRecovery at 86/90 (each minus the unreachable IFramePopsOffQueue
-        // / T1-not-running branches). The MDL (management_data_link) machine is on
-        // the ledger too (Ready / Negotiating, both fully exercised). See the
-        // report, block 41, and §17. The must-hit below is a representative,
-        // deterministically-driven slice across that whole space (it does NOT list
-        // every covered id - the floor below guards the total). ──
-        (string State, string Id)[] mustHit =
-        {
-            ("Disconnected",          "t03_dl_connect_request"),    // A initiates a connect
-            ("Disconnected",          "t13_sabm_received_yes"),      // B accepts an incoming SABM
-            ("Disconnected",          "t13_sabm_received_no"),       // W3: SABM refused (able_to_establish=No) → DM
-            ("Disconnected",          "t05_all_other_commands"),     // W3: stray command at a sessionless station → DM
-            ("Disconnected",          "t11_ui_received_yes"),        // W3: UI with P=1
-            ("AwaitingConnection",    "t04_ua_received_yes_yes"),    // connect completes
-            ("AwaitingConnection",    "t04_ua_received_no"),         // W3: UA with F=0 → DL-ERROR D
-            ("AwaitingConnection",    "t16_sabm_received"),          // W3: SABM collision while connecting
-            ("AwaitingConnection",    "t17_sabme_received"),         // W3: SABME arrives → AwaitingV22Connection
-            ("AwaitingV22Connection", "t12_ua_received_yes_yes"),    // mod-128 connect completes (figc4.6)
-            ("AwaitingV22Connection", "t13_t1_expiry_no"),           // lost SABME retried as SABME
-            ("AwaitingV22Connection", "t14_frmr_received"),          // §975 v2.0 fallback
-            ("AwaitingV22Connection", "t11_dm_received_yes"),        // §975 DM teardown
-            ("AwaitingV22Connection", "t07_control_field_error"),    // V5a: malformed frame while v2.2-pending
-            ("AwaitingV22Connection", "t08_info_not_permitted_in_frame"),       // W3: info-not-permitted while v2.2-pending
-            ("AwaitingV22Connection", "t06_all_other_primitives__from_upper_layer"), // V5a: catch-all upper
-            ("AwaitingV22Connection", "t18_all_other_primitives__from_lower_layer"), // V5a: catch-all lower
-            ("Connected",             "t02_dl_data_request"),        // upper layer sends data
-            ("Connected",             "t21_rr_received_yes"),         // an RR acks
-            ("Connected",             "t13_t3_expiry"),              // V5a: idle keepalive poll
-            ("Connected",             "t16_frmr_received_yes"),      // V5a: extended-link FRMR → re-establish (v2.2 branch)
-            ("Connected",             "t18_ui_received_yes"),        // V5a: connectionless UI on an established link
-            ("Connected",             "t26_i_received_yes_no_yes"),  // V5a: over-N1 I-frame (info too long, v2.2 branch)
-            ("Connected",             "t26_i_received_no"),          // W3: I arriving as a response (command=No) error column
-            ("Connected",             "t21_rr_received_no_no"),      // W3: mod-8 RR N(R)-out-of-window → re-establish (v2.0)
-            ("Connected",             "t07_dl_connect_request_no"),  // W3: redundant connect on a v2.0 link
-            ("Connected",             "t26_i_received_yes_yes_yes_yes_yes"), // W3: in-seq I while own-busy, P=1
-            ("AwaitingRelease",       "t03_ua_received_yes"),         // disconnect completes
-            ("AwaitingRelease",       "t02_t1_expiry_yes"),          // W3: DISC retried to N2 exhaustion → Disconnected
-            ("AwaitingRelease",       "t15_i_or_s_command_received_yes"), // W3: grouped I/S-command column, P=1
-            ("AwaitingRelease",       "t13_dm_received_no"),         // W3: DM with F=0 → stay
-            ("TimerRecovery",         "t15_frmr_received"),           // FRMR during recovery
-            ("TimerRecovery",         "t18_rr_received_yes_yes_yes"), // V5a: poll/final RR completes mod-128 recovery
-            ("TimerRecovery",         "t24_srej_received_yes_yes_yes_yes"), // V5a: SREJ selective recovery (7-bit)
-            ("TimerRecovery",         "t12_dm_received"),            // V5a: DM teardown while recovering
-            ("TimerRecovery",         "t20_lm_seize_confirm_yes"),   // V5a: LM-SEIZE-confirm with ack pending
-            ("TimerRecovery",         "t14_sabme_received_no"),      // V5a: SABME collision while recovering
-            ("TimerRecovery",         "t22_i_received_no"),          // W3: I arriving as a response (command=No) while recovering
-            ("TimerRecovery",         "t18_rr_received_yes_no_no"),  // W3: RR response F=1, N(R)-out-of-window, mod-8 → re-establish
-            ("TimerRecovery",         "t23_rej_received_yes_yes_yes"), // W3: REJ response F=1 completes recovery
-            ("TimerRecovery",         "t13_sabm_received_no"),       // W3: SABM collision (V(s)≠V(a)) → resync to Connected
-            ("TimerRecovery",         "t21_t1_expiry_yes_yes_no"),   // W3: idle recovery N2 exhaustion, peer not busy → Disconnected
-            // MDL (management_data_link) - XID negotiation FSM, on the ledger via V5a.
-            ("Ready",                 "t01_mdl_negotiate_request"),  // XID command sent on a v2.2 connect
-            ("Ready",                 "t02_xid_command_received_yes"), // fix F: XID command with P=1 answered from the tables
-            ("Ready",                 "t02_xid_command_received_no"), // fix F: XID command with P=0 raises MDL-ERROR A
-            ("Negotiating",           "t04_xid_response_received_yes"), // negotiation completes (F=1)
-            ("Negotiating",           "t05_frmr_response_received_yes"), // pre-v2.2 peer FRMRs the XID → v2.0 fallback, MDL-ERROR E
-            ("Negotiating",           "t05_frmr_response_received_no"), // FRMR of something other than the XID → Ready, no fallback
-            ("Negotiating",           "t02_tm201_expiry_yes"),       // NM201 retry limit → MDL-ERROR C
-            ("TimerRecovery",         "t18_rr_received_no_no_no_yes"), // fix D: bare RR, N(R) out of window, mod-128 → AwaitingV22Connection
-            ("TimerRecovery",         "t19_rnr_received_no_no_no_yes"), // fix D: bare RNR, N(R) out of window, mod-128 → AwaitingV22Connection
-        };
-        foreach (var (state, id) in mustHit)
-        {
-            fired.Should().Contain((state, id),
-                $"the battery should behaviourally exercise {state}/{id}");
-        }
+        var expected = allArms.Except(unreachable).ToList();
+        var missing = expected.Where(a => !fired.Contains(a)).Select(a => a.Describe()).ToList();
+        missing.Should().BeEmpty(
+            "the scenario battery must behaviourally exercise every arm of the run tables except " +
+            "the documented unreachable residue in block 41; a regression or a table change left these uncovered: " +
+            string.Join(Environment.NewLine, missing));
 
-        // ── Assert: a floor on total behavioural coverage (regression guard) ──
-        // Raised 45 → 60 (v2.2 arc V2: AwaitingV22Connection 0 → 15, total 64),
-        // then 60 → 122 (v2.2 arc V5a: extended-mode data/loss/recovery + the MDL
-        // machine + segmentation folded in lift the battery to 127/250 - Connected
-        // 21 → 38, TimerRecovery 6 → 40, AwaitingV22Connection 15 → 20, plus the
-        // MDL Ready 2/2 + Negotiating 5/5). The denominator grew 243 → 250 when the
-        // MDL machine joined the tracked set.
-        //
-        // Then 122 → 238 (W3 test-coverage campaign, this PR): the battery now
-        // drives every REACHABLE receive / primitive / catch-all column across all
-        // six data-link states at both moduli - Disconnected 7 → 17 (full),
-        // AwaitingConnection 9 → 22, AwaitingV22Connection 20 → 22, Connected
-        // 38 → 64, AwaitingRelease 6 → 20 (full), TimerRecovery 40 → 86. The 12
-        // still-uncovered transitions are GENUINELY unreachable end-to-end through
-        // this runtime (documented in block 41 with the exact mechanism for each):
-        // the IFramePopsOffQueue branches the synthesiser can't emit (no pop outside
-        // Connected/TimerRecovery; no pop when peer-busy / window-full / T1-stopped),
-        // and the layer_3_initiated=No data arms of the initiator-only establishment
-        // states.
-        //
-        // Then 238 -> 242, denominator 250 -> 254 (ax25spec#40, Packet.Ax25.Sdl
-        // 0.11.0): figc4.4 and figc4.5 each gained the "V(r) < N(s) < V(r) + k?"
-        // decision on the out-of-sequence I-frame arm, splitting two new discard
-        // transitions out of each page. The battery already drove both P=0 arms;
-        // the two P=1 arms needed explicit out-of-window duplicate scenarios,
-        // added in blocks 34 and 35. 242 + those same 12 = 254, i.e. still full
-        // coverage of the reachable set.
-        //
-        // Still 242 after #812 (Acknowledge Pending no longer outlives an inline
-        // retransmission): figc4.5's ack-already-pending arm
-        // t22_i_received_yes_yes_yes_no_yes_no_yes had been reached only because
-        // the retransmission that put A in TimerRecovery left the flag set; it now
-        // needs the honest scenario (block 39: two peer I frames queued ahead of
-        // the LM-SEIZE confirm the first one raises).
-        // Then 242 -> 244, denominator 254 -> 258 (Packet.Ax25.Sdl 0.14.0, the AX.25 2.3 tables):
-        // fix D splits Timer Recovery's bare RR and RNR N(R)-error arms on Version 2.2 (+2, driven by
-        // a mod-128 case each, blocks 35 and 36); fix E removes Awaiting Connection's DL-DISCONNECT
-        // arm (-1, a save now); the MDL gains the Ready XID Command arms (+2, unreachable until the
-        // XID responder runs on the tables, slice 3 of the move), TM201 expiry and FRMR response
-        // arms (+1 net, the FRMR "no" arm driven in block 26b). The two data-while-re-establishing arms are driven by block 40h (fix B), so 246; the unreachable residue is 12.
-        //
-        // Then 246 -> 248 (slice 3, the XID responder on the tables): Ready's two XID Command arms
-        // are reachable (the happy path drives the P=1 arm, block 23b the P=0 arm); the unreachable residue is 10.
-        hit.Should().BeGreaterThanOrEqualTo(248,
-            "the scenario battery should behaviourally exercise every reachable one of the 258 transitions " +
-            "(the 10 remaining are documented-unreachable in block 41); " +
-            "if this drops, a scenario regressed or a path stopped being reached");
+        var newlyReachable = unreachable.Where(fired.Contains).Select(a => a.Describe()).ToList();
+        newlyReachable.Should().BeEmpty(
+            "an arm documented as unreachable in block 41 now fires; update the list and the mechanism note: " +
+            string.Join(Environment.NewLine, newlyReachable));
     }
 
     // ─── The scenario battery ───────────────────────────────────────────
 
-    private static HashSet<(string, string)> RunBatteryAndCollectFired()
+    private static HashSet<TableArm> RunBatteryAndCollectFired()
     {
-        var fired = new HashSet<(string, string)>();
+        var fired = new HashSet<TableArm>();
         void Collect(TwoStationHarness h) { foreach (var t in h.FiredTransitions) { fired.Add(t); } }
 
         // Coverage measurement only - correctness is asserted by the dedicated

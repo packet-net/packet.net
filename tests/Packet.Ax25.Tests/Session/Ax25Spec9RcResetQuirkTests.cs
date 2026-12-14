@@ -57,11 +57,7 @@ public class Ax25Spec9RcResetQuirkTests
             context, scheduler, currentTrigger: () => sessionRef?.CurrentTrigger);
         var session = new Ax25Session(
             context, scheduler, dispatcher, new GuardEvaluator(bindings),
-            transitionsByState: new Dictionary<string, IReadOnlyList<TransitionSpec>>
-            {
-                ["Connected"] = DataLink_Connected.Transitions,
-                ["TimerRecovery"] = DataLink_TimerRecovery.Transitions,
-            },
+            transitionsByState: Ax25TableSurface.DataLinkTransitionsByState,
             initialState: "TimerRecovery");
         sessionRef = session;
         ctx = context;

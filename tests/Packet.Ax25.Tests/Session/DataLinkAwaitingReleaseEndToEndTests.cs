@@ -63,11 +63,7 @@ public class DataLinkAwaitingReleaseEndToEndTests
 
         var session = new Ax25Session(
             ctx, scheduler, dispatcher, guards,
-            transitionsByState: new Dictionary<string, IReadOnlyList<TransitionSpec>>
-            {
-                ["Disconnected"] = DataLink_Disconnected.Transitions,
-                ["AwaitingRelease"] = DataLink_AwaitingRelease.Transitions,
-            },
+            transitionsByState: Ax25TableSurface.DataLinkTransitionsByState,
             initialState: "AwaitingRelease");
 
         return (session, ctx, scheduler, uFrames, uiFrames, upward, subroutineCalls);

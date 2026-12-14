@@ -145,11 +145,11 @@ public class DefaultSubroutineRegistryWalkerTests
     }
 
     [Fact]
-    public void Walker_Tolerates_Unbound_Predicate_As_NoMatch()
+    public void Walker_Does_Not_Swallow_An_Unbound_Predicate()
     {
-        // GuardEvaluator throws GuardEvaluationException when a predicate
-        // isn't bound; the walker should treat that as "path doesn't
-        // match" and continue rather than crashing the caller.
+        // GuardEvaluator throws GuardEvaluationException when a predicate is not bound; the
+        // walker must surface that rather than treating every path as not matching and
+        // silently no-opping the subroutine.
         var actionsExecuted = new List<Ax25ActionVerb>();
         var dispatcher = new RecordingDispatcher(actionsExecuted);
         var guards = MakeGuards(_ =>
@@ -157,11 +157,8 @@ public class DefaultSubroutineRegistryWalkerTests
         var registry = new DefaultSubroutineRegistry();
         registry.Wire(dispatcher, guards);
 
-        // Establish_Data_Link has guarded paths; if all guards "throw
-        // unbound", the walker should reach the end without invoking the
-        // dispatcher and without crashing.
         var act = () => registry.Invoke("Establish_Data_Link", MakeContext());
-        act.Should().NotThrow();
+        act.Should().Throw<GuardEvaluationException>().WithMessage("*unbound predicate (test)*");
         actionsExecuted.Should().BeEmpty();
     }
 
@@ -179,8 +176,7 @@ public class DefaultSubroutineRegistryWalkerTests
     {
         // Bind every Ax25Guard atom through the supplied lookup. Tests pass a
         // lookup that returns a fixed bool (to drive a specific subroutine path)
-        // or one that throws (to exercise the walker's tolerance of a closure
-        // that signals it can't evaluate - see Walker_Tolerates_*).
+        // or one that throws (to exercise the walker surfacing an unbound guard).
         var bindings = new Dictionary<Ax25Guard, Func<bool>>();
         foreach (Ax25Guard atom in Enum.GetValues<Ax25Guard>())
         {

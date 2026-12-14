@@ -189,6 +189,67 @@ public sealed class OfdmFmLinkMonitorTests
     }
 
     [Fact]
+    public async Task A_link_reestablished_from_TimerRecovery_by_fix_D_ends_with_the_learned_T1_and_window_applied()
+    {
+        var clock = new FakeTimeProvider();
+        await using var rig = new Rig(clock);
+        await rig.StartAsync();
+        LinkStateEvent known = State(burstRoom: 4000, outRate: 1200, backRate: 900, replyWait: 2.0);
+        RaiseLinkState(rig.Tuning, known);
+        FmTuning computed = LinkTuner.Compute(known);
+
+        Ax25Session session = await rig.CallInAsync(Node);
+        session.CurrentState.Should().Be("Connected");
+        session.Context.K.Should().Be(computed.K);
+        session.Context.T1V.Should().Be(computed.T1V);
+
+        // Move to Timer Recovery with nothing outstanding: the Connected T3 expiry sends an
+        // enquiry poll and parks the session there.
+        var inTimerRecovery = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.TransitionFired += (_, t) =>
+        {
+            if (t.From == "Connected" && t.Next == "TimerRecovery")
+            {
+                inTimerRecovery.TrySetResult(true);
+            }
+        };
+        session.PostEvent(new T3Expiry());
+        await inTimerRecovery.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        session.CurrentState.Should().Be("TimerRecovery");
+        session.Context.VS.Should().Be(0, "nothing is outstanding before the peer's bad N(R)");
+
+        // Fix D: a bare RR response with F=0 and N(R) outside the window re-establishes from
+        // Timer Recovery and enters AwaitingV22Connection (the link is mod-128).
+        var reestablishing = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reconnected = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.TransitionFired += (_, t) =>
+        {
+            if (t.From == "TimerRecovery" && t.Next == "AwaitingV22Connection")
+            {
+                reestablishing.TrySetResult(true);
+            }
+            else if (t.From == "AwaitingV22Connection" && t.Next == "Connected")
+            {
+                reconnected.TrySetResult(true);
+            }
+        };
+        await rig.PeerWire.SendAsync(
+            Ax25Frame.Rr(Node, Peer, nr: 5, isCommand: false, pollFinal: false, extended: true).ToBytes());
+        await reestablishing.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        session.CurrentState.Should().Be("AwaitingV22Connection");
+        session.Context.IsExtended.Should().BeTrue("the re-establish runs mod-128");
+
+        // The peer accepts the new SABME: the link reconnects, and the monitor's end-of-transition
+        // retune leaves the learned T1 and window applied.
+        await rig.PeerWire.SendAsync(Ax25Frame.Ua(Node, Peer, finalBit: true).ToBytes());
+        await reconnected.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        session.CurrentState.Should().Be("Connected");
+        session.Context.K.Should().Be(computed.K, "the learned window still applies after the fix D re-establish");
+        session.Context.T1V.Should().Be(computed.T1V, "the learned T1 still applies after the fix D re-establish");
+        session.Context.Srt.Should().Be(computed.T1V / 2);
+    }
+
+    [Fact]
     public async Task Two_sessions_on_one_port_tune_independently_and_a_finished_link_is_detached()
     {
         var clock = new FakeTimeProvider();

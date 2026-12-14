@@ -39,15 +39,7 @@ public sealed class Ax25SessionSavedInputTests
                 Ax25SessionBindings.CreateDefault(Ctx, Scheduler, () => sessionRef?.CurrentTrigger));
             Session = new Ax25Session(
                 Ctx, Scheduler, dispatcher, guards,
-                transitionsByState: new Dictionary<string, IReadOnlyList<TransitionSpec>>
-                {
-                    ["Disconnected"] = DataLink_Disconnected.Transitions,
-                    ["AwaitingConnection"] = DataLink_AwaitingConnection.Transitions,
-                    ["AwaitingV22Connection"] = DataLink_AwaitingV22Connection.Transitions,
-                    ["Connected"] = DataLink_Connected.Transitions,
-                    ["AwaitingRelease"] = DataLink_AwaitingRelease.Transitions,
-                    ["TimerRecovery"] = DataLink_TimerRecovery.Transitions,
-                },
+                transitionsByState: Ax25TableSurface.DataLinkTransitionsByState,
                 initialState: initialState,
                 onUnhandledEvent: Unhandled.Add);
             sessionRef = Session;

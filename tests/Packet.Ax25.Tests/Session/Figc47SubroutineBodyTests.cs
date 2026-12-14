@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Time.Testing;
 using Packet.Ax25;
 using Packet.Ax25.Session;
+using Packet.Ax25.Tests.Session.Tables;
 using Packet.Core;
 using Xunit;
 
@@ -21,6 +22,13 @@ namespace Packet.Ax25.Tests.Session;
 /// </remarks>
 public class Figc47SubroutineBodyTests
 {
+    private static string Subroutine(string name) =>
+        Ax25TableSurface.DataLinkSubroutinesPage.Subroutines.Any(s => s.Name == name)
+        || DefaultSubroutineRegistry.KnownSubroutines.Contains(name)
+            ? name
+            : throw new InvalidOperationException(
+                $"no data-link subroutine or alias '{name}' in Packet.Ax25.Sdl {TableArm.PackageVersion}");
+
     private static (Ax25SessionContext ctx, ActionDispatcher d, FakeTimeProvider time, SystemTimerScheduler scheduler) Rig()
     {
         var local = new Callsign("M0LTE", 1);
@@ -56,7 +64,7 @@ public class Figc47SubroutineBodyTests
         ctx.SrejEnabled = true;
         ctx.HalfDuplex = false;
 
-        d.Subroutines.Invoke("Set_Version_2_0", new TransitionContext(ctx, new SystemTimerScheduler(new FakeTimeProvider()), new DlConnectRequest()));
+        d.Subroutines.Invoke(Subroutine("Set_Version_2_0"), new TransitionContext(ctx, new SystemTimerScheduler(new FakeTimeProvider()), new DlConnectRequest()));
 
         ctx.HalfDuplex.Should().BeTrue();
         ctx.ImplicitReject.Should().BeTrue();
@@ -76,7 +84,7 @@ public class Figc47SubroutineBodyTests
         ctx.K = 4;
         ctx.SrejEnabled = false;
 
-        d.Subroutines.Invoke("Set_Version_2_2", new TransitionContext(ctx, new SystemTimerScheduler(new FakeTimeProvider()), new DlConnectRequest()));
+        d.Subroutines.Invoke(Subroutine("Set_Version_2_2"), new TransitionContext(ctx, new SystemTimerScheduler(new FakeTimeProvider()), new DlConnectRequest()));
 
         ctx.HalfDuplex.Should().BeTrue();
         ctx.ImplicitReject.Should().BeFalse();
@@ -100,7 +108,7 @@ public class Figc47SubroutineBodyTests
         ctx.AcknowledgePending = true;
         ctx.IFrameQueue.Enqueue((new byte[] { 1, 2, 3 }, Ax25Frame.PidNoLayer3));
 
-        d.Subroutines.Invoke("Clear_Exception_Conditions", new TransitionContext(ctx, new SystemTimerScheduler(new FakeTimeProvider()), new DlConnectRequest()));
+        d.Subroutines.Invoke(Subroutine("Clear_Exception_Conditions"), new TransitionContext(ctx, new SystemTimerScheduler(new FakeTimeProvider()), new DlConnectRequest()));
 
         ctx.PeerReceiverBusy.Should().BeFalse();
         ctx.OwnReceiverBusy.Should().BeFalse();
@@ -145,7 +153,7 @@ public class Figc47SubroutineBodyTests
         ctx.AcknowledgePending = true;
         ctx.RC = 0;
 
-        d.Subroutines.Invoke("Establish_Data_Link", new TransitionContext(ctx, scheduler, new DlConnectRequest()));
+        d.Subroutines.Invoke(Subroutine("Establish_Data_Link"), new TransitionContext(ctx, scheduler, new DlConnectRequest()));
 
         lastUFrame.Should().NotBeNull();
         lastUFrame!.Value.Type.Should().Be(UFrameType.Sabm);
@@ -183,7 +191,7 @@ public class Figc47SubroutineBodyTests
             reg.Wire(d, guards);
         }
 
-        d.Subroutines.Invoke("Establish_Data_Link", new TransitionContext(ctx, scheduler, new DlConnectRequest()));
+        d.Subroutines.Invoke(Subroutine("Establish_Data_Link"), new TransitionContext(ctx, scheduler, new DlConnectRequest()));
 
         lastUFrame.Should().NotBeNull();
         lastUFrame!.Value.Type.Should().Be(UFrameType.Sabme);
@@ -233,7 +241,7 @@ public class Figc47SubroutineBodyTests
         }
 
         var tx = new TransitionContext(ctx, scheduler, new RrReceived(triggerFrame));
-        d.Subroutines.Invoke("Enquiry_Response_F_1", tx);
+        d.Subroutines.Invoke(Subroutine("Enquiry_Response_F_1"), tx);
 
         lastS.Should().NotBeNull("Enquiry_Response must emit an S-frame response");
         lastS!.Value.Type.Should().Be(SupervisoryFrameType.Rr);
@@ -277,7 +285,7 @@ public class Figc47SubroutineBodyTests
         }
 
         var tx = new TransitionContext(ctx, scheduler, new RrReceived(triggerFrame));
-        d.Subroutines.Invoke("Enquiry_Response_F_0", tx);
+        d.Subroutines.Invoke(Subroutine("Enquiry_Response_F_0"), tx);
 
         lastS.Should().NotBeNull();
         lastS!.Value.PfBit.Should().BeFalse(
@@ -312,7 +320,7 @@ public class Figc47SubroutineBodyTests
             reg.Wire(d, guards);
         }
 
-        d.Subroutines.Invoke("N_r_Error_Recovery", new TransitionContext(ctx, scheduler, new DlConnectRequest()));
+        d.Subroutines.Invoke(Subroutine("N_r_Error_Recovery"), new TransitionContext(ctx, scheduler, new DlConnectRequest()));
 
         upward.OfType<DataLinkErrorIndication>().Should().ContainSingle().Which.Code.Should().Be("J");
         ctx.Layer3Initiated.Should().BeFalse();

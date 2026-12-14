@@ -51,15 +51,7 @@ public class PostEventConcurrencyTests
 
         var session = new Ax25Session(
             ctx, scheduler, dispatcher, guards,
-            transitionsByState: new Dictionary<string, IReadOnlyList<TransitionSpec>>
-            {
-                ["Disconnected"] = DataLink_Disconnected.Transitions,
-                ["AwaitingConnection"] = DataLink_AwaitingConnection.Transitions,
-                ["AwaitingV22Connection"] = DataLink_AwaitingV22Connection.Transitions,
-                ["Connected"] = DataLink_Connected.Transitions,
-                ["AwaitingRelease"] = DataLink_AwaitingRelease.Transitions,
-                ["TimerRecovery"] = DataLink_TimerRecovery.Transitions,
-            },
+            transitionsByState: Ax25TableSurface.DataLinkTransitionsByState,
             initialState: "Connected");
         sessionRef = session;
         return (session, ctx, upward, upwardGate);
@@ -156,11 +148,7 @@ public class PostEventConcurrencyTests
             ctx, scheduler, currentTrigger: () => sessionRef?.CurrentTrigger);
         var session = new Ax25Session(
             ctx, scheduler, dispatcher, new GuardEvaluator(bindings),
-            transitionsByState: new Dictionary<string, IReadOnlyList<TransitionSpec>>
-            {
-                ["Connected"] = DataLink_Connected.Transitions,
-                ["TimerRecovery"] = DataLink_TimerRecovery.Transitions,
-            },
+            transitionsByState: Ax25TableSurface.DataLinkTransitionsByState,
             initialState: "Connected");
         sessionRef = session;
 

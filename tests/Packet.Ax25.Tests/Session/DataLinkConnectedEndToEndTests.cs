@@ -100,14 +100,7 @@ public class DataLinkConnectedEndToEndTests
 
         var session = new Ax25Session(
             ctx, scheduler, dispatcher, guards,
-            transitionsByState: new Dictionary<string, IReadOnlyList<TransitionSpec>>
-            {
-                ["Disconnected"] = DataLink_Disconnected.Transitions,
-                ["AwaitingConnection"] = DataLink_AwaitingConnection.Transitions,
-                ["AwaitingV22Connection"] = DataLink_AwaitingV22Connection.Transitions,
-                ["AwaitingRelease"] = DataLink_AwaitingRelease.Transitions,
-                ["Connected"] = DataLink_Connected.Transitions,
-            },
+            transitionsByState: Ax25TableSurface.DataLinkTransitionsByState,
             initialState: "Connected");
 
         return (session, ctx, scheduler, sFrames, uFrames, uiFrames, upward, linkMux, internalSignals, subroutineCalls);
@@ -256,12 +249,7 @@ public class DataLinkConnectedEndToEndTests
         var guards = new GuardEvaluator(bindings);
         var session = new Ax25Session(
             ctx2, scheduler, dispatcher, guards,
-            new Dictionary<string, IReadOnlyList<TransitionSpec>>
-            {
-                ["Connected"] = DataLink_Connected.Transitions,
-                ["AwaitingRelease"] = DataLink_AwaitingRelease.Transitions,
-                ["AwaitingConnection"] = DataLink_AwaitingConnection.Transitions,
-            },
+            Ax25TableSurface.DataLinkTransitionsByState,
             initialState: "Connected");
 
         session.PostEvent(new DlDataRequest("first"u8.ToArray()));

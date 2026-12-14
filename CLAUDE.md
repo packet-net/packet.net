@@ -26,7 +26,7 @@ Override: include `[skip-plan]` or `[no-plan-update]` in any commit message or t
 
 ### Spec-compliant by default; pragmatism is a named flag
 
-Packet.NET's philosophy: **the libraries produce and accept exactly what AX.25 v2.2 / APRS101 / KISS-TNC-protocol describe by default.** Pragmatic accommodations for real-world peers (BPQ, Xrouter, direwolf, the wild APRS-IS feed, station firmwares) exist - but they're **named** flags on a `…ParseOptions` record, not silent defaults baked into the parser.
+Packet.NET's philosophy: **the libraries produce and accept exactly what the AX.25 2.3 draft / AX.25 v2.2 / APRS101 / KISS-TNC-protocol describe by default.** The session state machines follow the AX.25 2.3 draft tables in `Packet.Ax25.Sdl` as the draft moves; the tests in `tests/Packet.Ax25.Tests/Session/Tables` fail with the missing binding, arm diff or quirk to remove when a table version changes. Pragmatic accommodations for real-world peers (BPQ, Xrouter, direwolf, the wild APRS-IS feed, station firmwares) exist - but they're **named** flags on a `…ParseOptions` record, not silent defaults baked into the parser.
 
 When you encounter a frame the strict spec rejects:
 

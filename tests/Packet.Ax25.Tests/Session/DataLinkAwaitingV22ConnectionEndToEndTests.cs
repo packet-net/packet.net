@@ -69,13 +69,7 @@ public class DataLinkAwaitingV22ConnectionEndToEndTests
 
         var session = new Ax25Session(
             ctx, scheduler, dispatcher, guards,
-            transitionsByState: new Dictionary<string, IReadOnlyList<TransitionSpec>>
-            {
-                ["Disconnected"] = DataLink_Disconnected.Transitions,
-                ["AwaitingConnection"] = DataLink_AwaitingConnection.Transitions,
-                ["AwaitingV22Connection"] = DataLink_AwaitingV22Connection.Transitions,
-                ["Connected"] = DataLink_Connected.Transitions,
-            },
+            transitionsByState: Ax25TableSurface.DataLinkTransitionsByState,
             initialState: "AwaitingV22Connection");
 
         return (session, ctx, scheduler, uFrames, uiFrames, upward, internalSignals, subroutineCalls);

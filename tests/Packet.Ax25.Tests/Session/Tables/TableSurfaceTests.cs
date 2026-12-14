@@ -20,78 +20,9 @@ namespace Packet.Ax25.Tests.Session.Tables;
 /// </summary>
 public sealed class TableSurfaceTests
 {
-    private sealed record Use(Ax25ActionVerb? Verb, Ax25Guard? Guard, SdlEvent? Event, string Where);
+    private static TableUse[] Uses => Ax25TableSurface.Uses.ToArray();
 
-    private static readonly (string State, IReadOnlyList<TransitionSpec> Arms, IReadOnlyList<SdlEvent> Saves)[] RunStates =
-    {
-        ("Disconnected", DataLink_Disconnected.Transitions, DataLink_Disconnected.Saves),
-        ("AwaitingConnection", DataLink_AwaitingConnection.Transitions, DataLink_AwaitingConnection.Saves),
-        ("AwaitingV22Connection", DataLink_AwaitingV22Connection.Transitions, DataLink_AwaitingV22Connection.Saves),
-        ("Connected", DataLink_Connected.Transitions, DataLink_Connected.Saves),
-        ("AwaitingRelease", DataLink_AwaitingRelease.Transitions, DataLink_AwaitingRelease.Saves),
-        ("TimerRecovery", DataLink_TimerRecovery.Transitions, DataLink_TimerRecovery.Saves),
-        ("Ready", ManagementDataLink_Ready.Transitions, ManagementDataLink_Ready.Saves),
-        ("Negotiating", ManagementDataLink_Negotiating.Transitions, ManagementDataLink_Negotiating.Saves),
-    };
-
-    private static string Describe(GuardTerm[]? g) => g is null || g.Length == 0
-        ? string.Empty
-        : " | " + string.Join(" & ", g.Select(t => (t.Negate ? "!" : "") + t.Atom));
-
-    private static IEnumerable<Use> Uses()
-    {
-        foreach (var (state, arms, saves) in RunStates)
-        {
-            foreach (var saved in saves)
-            {
-                yield return new Use(null, null, saved, $"saves in {state}");
-            }
-
-            foreach (var arm in arms)
-            {
-                var where = $"{state} [{arm.OnLabel ?? arm.On.ToString()}{Describe(arm.Guard?.ToArray())}]";
-                yield return new Use(null, null, arm.On, where);
-                foreach (var term in arm.Guard ?? Array.Empty<GuardTerm>())
-                {
-                    yield return new Use(null, term.Atom, null, where);
-                }
-
-                foreach (var step in arm.Actions)
-                {
-                    yield return new Use(step.Verb, null, null, where);
-                }
-
-                foreach (var loop in arm.Loops)
-                {
-                    yield return new Use(null, loop.Predicate.Atom, null, where);
-                }
-            }
-        }
-
-        foreach (var sub in DataLink_Subroutines.Subroutines)
-        {
-            foreach (var path in sub.Paths)
-            {
-                var where = $"subroutine {sub.Name} [{path.Id}]";
-                foreach (var term in path.Guard ?? Array.Empty<GuardTerm>())
-                {
-                    yield return new Use(null, term.Atom, null, where);
-                }
-
-                foreach (var step in path.Actions)
-                {
-                    yield return new Use(step.Verb, null, null, where);
-                }
-
-                foreach (var loop in path.Loops)
-                {
-                    yield return new Use(null, loop.Predicate.Atom, null, where);
-                }
-            }
-        }
-    }
-
-    private static string Users(IEnumerable<Use> uses, Func<Use, bool> pick)
+    private static string Users(IEnumerable<TableUse> uses, Func<TableUse, bool> pick)
         => string.Join("; ", uses.Where(pick).Select(u => u.Where).Distinct().Take(3));
 
     private static (Ax25SessionContext Ctx, SystemTimerScheduler Scheduler) Rig()
@@ -153,7 +84,7 @@ public sealed class TableSurfaceTests
     [Fact]
     public void Every_verb_the_run_tables_use_is_bound()
     {
-        var uses = Uses().ToList();
+        var uses = Uses;
         var verbs = uses.Where(u => u.Verb is not null).Select(u => u.Verb!.Value).Distinct().ToList();
 
         var unbound = verbs.Where(IsUnbound).ToList();
@@ -165,7 +96,7 @@ public sealed class TableSurfaceTests
     [Fact]
     public void Every_guard_the_run_tables_use_is_bound()
     {
-        var uses = Uses().ToList();
+        var uses = Uses;
         var atoms = uses.Where(u => u.Guard is not null).Select(u => u.Guard!.Value).Distinct().ToList();
 
         var gaps = atoms.Where(IsUnbound).ToList();
@@ -177,7 +108,7 @@ public sealed class TableSurfaceTests
     [Fact]
     public void Every_event_the_run_tables_use_has_a_runtime_event()
     {
-        var uses = Uses().ToList();
+        var uses = Uses;
         var mapped = Ax25Session.SdlEventByType.Values.ToHashSet();
         var events = uses.Where(u => u.Event is not null).Select(u => u.Event!.Value).Distinct().ToList();
 
@@ -185,6 +116,89 @@ public sealed class TableSurfaceTests
 
         gaps.Should().BeEmpty(string.Join(Environment.NewLine,
             gaps.Select(e => $"Ax25Event.{e} has no runtime event; used by {Users(uses, u => u.Event == e)}")));
+    }
+
+    private static IEnumerable<(Ax25ActionVerb Verb, string Where)> SubroutineCalls()
+    {
+        foreach (var state in Ax25TableSurface.RunStates)
+        {
+            foreach (var arm in state.Transitions)
+            {
+                foreach (var step in arm.Actions.Where(a => a.Kind == ActionKind.Subroutine))
+                {
+                    var where = $"{state.State} [{arm.OnLabel ?? arm.On.ToString()}{TableArm.DescribeGuard(arm.Guard)}]";
+                    yield return (step.Verb, where);
+                }
+            }
+        }
+
+        foreach (var sub in Ax25TableSurface.DataLinkSubroutinesPage.Subroutines)
+        {
+            foreach (var path in sub.Paths)
+            {
+                foreach (var step in path.Actions.Where(a => a.Kind == ActionKind.Subroutine))
+                {
+                    yield return (step.Verb, $"subroutine {sub.Name} [{TableArm.DescribeGuard(path.Guard)}]");
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Every action step of kind Subroutine in the run tables either resolves through the
+    /// generated DataLink_Subroutines registry (aliases included) or is one of the eighteen
+    /// management data-link calls declared hand bound in Ax25TableSurface, each with the
+    /// ax25spec issue that explains why. A new call with neither fails naming the verb, the arms
+    /// that use it, and the error from the registry.
+    /// </summary>
+    [Fact]
+    public void Every_subroutine_call_resolves_to_a_generated_subroutine_or_a_declared_hand_binding()
+    {
+        var calls = SubroutineCalls().ToList();
+        var handBound = Ax25TableSurface.HandBoundSubroutines.ToDictionary(h => h.Verb);
+        var gaps = new List<string>();
+
+        foreach (var verb in calls.Select(c => c.Verb).Distinct())
+        {
+            if (handBound.ContainsKey(verb))
+            {
+                continue;
+            }
+
+            var (ctx, scheduler) = Rig();
+            using (scheduler)
+            {
+                var dispatcher = new ActionDispatcher(_ => { }, _ => { }, subroutines: new DefaultSubroutineRegistry());
+                try
+                {
+                    dispatcher.Execute(verb, ctx, scheduler);
+                }
+                catch (InvalidOperationException ex) when (ex is not SdlVerbNotBoundException)
+                {
+                    var where = string.Join("; ", calls.Where(c => c.Verb == verb).Select(c => c.Where).Distinct().Take(3));
+                    gaps.Add($"Ax25ActionVerb.{verb} invokes no generated subroutine ({ex.Message}); used by {where}");
+                }
+                catch (SdlVerbNotBoundException)
+                {
+                    var where = string.Join("; ", calls.Where(c => c.Verb == verb).Select(c => c.Where).Distinct().Take(3));
+                    gaps.Add($"Ax25ActionVerb.{verb} is not bound; used by {where}");
+                }
+                catch (Exception)
+                {
+                    // Bound and resolved: it exercised a generated/alias subroutine.
+                }
+            }
+        }
+
+        gaps.Should().BeEmpty(string.Join(Environment.NewLine, gaps));
+
+        var declaredVerbs = handBound.Keys.ToHashSet();
+        var usedSubroutineCalls = calls.Select(c => c.Verb).ToHashSet();
+        declaredVerbs.Should().BeSubsetOf(usedSubroutineCalls,
+            "every hand-bound subroutine declaration must still be used by a run table");
+        Ax25TableSurface.HandBoundSubroutines.Should().OnlyContain(h =>
+            h.SpecIssues.Count > 0 && !string.IsNullOrWhiteSpace(h.Reason),
+            "every hand-bound subroutine must carry the ax25spec issue and reason it is bound by hand");
     }
 
     private static Ax25Event RuntimeEvent(SdlEvent on) => on switch
@@ -210,14 +224,14 @@ public sealed class TableSurfaceTests
     [Fact]
     public void Every_saved_input_in_the_run_tables_is_held_by_the_session()
     {
-        foreach (var (state, arms, saves) in RunStates)
+        foreach (var state in Ax25TableSurface.RunStates)
         {
-            Ax25TableSurface.SavesByState.Should().ContainKey(state,
-                $"the production table surface must carry the save list of run state {state}");
-            Ax25TableSurface.SavesByState[state].Should().Equal(saves,
-                $"the production table surface must match the generated save list of {state}");
+            Ax25TableSurface.SavesByState.Should().ContainKey(state.State,
+                $"the production table surface must carry the save list of run state {state.State}");
+            Ax25TableSurface.SavesByState[state.State].Should().Equal(state.Saves,
+                $"the production table surface must match the generated save list of {state.State}");
 
-            foreach (var on in saves)
+            foreach (var on in state.Saves)
             {
                 var (ctx, scheduler) = Rig();
                 using (scheduler)
@@ -229,20 +243,20 @@ public sealed class TableSurfaceTests
                     var fired = new List<TransitionSpec>();
                     var session = new Ax25Session(
                         ctx, scheduler, dispatcher, guards,
-                        transitionsByState: new Dictionary<string, IReadOnlyList<TransitionSpec>> { [state] = arms },
-                        initialState: state,
+                        transitionsByState: Ax25TableSurface.TransitionsByState,
+                        initialState: state.State,
                         onUnhandledEvent: unhandled.Add);
                     session.TransitionFired += (_, t) => fired.Add(t);
 
                     var evt = RuntimeEvent(on);
                     session.PostEvent(evt);
 
-                    session.CurrentState.Should().Be(state,
+                    session.CurrentState.Should().Be(state.State,
                         "a saved input changes nothing in the state that saves it");
-                    unhandled.Should().BeEmpty($"{state} saves Ax25Event.{on}; it must not reach the unhandled path");
-                    fired.Should().BeEmpty($"{state} saves Ax25Event.{on}; no arm may run for it");
+                    unhandled.Should().BeEmpty($"{state.State} saves Ax25Event.{on}; it must not reach the unhandled path");
+                    fired.Should().BeEmpty($"{state.State} saves Ax25Event.{on}; no arm may run for it");
                     session.HeldInputs.Should().ContainSingle(
-                        $"{state} saves Ax25Event.{on}; it must be in the held-input queue")
+                        $"{state.State} saves Ax25Event.{on}; it must be in the held-input queue")
                         .Which.Should().BeSameAs(evt);
                 }
             }

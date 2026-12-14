@@ -362,7 +362,7 @@ public class SrejXidViaNetsim
 
         var bindings = Ax25SessionBindings.CreateDefault(ctx, scheduler, () => sessionRef?.CurrentTrigger);
         var guards = new GuardEvaluator(bindings);
-        var session = new Ax25Session(ctx, scheduler, dispatcher, guards, TransitionMap(), "Disconnected");
+        var session = new Ax25Session(ctx, scheduler, dispatcher, guards, Ax25TableSurface.DataLinkTransitionsByState, "Disconnected");
         sessionRef = session;
         rigRef = new Rig(session, scheduler, signals, observed, kiss);
         return rigRef;
@@ -561,15 +561,6 @@ public class SrejXidViaNetsim
         }
     }
 
-    private static Dictionary<string, IReadOnlyList<TransitionSpec>> TransitionMap() => new()
-    {
-        ["Disconnected"] = DataLink_Disconnected.Transitions,
-        ["AwaitingConnection"] = DataLink_AwaitingConnection.Transitions,
-        ["AwaitingV22Connection"] = DataLink_AwaitingV22Connection.Transitions,
-        ["Connected"] = DataLink_Connected.Transitions,
-        ["AwaitingRelease"] = DataLink_AwaitingRelease.Transitions,
-        ["TimerRecovery"] = DataLink_TimerRecovery.Transitions,
-    };
 
     private static Ax25Event TimerExpiry(string name) => name switch
     {

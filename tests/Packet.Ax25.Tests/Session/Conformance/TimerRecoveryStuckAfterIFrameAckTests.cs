@@ -2,6 +2,7 @@ using AwesomeAssertions;
 using Packet.Ax25;
 using Packet.Ax25.Sdl;
 using Packet.Ax25.Session;
+using Packet.Ax25.Tests.Session.Tables;
 using SdlEvent = Packet.Ax25.Sdl.Ax25Event;
 
 namespace Packet.Ax25.Tests.Session.Conformance;
@@ -163,15 +164,16 @@ public class TimerRecoveryStuckAfterIFrameAckTests
     [Fact]
     public void Figc4_5_table_has_no_T3_expiry_arm_and_no_I_frame_exit()
     {
-        DataLink_TimerRecovery.Transitions.Should().NotContain(t => t.On == SdlEvent.T3Expiry,
+        Ax25TableSurface.DataLinkTransitionsByState["TimerRecovery"].Should().NotContain(t => t.On == SdlEvent.T3Expiry,
             "figc4.5 draws no T3 expiry arm (this is the figure, not a runtime choice)");
-        DataLink_Connected.Transitions.Should().Contain(t => t.On == SdlEvent.T3Expiry,
+        Ax25TableSurface.DataLinkTransitionsByState["Connected"].Should().Contain(t => t.On == SdlEvent.T3Expiry,
             "figc4.4 does have one (t13_t3_expiry), so the keepalive only works from Connected");
-        DataLink_TimerRecovery.Transitions
+        var discardAsResponse = TableArm.Find("TimerRecovery", SdlEvent.IReceived, new GuardTerm(Ax25Guard.Command, true));
+        discardAsResponse.Next.Should().Be("Connected",
+            "the DL-ERROR(O) discard of an I frame carried as a response is the only I_received arm of figc4.5 that reaches Connected");
+        Ax25TableSurface.RunStates.Single(s => s.State == "TimerRecovery").Transitions
             .Where(t => t.On == SdlEvent.IReceived && t.Next == "Connected")
-            .Select(t => t.Id)
-            .Should().Equal(new[] { "t22_i_received_no" },
-                "the only I_received arm of figc4.5 that reaches Connected is the DL-ERROR(O) discard of an I frame carried as a response; no acknowledgement path leads out");
+            .Should().ContainSingle("no acknowledgement path leads out of TimerRecovery on an I frame");
     }
 
     // ─── The stuck state ───────────────────────────────────────────────────

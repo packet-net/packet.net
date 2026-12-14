@@ -290,22 +290,7 @@ public sealed class DefaultSubroutineRegistry : ISubroutineRegistry
 
         foreach (var path in spec.Paths)
         {
-            bool guardHolds;
-            try
-            {
-                guardHolds = wiredGuards.Evaluate(path.Guard);
-            }
-            catch (GuardEvaluationException)
-            {
-                // Predicate isn't bound yet (frame-aware bindings are item 5
-                // of the interop arc and lag behind figc4.7's path
-                // requirements). Treat this path as not-matching - the
-                // subroutine call degrades to no-op rather than crash the
-                // calling state-machine transition. When the predicate is
-                // bound, the walker starts following the path automatically.
-                continue;
-            }
-            if (!guardHolds)
+            if (!wiredGuards.Evaluate(path.Guard))
             {
                 continue;
             }

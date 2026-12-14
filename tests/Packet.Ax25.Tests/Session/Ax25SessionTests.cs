@@ -2,6 +2,7 @@ using AwesomeAssertions;
 using Microsoft.Extensions.Time.Testing;
 using Packet.Ax25.Sdl;
 using Packet.Ax25.Session;
+using Packet.Ax25.Tests.Session.Tables;
 using Ax25Event = Packet.Ax25.Session.Ax25Event;
 using SdlEvent = Packet.Ax25.Sdl.Ax25Event;
 using Packet.Core;
@@ -11,81 +12,25 @@ namespace Packet.Ax25.Tests.Session;
 public class Ax25SessionTests
 {
     /// <summary>
-    /// Hand-rolled fixture covering the four columns of figc4.4a's flow-control
-    /// behaviour from the Connected state. Mirrors what a codegen-emitted
-    /// transcription would produce, but inline here so the orchestrator's
-    /// behaviour can be exercised without depending on any one *.sdl.yaml.
+    /// The figure C4.4 flow-control columns, looked up from the package table surface by state,
+    /// event and guard. Kept as a small table of its own so the orchestrator tests here post an
+    /// unrelated SABM and see it reach the unhandled path.
     /// </summary>
-    private static readonly IReadOnlyList<TransitionSpec> ConnectedFlowControlTransitions = new TransitionSpec[]
-    {
-        new(
-            Id: "t01_dl_flow_off_when_own_receiver_busy",
-            From: "Connected",
-            On: SdlEvent.DLFLOWOFFRequest,
-            Guard: new GuardTerm[] { new(Ax25Guard.OwnReceiverBusy, false) },
-            Actions: new ActionStep[]
-            {
-                new(Ax25ActionVerb.SetOwnReceiverBusy,      ActionKind.Processing),
-                new(Ax25ActionVerb.RNRResponse,                ActionKind.SignalLower),
-                new(Ax25ActionVerb.ClearAcknowledgePending,   ActionKind.Processing),
-            },
-            Next: "Connected",
-            Notes: null,
-            References: Array.Empty<ImplementationReference>(),
-            Loops: Array.Empty<LoopRange>()),
-        new(
-            Id: "t02_dl_flow_off_when_own_receiver_not_busy",
-            From: "Connected",
-            On: SdlEvent.DLFLOWOFFRequest,
-            Guard: new GuardTerm[] { new(Ax25Guard.OwnReceiverBusy, true) },
-            Actions: Array.Empty<ActionStep>(),
-            Next: "Connected",
-            Notes: null,
-            References: Array.Empty<ImplementationReference>(),
-            Loops: Array.Empty<LoopRange>()),
-        new(
-            Id: "t03_dl_flow_on_when_own_receiver_not_busy",
-            From: "Connected",
-            On: SdlEvent.DLFLOWONRequest,
-            Guard: new GuardTerm[] { new(Ax25Guard.OwnReceiverBusy, true) },
-            Actions: Array.Empty<ActionStep>(),
-            Next: "Connected",
-            Notes: null,
-            References: Array.Empty<ImplementationReference>(),
-            Loops: Array.Empty<LoopRange>()),
-        new(
-            Id: "t04_dl_flow_on_when_busy_and_T1_not_running",
-            From: "Connected",
-            On: SdlEvent.DLFLOWONRequest,
-            Guard: new GuardTerm[] { new(Ax25Guard.OwnReceiverBusy, false), new(Ax25Guard.T1Running, true) },
-            Actions: new ActionStep[]
-            {
-                new(Ax25ActionVerb.ClearOwnReceiverBusy,    ActionKind.Processing),
-                new(Ax25ActionVerb.RRCommand,                  ActionKind.SignalLower),
-                new(Ax25ActionVerb.ClearAcknowledgePending,   ActionKind.Processing),
-                new(Ax25ActionVerb.StopT3,                     ActionKind.Processing),
-                new(Ax25ActionVerb.StartT1,                    ActionKind.Processing),
-            },
-            Next: "Connected",
-            Notes: null,
-            References: Array.Empty<ImplementationReference>(),
-            Loops: Array.Empty<LoopRange>()),
-        new(
-            Id: "t05_dl_flow_on_when_busy_and_T1_running",
-            From: "Connected",
-            On: SdlEvent.DLFLOWONRequest,
-            Guard: new GuardTerm[] { new(Ax25Guard.OwnReceiverBusy, false), new(Ax25Guard.T1Running, false) },
-            Actions: new ActionStep[]
-            {
-                new(Ax25ActionVerb.ClearOwnReceiverBusy,    ActionKind.Processing),
-                new(Ax25ActionVerb.RRCommand,                  ActionKind.SignalLower),
-                new(Ax25ActionVerb.ClearAcknowledgePending,   ActionKind.Processing),
-            },
-            Next: "Connected",
-            Notes: null,
-            References: Array.Empty<ImplementationReference>(),
-            Loops: Array.Empty<LoopRange>()),
-    };
+    private static readonly IReadOnlyList<TransitionSpec> ConnectedFlowControlTransitions =
+    [
+        TableArm.Find("Connected", SdlEvent.DLFLOWOFFRequest,
+            new GuardTerm(Ax25Guard.OwnReceiverBusy, false)).Transition!,
+        TableArm.Find("Connected", SdlEvent.DLFLOWOFFRequest,
+            new GuardTerm(Ax25Guard.OwnReceiverBusy, true)).Transition!,
+        TableArm.Find("Connected", SdlEvent.DLFLOWONRequest,
+            new GuardTerm(Ax25Guard.OwnReceiverBusy, true)).Transition!,
+        TableArm.Find("Connected", SdlEvent.DLFLOWONRequest,
+            new GuardTerm(Ax25Guard.OwnReceiverBusy, false),
+            new GuardTerm(Ax25Guard.T1Running, true)).Transition!,
+        TableArm.Find("Connected", SdlEvent.DLFLOWONRequest,
+            new GuardTerm(Ax25Guard.OwnReceiverBusy, false),
+            new GuardTerm(Ax25Guard.T1Running, false)).Transition!,
+    ];
 
     private static (Ax25Session session,
                     Ax25SessionContext ctx,

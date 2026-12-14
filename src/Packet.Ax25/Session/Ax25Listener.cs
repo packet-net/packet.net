@@ -2371,7 +2371,7 @@ public sealed partial class Ax25Listener : IAsyncDisposable
 
         var session = new Ax25Session(
             ctx, scheduler, dispatcher, guards,
-            transitionsByState: DefaultTransitionMap,
+            transitionsByState: Ax25TableSurface.DataLinkTransitionsByState,
             initialState: "Disconnected");
         sessionRef = session;
 
@@ -2652,16 +2652,6 @@ public sealed partial class Ax25Listener : IAsyncDisposable
 
     [LoggerMessage(EventId = 5221, Level = LogLevel.Error, Message = "AX.25 [{Port}] inbound pump stopped on a transport fault: {ExceptionType}: {Detail}")]
     private partial void LogPumpFaulted(string port, string exceptionType, string detail);
-
-    private static readonly Dictionary<string, IReadOnlyList<TransitionSpec>> DefaultTransitionMap = new()
-    {
-        ["Disconnected"] = DataLink_Disconnected.Transitions,
-        ["AwaitingConnection"] = DataLink_AwaitingConnection.Transitions,
-        ["AwaitingV22Connection"] = DataLink_AwaitingV22Connection.Transitions,
-        ["Connected"] = DataLink_Connected.Transitions,
-        ["AwaitingRelease"] = DataLink_AwaitingRelease.Transitions,
-        ["TimerRecovery"] = DataLink_TimerRecovery.Transitions,
-    };
 
     /// <summary>The session-cache key: the (local, remote) callsign pair. Local is MyCall for
     /// ordinary sessions, or a registered alias / origination override (multi-callsign).</summary>

@@ -28,14 +28,7 @@ public class KissAx25BridgeTests
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
-    private static IReadOnlyDictionary<string, IReadOnlyList<TransitionSpec>> Transitions => new Dictionary<string, IReadOnlyList<TransitionSpec>>
-    {
-        ["Disconnected"] = DataLink_Disconnected.Transitions,
-        ["AwaitingConnection"] = DataLink_AwaitingConnection.Transitions,
-        ["AwaitingV22Connection"] = DataLink_AwaitingV22Connection.Transitions,
-        ["AwaitingRelease"] = DataLink_AwaitingRelease.Transitions,
-        ["Connected"] = DataLink_Connected.Transitions,
-    };
+    private static IReadOnlyDictionary<string, IReadOnlyList<TransitionSpec>> Transitions => Ax25TableSurface.DataLinkTransitionsByState;
 
     private static Ax25SessionContext NewContext() => new()
     {

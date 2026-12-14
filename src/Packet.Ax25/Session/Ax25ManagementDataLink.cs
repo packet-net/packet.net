@@ -205,7 +205,7 @@ public sealed class Ax25ManagementDataLink
 
         machine = new Ax25Session(
             mdlContext, scheduler, dispatcher, guards,
-            transitionsByState: TransitionMap,
+            transitionsByState: Ax25TableSurface.ManagementDataLinkTransitionsByState,
             initialState: "Ready");
         selfRef = machine;
 
@@ -431,9 +431,4 @@ public sealed class Ax25ManagementDataLink
         };
     }
 
-    private static readonly Dictionary<string, IReadOnlyList<TransitionSpec>> TransitionMap = new()
-    {
-        ["Ready"] = ManagementDataLink_Ready.Transitions,
-        ["Negotiating"] = ManagementDataLink_Negotiating.Transitions,
-    };
 }
