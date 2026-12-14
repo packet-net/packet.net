@@ -196,10 +196,10 @@ public class TransitionCoverageTests
         // a mod-128 case each, blocks 35 and 36); fix E removes Awaiting Connection's DL-DISCONNECT
         // arm (-1, a save now); the MDL gains the Ready XID Command arms (+2, unreachable until the
         // XID responder runs on the tables, slice 3 of the move), TM201 expiry and FRMR response
-        // arms (+1 net, the FRMR "no" arm driven in block 26b). The unreachable residue is 14.
-        hit.Should().BeGreaterThanOrEqualTo(244,
+        // arms (+1 net, the FRMR "no" arm driven in block 26b). The two data-while-re-establishing arms are driven by block 40h (fix B), so 246; the unreachable residue is 12.
+        hit.Should().BeGreaterThanOrEqualTo(246,
             "the scenario battery should behaviourally exercise every reachable one of the 258 transitions " +
-            "(the 14 remaining are documented-unreachable in block 41); " +
+            "(the 12 remaining are documented-unreachable in block 41); " +
             "if this drops, a scenario regressed or a path stopped being reached");
     }
 
@@ -936,7 +936,7 @@ public class TransitionCoverageTests
         }
 
         // 25. MDL error D - an XID response without F=1 while Negotiating (stays
-        // Negotiating, TM201 still running). Negotiating t01_xid_response_received_no.
+        // Negotiating, TM201 still running). Negotiating t04_xid_response_received_no.
         {
             var h = New(extended: true, srej: true, k: 8);
             h.Link.Drop = f => (f.Control & 0xEF) == 0xAF && f.IsCommand && f.Source.Callsign.Equals(h.A.Context.Local);
@@ -1491,8 +1491,30 @@ public class TransitionCoverageTests
             Collect(h);
         }
 
+        // 40h. Fix B: with Layer 3 NOT the initiator (the data link re-establishing itself after
+        // a FRMR), DL-DATA Request queues (AwaitingConnection t09_dl_data_request_no, and
+        // AwaitingV22Connection t04_dl_data_request_no on mod-128) and is sent once, in order,
+        // when the UA arrives.
+        foreach (var ext in new[] { false, true })
+        {
+            var h = New(extended: ext, k: ext ? 8 : 4); h.Connect();
+            h.Link.Drop = f => f.Source.Callsign.Equals(h.B.Context.Local) && (f.Control & 0xEF) == 0x63; // B's UA
+            h.InjectFrameBytes(h.A, FrmrTo(h.A));
+            h.A.State.Should().Be(ext ? "AwaitingV22Connection" : "AwaitingConnection");
+            h.A.Context.Layer3Initiated.Should().BeFalse();
+            h.A.Session.PostEvent(new DlDataRequest(new byte[] { 0x51 }));
+            h.A.Session.PostEvent(new DlDataRequest(new byte[] { 0x52 }));
+            h.Settle();
+            h.Link.Drop = null;
+            h.InjectFrameBytes(h.A, Ax25Frame.Ua(h.A.Context.Local, h.A.Context.Remote, finalBit: true).ToBytes());
+            h.Settle();
+            h.B.Delivered.Select(p => (int)p[0]).Should().Equal(new[] { 0x51, 0x52 },
+                "data queued while the data link re-establishes itself is delivered once, in order");
+            Collect(h);
+        }
+
         // ──────────────────────────────────────────────────────────────────
-        // 41. GENUINELY-UNREACHABLE residue (documented, not forced). These 14
+        // 41. GENUINELY-UNREACHABLE residue (documented, not forced). These 12
         // transitions exist in the figc4.x figures but cannot fire end-to-end
         // through this runtime - driving them would require an artificial poke that
         // contradicts the runtime's own invariants, so they are deliberately left
@@ -1509,13 +1531,6 @@ public class TransitionCoverageTests
         //      TimerRecovery/t03_i_frame_pops_off_queue_no_yes              - window-full at pop never synthesised
         //      TimerRecovery/t03_i_frame_pops_off_queue_no_no_no           - T1 is always running in TR, so the
         //                                                                     T1-not-running pop arm can't fire
-        //  • Layer3Initiated is set true by the only transition that ENTERS each of
-        //    these initiator-only establishment states (figc4.1/4.2's DL-CONNECT
-        //    handler runs Set_Layer_3_Initiated; the responder goes straight
-        //    Disconnected→Connected on SABM/SABME and never parks here), so the
-        //    layer_3_initiated=No data arm is unreachable:
-        //      AwaitingConnection/t09_dl_data_request_no
-        //      AwaitingV22Connection/t04_dl_data_request_no
         //  • Ready/t02_xid_command_received_yes, _no: the XID command is answered by the
         //    hand-written responder until slice 3 of the AX.25 2.3 move runs these arms.
         //  • TimerRecovery/t06_dl_flow_on_request_yes_no needs own_receiver_busy ∧

@@ -313,8 +313,11 @@ public static class Ax25SessionBindings
     /// which is what an answer to our only outstanding command means.
     /// </summary>
     private static bool FrmrRejectsXid(Ax25Event? e)
+        => FrmrRejectsXid(GetIncomingFrame(e));
+
+    /// <inheritdoc cref="FrmrRejectsXid(Ax25Event?)"/>
+    internal static bool FrmrRejectsXid(Ax25Frame? frame)
     {
-        var frame = GetIncomingFrame(e);
         if (frame is null || frame.Info.IsEmpty)
         {
             return true;

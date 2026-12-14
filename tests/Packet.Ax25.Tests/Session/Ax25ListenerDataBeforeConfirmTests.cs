@@ -51,4 +51,35 @@ public sealed class Ax25ListenerDataBeforeConfirmTests
         Ax25Frame.TryParse(modem.SentFrames[1].Span, out var sent).Should().BeTrue();
         sent!.Info.ToArray().Should().Equal(new byte[] { 0xA1 });
     }
+
+    /// <summary>A FRMR that does not reject our XID, arriving while the post-UA negotiation is open,
+    /// is the data link's, not the MDL's (figure C5.2 takes the XID Rejected? = No arm, which does
+    /// nothing): the link re-establishes with a SABME as it does for any FRMR on an up link.</summary>
+    [Fact]
+    public async Task A_frmr_that_does_not_reject_the_xid_reaches_the_data_link_during_negotiation()
+    {
+        var time = new FakeTimeProvider();
+        var modem = new LoopbackModem();
+        await using var listener = new Ax25Listener(modem, new Ax25ListenerOptions
+        {
+            MyCall = LocalCall,
+            PreConnectXidNegotiatesSrej = false,
+        }, time);
+        await listener.StartAsync();
+
+        var dial = listener.ConnectAsync(PeerCall, LocalCall, extended: true, preConnectXidNegotiatesSrej: false);
+        await modem.SentFrames.WaitForCountAsync(1, TimeSpan.FromSeconds(2));   // SABME
+        modem.InjectInbound(Ax25Frame.Ua(LocalCall, PeerCall, finalBit: true));
+        await dial.WithTimeout(TimeSpan.FromSeconds(5));
+        await modem.SentFrames.WaitForCountAsync(2, TimeSpan.FromSeconds(2));   // XID command: the MDL is negotiating
+        Ax25Frame.TryParse(modem.SentFrames[1].Span, out var xid).Should().BeTrue();
+        (xid!.Control & 0xEF).Should().Be(0xAF);
+
+        // A FRMR of an I frame (control 0x00), not of the XID.
+        modem.InjectInbound(Ax25Frame.Frmr(LocalCall, PeerCall, info: new byte[] { 0x00, 0x00, 0x01 }));
+
+        await modem.SentFrames.WaitForCountAsync(3, TimeSpan.FromSeconds(5));
+        Ax25Frame.TryParse(modem.SentFrames[2].Span, out var again).Should().BeTrue();
+        (again!.Control & 0xEF).Should().Be(0x6F, "the data link handled the FRMR and re-established with a SABME");
+    }
 }
