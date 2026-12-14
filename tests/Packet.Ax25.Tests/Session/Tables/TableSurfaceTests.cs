@@ -180,4 +180,72 @@ public sealed class TableSurfaceTests
         gaps.Should().BeEmpty(string.Join(Environment.NewLine,
             gaps.Select(e => $"Ax25Event.{e} has no runtime event; used by {Users(uses, u => u.Event == e)}")));
     }
+
+    // A runtime event for each input a run state saves. A saved input with no entry here fails
+    // the test below by name, so a package that starts saving something new is not missed.
+    private static Packet.Ax25.Session.Ax25Event? RuntimeEventFor(SdlEvent saved) => saved switch
+    {
+        SdlEvent.DLDISCONNECTRequest => new DlDisconnectRequest(),
+        SdlEvent.MDLNEGOTIATERequest => new MdlNegotiateRequest(),
+        SdlEvent.XIDCommandReceived => new XidCommandReceived(
+            Ax25Frame.Xid(
+                new Packet.Core.Callsign("N0AAA", 1), new Packet.Core.Callsign("N0BBB", 1),
+                ReadOnlySpan<byte>.Empty, isCommand: true, pollFinal: true)),
+        _ => null,
+    };
+
+    [Fact]
+    public void Every_input_a_run_state_saves_is_held_by_the_session()
+    {
+        var map = RunStates.ToDictionary(r => r.State, r => r.Arms);
+        var saves = new (string State, IReadOnlyList<SdlEvent> Saved)[]
+        {
+            ("Disconnected", DataLink_Disconnected.Saves),
+            ("AwaitingConnection", DataLink_AwaitingConnection.Saves),
+            ("AwaitingV22Connection", DataLink_AwaitingV22Connection.Saves),
+            ("Connected", DataLink_Connected.Saves),
+            ("AwaitingRelease", DataLink_AwaitingRelease.Saves),
+            ("TimerRecovery", DataLink_TimerRecovery.Saves),
+            ("Ready", ManagementDataLink_Ready.Saves),
+            ("Negotiating", ManagementDataLink_Negotiating.Saves),
+        };
+        saves.Select(s => s.State).Should().BeEquivalentTo(map.Keys, "every run state is listed here");
+
+        var failures = new List<string>();
+        foreach (var (state, saved) in saves)
+        {
+            foreach (var input in saved)
+            {
+                var evt = RuntimeEventFor(input);
+                if (evt is null)
+                {
+                    failures.Add($"{state} saves Ax25Event.{input}; add a runtime event for it to this test");
+                    continue;
+                }
+
+                var (ctx, scheduler) = Rig();
+                using (scheduler)
+                {
+                    // As drawn: the #132 quirk would answer an XID command in Negotiating at once.
+                    ctx.Quirks = Ax25SessionQuirks.StrictlyFaithful;
+                    var guards = new GuardEvaluator(Ax25SessionBindings.CreateDefault(ctx, scheduler));
+                    var unhandled = new List<Packet.Ax25.Session.Ax25Event>();
+                    var fired = 0;
+                    var session = new Ax25Session(ctx, scheduler, new ActionDispatcher(_ => { }, _ => { }), guards,
+                        map, state, unhandled.Add);
+                    session.TransitionFired += (_, _) => fired++;
+
+                    session.PostEvent(evt);
+
+                    if (session.HeldInputs.Count != 1 || fired != 0 || unhandled.Count != 0 || session.CurrentState != state)
+                    {
+                        failures.Add($"{state} saves Ax25Event.{input} but the session did not hold it "
+                            + $"(held {session.HeldInputs.Count}, fired {fired}, unhandled {unhandled.Count}, state {session.CurrentState})");
+                    }
+                }
+            }
+        }
+
+        failures.Should().BeEmpty(string.Join(Environment.NewLine, failures));
+    }
 }

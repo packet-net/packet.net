@@ -31,6 +31,12 @@ public sealed class Ax25Session
     private readonly ITimerScheduler scheduler;
     private readonly Action<Ax25Event>? onUnhandledEvent;
 
+    // Saves (AX.25 2.3 Annex C, the Save symbol; ax25sdl docs/explorer.md pinned semantic 19):
+    // the inputs each state saves, and the inputs held for want of a state that handles them,
+    // in arrival order. Both are touched only under dispatchGate.
+    private readonly IReadOnlyDictionary<string, IReadOnlyList<SdlEvent>> savesByState;
+    private readonly List<Ax25Event> heldInputs = new();
+
     // Run-to-completion machinery: events posted re-entrantly (from inside an
     // action's signal handler - e.g. a construction site granting LM-SEIZE by
     // posting LM-SEIZE-confirm back) are queued here and dispatched after the
@@ -334,6 +340,11 @@ public sealed class Ax25Session
     /// Defaults to silently dropping the event (matching SDL semantics - events
     /// in states that don't handle them are ignored).
     /// </param>
+    /// <param name="savesByState">
+    /// Lookup of state name → the inputs that state saves (the generated <c>Saves</c> of each
+    /// state). When omitted, the saves of the generated data-link and management data-link
+    /// states are used, by state name.
+    /// </param>
     public Ax25Session(
         Ax25SessionContext context,
         ITimerScheduler scheduler,
@@ -341,7 +352,8 @@ public sealed class Ax25Session
         GuardEvaluator guards,
         IReadOnlyDictionary<string, IReadOnlyList<TransitionSpec>> transitionsByState,
         string initialState,
-        Action<Ax25Event>? onUnhandledEvent = null)
+        Action<Ax25Event>? onUnhandledEvent = null,
+        IReadOnlyDictionary<string, IReadOnlyList<SdlEvent>>? savesByState = null)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(scheduler);
@@ -362,6 +374,7 @@ public sealed class Ax25Session
         this.transitionsByState = transitionsByState;
         this.CurrentState = initialState;
         this.onUnhandledEvent = onUnhandledEvent;
+        this.savesByState = savesByState ?? GeneratedSavesByState;
 
         // Auto-wire the default subroutine registry so figc4.7-generated
         // SubroutineSpecs walk their paths through this session's
@@ -467,11 +480,70 @@ public sealed class Ax25Session
         }
     }
 
+    /// <summary>
+    /// The inputs held by a save, in arrival order. A state that saves an input (for example
+    /// DL-DISCONNECT Request while connecting) holds it instead of acting; it is dispatched, as a
+    /// fresh input would be, at the end of the dispatch that enters a state that does not save it.
+    /// A snapshot; the lock is the dispatch gate.
+    /// </summary>
+    public IReadOnlyList<Ax25Event> HeldInputs
+    {
+        get
+        {
+            lock (dispatchGate)
+            {
+                return heldInputs.ToArray();
+            }
+        }
+    }
+
+    // True when the current state saves this input. ax25spec#132: with the quirk on, an XID
+    // command in Negotiating is answered at once by Ready's arms rather than saved.
+    private bool CurrentStateSaves(Ax25Event evt)
+    {
+        if (!savesByState.TryGetValue(CurrentState, out var saves) || saves.Count == 0
+            || !SdlEventByType.TryGetValue(evt.GetType(), out var on) || !saves.Contains(on))
+        {
+            return false;
+        }
+
+        return !(on == SdlEvent.XIDCommandReceived
+            && Context.Quirks.Ax25Spec132MdlAnswersXidCommandWhileNegotiating
+            && string.Equals(CurrentState, "Negotiating", StringComparison.Ordinal));
+    }
+
     private void DispatchEvent(Ax25Event evt)
+    {
+        DispatchOne(evt);
+
+        // Held inputs are offered again after the transition that entered a new state, before
+        // any later input, in arrival order, each as a fresh input (pinned semantic 19 b, c).
+        // Queue discards and link resets do not touch them (d).
+        while (heldInputs.Count > 0)
+        {
+            var index = heldInputs.FindIndex(h => !CurrentStateSaves(h));
+            if (index < 0)
+            {
+                break;
+            }
+
+            var released = heldInputs[index];
+            heldInputs.RemoveAt(index);
+            DispatchOne(released);
+        }
+    }
+
+    private void DispatchOne(Ax25Event evt)
     {
         if (!transitionsByState.ContainsKey(CurrentState))
         {
             throw new InvalidOperationException($"no transitions defined for current state '{CurrentState}'");
+        }
+
+        if (CurrentStateSaves(evt))
+        {
+            heldInputs.Add(evt);
+            return;
         }
 
         // ax25spec#9 (Ax25Spec9AckProgressResetsRc), step 2 of 2: the figures
@@ -1183,6 +1255,19 @@ public sealed class Ax25Session
             : throw new InvalidOperationException(
                 $"no SDL-event mapping for runtime event '{evt.GetType().Name}' ('{evt.Name}') - " +
                 "add it to Ax25Session.SdlEventByType.");
+
+    private static IReadOnlyDictionary<string, IReadOnlyList<SdlEvent>> GeneratedSavesByState { get; } =
+        new Dictionary<string, IReadOnlyList<SdlEvent>>
+        {
+            ["Disconnected"] = DataLink_Disconnected.Saves,
+            ["AwaitingConnection"] = DataLink_AwaitingConnection.Saves,
+            ["AwaitingV22Connection"] = DataLink_AwaitingV22Connection.Saves,
+            ["Connected"] = DataLink_Connected.Saves,
+            ["AwaitingRelease"] = DataLink_AwaitingRelease.Saves,
+            ["TimerRecovery"] = DataLink_TimerRecovery.Saves,
+            ["Ready"] = ManagementDataLink_Ready.Saves,
+            ["Negotiating"] = ManagementDataLink_Negotiating.Saves,
+        };
 
     /// <summary>
     /// The runtime event type to the typed <see cref="SdlEvent"/> a table arm's <c>On</c> carries.

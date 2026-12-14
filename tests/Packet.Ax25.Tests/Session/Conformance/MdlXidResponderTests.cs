@@ -159,7 +159,7 @@ public class MdlXidResponderTests
 
     /// <summary>ax25spec#132: crossed XID commands. With the quirk both ends answer the other's
     /// command and carry on negotiating; as drawn the command is saved (the arm does not exist in
-    /// Negotiating) and goes unanswered here, because holding saved inputs is not yet implemented.</summary>
+    /// Negotiating) and is held until the exchange ends (fix E).</summary>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -209,5 +209,77 @@ public class MdlXidResponderTests
         b.Sent.Should().HaveCount(2);
         a.Mdl.State.Should().Be("Negotiating");
         b.Mdl.State.Should().Be("Negotiating");
+    }
+
+    /// <summary>Fix E with the #132 quirk off: the command saved in Negotiating is held, not lost.
+    /// When our own exchange ends (the peer's XID response, F = 1), Ready is entered and the held
+    /// command is answered then, in arrival order after the response was completed.</summary>
+    [Fact]
+    public void A_saved_command_is_held_and_answered_when_the_exchange_ends_with_the_132_quirk_off()
+    {
+        var quirks = Ax25SessionQuirks.Default with { Ax25Spec132MdlAnswersXidCommandWhileNegotiating = false };
+        using var rig = new Rig(NewContext(extended: true, srej: true, quirks: quirks));
+        rig.Mdl.Negotiate();
+        rig.Mdl.RespondToXidCommand(Command(Mod128Srej with { WindowSizeRx = 3 }));
+        rig.Sent.Should().HaveCount(1, "the command is saved, nothing answers it yet");
+
+        Ax25Frame.TryParse(rig.Sent[0], out var ours).Should().BeTrue();
+        rig.Mdl.OnXidReceived(Ax25Frame.Xid(Local, Remote, ours!.Info.Span, isCommand: false, pollFinal: true));
+
+        rig.Mdl.State.Should().Be("Ready");
+        rig.Sent.Should().HaveCount(2, "the held command was dispatched on entering Ready");
+        Ax25Frame.TryParse(rig.Sent[1], out var response).Should().BeTrue();
+        response!.IsResponse.Should().BeTrue();
+        rig.Context.K.Should().Be(3, "the held command merged after our own exchange settled");
+        rig.Signals.OfType<MdlNegotiateConfirmSignal>().Should().ContainSingle();
+    }
+
+    /// <summary>Crossed commands with the quirk off: each end saves the other's command (figure C5.2),
+    /// and both are answered when the exchanges end.</summary>
+    [Fact]
+    public void Both_crossed_commands_are_saved_with_the_132_quirk_off_and_answered_after()
+    {
+        var quirks = Ax25SessionQuirks.Default with { Ax25Spec132MdlAnswersXidCommandWhileNegotiating = false };
+        using var a = new Rig(NewContext(extended: true, srej: true, quirks: quirks));
+        using var b = new Rig(NewContext(extended: true, srej: true, quirks: quirks));
+        a.Mdl.Negotiate();
+        b.Mdl.Negotiate();
+        Ax25Frame.TryParse(a.Sent[0], out var ca).Should().BeTrue();
+        Ax25Frame.TryParse(b.Sent[0], out var cb).Should().BeTrue();
+
+        a.Mdl.RespondToXidCommand(cb!);
+        b.Mdl.RespondToXidCommand(ca!);
+        a.Sent.Should().HaveCount(1);
+        b.Sent.Should().HaveCount(1);
+        a.Mdl.State.Should().Be("Negotiating");
+        b.Mdl.State.Should().Be("Negotiating");
+
+        // Neither answers, so each end's TM201 would run out. Here the peers' responses to the
+        // commands are supplied directly, as a third party would answer them.
+        a.Mdl.OnXidReceived(Ax25Frame.Xid(Local, Remote, ca!.Info.Span, isCommand: false, pollFinal: true));
+        b.Mdl.OnXidReceived(Ax25Frame.Xid(Local, Remote, cb!.Info.Span, isCommand: false, pollFinal: true));
+
+        a.Mdl.State.Should().Be("Ready");
+        b.Mdl.State.Should().Be("Ready");
+        a.Sent.Should().HaveCount(2, "the saved command was answered on entering Ready");
+        b.Sent.Should().HaveCount(2);
+    }
+
+    /// <summary>Figure C5.2 saves a second MDL-NEGOTIATE Request while negotiating (fix E). It is held,
+    /// and runs when Ready is entered: a second exchange. (The listener does not offer one, so
+    /// a link whose first exchange is still settling never opens a second.)</summary>
+    [Fact]
+    public void A_second_negotiate_request_is_held_and_runs_after_the_first_exchange()
+    {
+        using var rig = new Rig(NewContext(extended: true, srej: true));
+        rig.Mdl.Negotiate();
+        rig.Mdl.Negotiate();
+        rig.Sent.Should().HaveCount(1, "the second request is held, not a second command");
+
+        Ax25Frame.TryParse(rig.Sent[0], out var ours).Should().BeTrue();
+        rig.Mdl.OnXidReceived(Ax25Frame.Xid(Local, Remote, ours!.Info.Span, isCommand: false, pollFinal: true));
+
+        rig.Sent.Should().HaveCount(2, "the held request opened the next exchange");
+        rig.Mdl.State.Should().Be("Negotiating");
     }
 }

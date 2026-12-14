@@ -2319,7 +2319,10 @@ public sealed partial class Ax25Listener : IAsyncDisposable
             // whose caller sent no XID, or a peer that ignored ours and answers only here.
             sendInternal: sig =>
             {
-                if (sig is MdlNegotiateRequestSignal && !ctx.ParametersNegotiated)
+                // Figure C5.2 saves a second MDL-NEGOTIATE Request while negotiating (AX.25 2.3,
+                // fix E); do not offer it one. Released into Ready it would open a second XID
+                // exchange on a link whose first is still settling, and nothing here wants that.
+                if (sig is MdlNegotiateRequestSignal && !ctx.ParametersNegotiated && !mdl.IsNegotiating)
                 {
                     mdl.Negotiate();
                 }

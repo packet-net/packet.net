@@ -1456,6 +1456,14 @@ Most recent first. Format:
 What changed, why, where to look for details.
 ```
 
+### 2026-12-14 - saved inputs are held and released (slice 4)
+
+Slice 4 of the move to the AX.25 2.3 tables. `Ax25Session` honours the `Saves` of the generated states (ax25sdl `docs/explorer.md`, pinned semantic 19): an input the current state saves is held, before any arm or catch-all is tried, and is dispatched again as a fresh input, in arrival order, at the end of the dispatch that enters a state that does not save it. Queue discards and link resets leave held inputs alone. No new quirk flag, so no parity exception is needed.
+
+- **Fix E, DL-DISCONNECT Request while connecting:** held in Awaiting Connection and Awaiting V2.2 Connection (figures C4.2 and C4.6), so a disconnect asked for while dialling is honoured once the dial settles. If the dial succeeds the wire shows SABM(E), UA, DISC, UA. If it fails, Disconnected answers it with DL-DISCONNECT confirm after the indication. A disconnect then a connect while dialling brings the link up and straight down again, as first in first out. Before, the request was lost. `SavedInputConformanceTests` and `Ax25ListenerDisconnectWhileDiallingTests` (mod-8 and mod-128, dial succeeding and failing).
+- **MDL saves (figure C5.2):** MDL-NEGOTIATE Request and XID Command are saved in Negotiating. With `Ax25Spec132MdlAnswersXidCommandWhileNegotiating` on (default) the XID command is still answered at once and never held; off, it is held and answered when Ready is entered (`MdlXidResponderTests`, including crossed commands both saved). A held MDL-NEGOTIATE Request opens a second exchange when Ready is entered, so the listener no longer posts one while the MDL is negotiating (`Ax25Listener` post-UA path); it was dropped before, so behaviour is unchanged.
+- **Tables:** `TableSurfaceTests` checks that every input a run state saves is held by the session, and fails naming a saved input it has no runtime event for.
+
 ### 2026-12-14 - the XID responder runs on the AX.25 2.3 tables (slice 3)
 
 Slice 3 of the move to the AX.25 2.3 tables. `Ax25ManagementDataLink.RespondToXidCommand` now posts `XidCommandReceived`; the XID Command arms of figure C5.1 (Ready) run from the tables. Each of the six `... Negotiation Response` boxes is bound to the same one-parameter `XidNegotiator` merge the Complete boxes use and adds the agreed value to the response being built; `XID Response` sends it. The hand-written responder is gone.
