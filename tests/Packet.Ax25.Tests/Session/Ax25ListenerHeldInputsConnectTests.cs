@@ -1,6 +1,7 @@
 using AwesomeAssertions;
 using Microsoft.Extensions.Time.Testing;
 using Packet.Ax25.Session;
+using Packet.Ax25.Transport;
 using Packet.Core;
 using Xunit;
 using static Packet.Ax25.Tests.Session.ListenerTestSupport;
@@ -81,5 +82,95 @@ public sealed class Ax25ListenerHeldInputsConnectTests
         connected.CurrentState.Should().Be("Connected");
         connected.HeldInputs.Should().BeEmpty();
         Sent(modem).Select(f => f.FrameType).Should().Equal(Ax25FrameType.Sabm, Ax25FrameType.Disc, Ax25FrameType.Sabm);
+    }
+
+    private static async Task<(Ax25Listener Listener, Ax25Session Session, Task<Ax25Session> Waiter)>
+        DialWaitingOnHeldDisconnectAsync(
+            FakeTimeProvider time, IAx25Transport modem, ObservableList<ReadOnlyMemory<byte>> sentFrames)
+    {
+        var listener = new Ax25Listener(modem, new Ax25ListenerOptions
+        {
+            MyCall = Local,
+            PreConnectXidNegotiatesSrej = false,
+        }, time);
+        await listener.StartAsync();
+
+        using var firstCancel = new CancellationTokenSource();
+        var firstDial = listener.ConnectAsync(Peer, Local, extended: false, preConnectXidNegotiatesSrej: false, firstCancel.Token);
+        await sentFrames.WaitForCountAsync(1, Budget); // SABM
+        var session = listener.ActiveSessions.Should().ContainSingle().Subject;
+        firstCancel.Cancel();
+        var firstAct = async () => await firstDial;
+        await firstAct.Should().ThrowAsync<OperationCanceledException>();
+
+        session.PostEvent(new DlDisconnectRequest());
+        session.HeldInputs.Should().ContainSingle("AwaitingConnection saves DL-DISCONNECT Request");
+
+        var waiter = listener.ConnectAsync(Peer, Local, extended: false, preConnectXidNegotiatesSrej: false);
+        return (listener, session, waiter);
+    }
+
+    [Fact]
+    public async Task A_dial_waiting_on_held_inputs_fails_on_its_backstop_on_the_listener_clock()
+    {
+        var time = new FakeTimeProvider();
+        var modem = new AdvisorModem();
+        var (listener, session, waiter) = await DialWaitingOnHeldDisconnectAsync(time, modem, modem.SentFrames);
+        await using var _ = listener;
+
+        // Hold T1 so the held disconnect cannot be released by the data link's own retries;
+        // only the listener's backstop can end the wait.
+        modem.SetBusy(true);
+
+        int n2 = session.Context.N2;
+        var budget = TimeSpan.FromMilliseconds(
+            (n2 + 1) * ((2 * session.Context.T1V.TotalMilliseconds) + (125 * n2)));
+
+        waiter.IsCompleted.Should().BeFalse("nothing has consumed the held input");
+        time.Advance(budget - TimeSpan.FromMilliseconds(100));
+        waiter.IsCompleted.Should().BeFalse("the listener clock has not reached the backstop");
+
+        time.Advance(TimeSpan.FromMilliseconds(200));
+        var act = async () => await waiter.WithTimeout(Budget);
+        var ex = (await act.Should().ThrowAsync<TimeoutException>()).Which;
+        ex.Message.Should().StartWith($"outbound connect to {Peer} timed out",
+            "the dial budget's own TimeoutException, not the test guard's");
+        session.CurrentState.Should().Be("AwaitingConnection");
+    }
+
+    [Fact]
+    public async Task Disposing_the_listener_ends_a_dial_waiting_on_held_inputs_promptly()
+    {
+        var time = new FakeTimeProvider();
+        var modem = new LoopbackModem();
+        var (listener, _, waiter) = await DialWaitingOnHeldDisconnectAsync(time, modem, modem.SentFrames);
+
+        await listener.DisposeAsync();
+
+        var act = async () => await waiter.WithTimeout(Budget);
+        (await act.Should().ThrowAsync<InvalidOperationException>()).Which.Message
+            .Should().Contain("cached session was disposed");
+    }
+
+    [Fact]
+    public async Task Evicting_the_cached_session_ends_a_dial_waiting_on_held_inputs_promptly()
+    {
+        var time = new FakeTimeProvider();
+        var modem = new LoopbackModem();
+        var (listener, _, waiter) = await DialWaitingOnHeldDisconnectAsync(time, modem, modem.SentFrames);
+        await using var _ = listener;
+
+        // A session for another peer evicts the cached one (MaxCachedPeers defaults to a
+        // small pool; shrink it so one new peer is enough). The SessionAccepted event records
+        // the new session, which proves the eviction pass has run.
+        listener.UpdateSessionParameters(new Ax25SessionParameters { MaxCachedPeers = 1 });
+        var accepted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        listener.SessionAccepted += (_, _) => accepted.TrySetResult();
+        modem.InjectInbound(Ax25Frame.Sabm(Local, new Callsign("N0CCC", 3)));
+        await accepted.Task.WaitAsync(Budget);
+
+        var act = async () => await waiter.WithTimeout(Budget);
+        (await act.Should().ThrowAsync<InvalidOperationException>()).Which.Message
+            .Should().Contain("cached session was disposed");
     }
 }

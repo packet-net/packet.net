@@ -253,8 +253,18 @@ public sealed partial class Ax25Listener : IAsyncDisposable
         public LinkHolds? Holds { get; init; }
 
         /// <summary>Stop the session's timers for good (and the holds' ceiling timer).</summary>
+        // Completed when the cache drops this session (LRU eviction, listener disposal, or a
+        // race where a built session is discarded). A dial waiting on the session's held inputs
+        // wakes on this so it fails promptly rather than waiting out its backstop.
+        private readonly TaskCompletionSource<bool> disposed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task DisposedTask => disposed.Task;
+
+        public bool IsDisposed => disposed.Task.IsCompleted;
+
         public void Dispose()
         {
+            disposed.TrySetResult(true);
             Holds?.Dispose();
             Scheduler.Dispose();
         }
@@ -706,8 +716,12 @@ public sealed partial class Ax25Listener : IAsyncDisposable
     // the session next commits a transition to a state that does not save it (a UA brings the
     // link up and runs the held disconnect at once, or the dial fails and it runs in
     // Disconnected), so the wait ends on the session's own transitions, not on a poll. Nothing
-    // is sent for this dial while it waits. A caller token ends the wait; a held input cannot
-    // outlast the link's own retry budget (packet.net#1021).
+    // is sent for this dial while it waits. A caller token ends the wait promptly; the session
+    // being disposed or evicted also ends it promptly, and a backstop sized like the release
+    // wait bounds it (packet.net#1021: T1 can be stopped or the session gone, so a dial must
+    // not hang for ever). The backstop uses the same Select_T1_Value steps as the release wait:
+    // each Awaiting Connection T1 retry is RC x 250 ms + 2 x SRT, so allow twice the SRT part
+    // and all of the 250 ms steps.
     private async Task WaitForHeldInputsAsync(
         CachedSession cached, Callsign remote, Callsign local, CancellationToken ct)
     {
@@ -717,8 +731,13 @@ public sealed partial class Ax25Listener : IAsyncDisposable
         }
 
         LogConnectWaitsForHeldInputs(portName, local.ToString(), remote.ToString());
+        int n2 = cached.Session.Context.N2;
+        var budget = TimeSpan.FromMilliseconds(
+            (n2 + 1) * ((2 * cached.Session.Context.T1V.TotalMilliseconds) + (125 * n2)));
+        using var budgetCts = new CancellationTokenSource(budget, timeProvider);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct, budgetCts.Token);
 
-        while (cached.Session.HasHeldInputs && !ct.IsCancellationRequested)
+        while (!cached.IsDisposed && cached.Session.HasHeldInputs && !cts.IsCancellationRequested)
         {
             var moved = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             EventHandler<TransitionSpec> onTransition = (_, _) => moved.TrySetResult(true);
@@ -727,12 +746,14 @@ public sealed partial class Ax25Listener : IAsyncDisposable
             {
                 // Subscribed before this check, so a transition that released the input in
                 // between is seen here rather than waited for with nothing left to wake it.
-                if (!cached.Session.HasHeldInputs)
+                if (cached.IsDisposed || !cached.Session.HasHeldInputs)
                 {
                     break;
                 }
 
-                await moved.Task.WaitAsync(ct).ConfigureAwait(false);
+                await Task.WhenAny(moved.Task, cached.DisposedTask)
+                    .WaitAsync(cts.Token)
+                    .ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -745,6 +766,17 @@ public sealed partial class Ax25Listener : IAsyncDisposable
         }
 
         ct.ThrowIfCancellationRequested();
+        if (cached.IsDisposed)
+        {
+            throw new InvalidOperationException(
+                $"outbound connect to {remote} aborted: the cached session was disposed before its held inputs were consumed.");
+        }
+
+        if (cached.Session.HasHeldInputs)
+        {
+            throw new TimeoutException(
+                $"outbound connect to {remote} timed out after {budget.TotalSeconds:F1}s waiting for the cached session's held inputs to be consumed.");
+        }
     }
 
     // Waits while the session is in AwaitingRelease, which the SDL itself bounds: the DISC is
