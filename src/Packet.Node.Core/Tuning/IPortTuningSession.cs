@@ -25,6 +25,7 @@ public interface IPortTuningSession
     ValueTask StopAsync();
 
     /// <summary>Subscribe to the live event feed: full history replay, then live
-    /// events; the reader completes when the session is (or already was) terminal.</summary>
+    /// events; the reader completes when the session is (or already was) terminal and
+    /// its port restore has finished.</summary>
     IDisposable Subscribe(out ChannelReader<TuningEvent> reader);
 }

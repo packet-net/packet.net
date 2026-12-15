@@ -61,6 +61,8 @@ public sealed class TxDelayMinPortSession : IAsyncDisposable, IPortTuningSession
     private readonly object broadcastGate = new();
     private readonly List<TuningEvent> history = [];
     private readonly Dictionary<Guid, ChannelWriter<TuningEvent>> subscribers = [];
+    // Guarded by broadcastGate; true only once restore has completed.
+    private bool cleanupDone;
 
     private volatile TuningSessionState state = TuningSessionState.Armed;
     private volatile bool stopRequested;
@@ -175,7 +177,7 @@ public sealed class TxDelayMinPortSession : IAsyncDisposable, IPortTuningSession
             {
                 channel.Writer.TryWrite(e);
             }
-            if (TuningPreflight.IsTerminal(state))
+            if (cleanupDone)
             {
                 channel.Writer.TryComplete();
             }
@@ -391,14 +393,6 @@ public sealed class TxDelayMinPortSession : IAsyncDisposable, IPortTuningSession
             {
                 w.TryWrite(evt);
             }
-            if (TuningPreflight.IsTerminal(state))
-            {
-                foreach (var w in subscribers.Values)
-                {
-                    w.TryComplete();
-                }
-                subscribers.Clear();
-            }
         }
     }
 
@@ -418,15 +412,6 @@ public sealed class TxDelayMinPortSession : IAsyncDisposable, IPortTuningSession
             Log?.Invoke($"txdelay-min: link teardown fault ignored: {ex.Message}");
         }
 
-        lock (broadcastGate)
-        {
-            foreach (var w in subscribers.Values)
-            {
-                w.TryComplete();
-            }
-            subscribers.Clear();
-        }
-
         try
         {
             await restore(CancellationToken.None).ConfigureAwait(false);
@@ -434,6 +419,16 @@ public sealed class TxDelayMinPortSession : IAsyncDisposable, IPortTuningSession
         catch (Exception ex)
         {
             Log?.Invoke($"txdelay-min: PORT RESTORE FAILED for '{portId}': {ex.Message}");
+        }
+
+        lock (broadcastGate)
+        {
+            cleanupDone = true;
+            foreach (var w in subscribers.Values)
+            {
+                w.TryComplete();
+            }
+            subscribers.Clear();
         }
     }
 

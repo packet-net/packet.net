@@ -125,6 +125,51 @@ public sealed class TxDelayMinPortSessionTests
     }
 
     [Fact]
+    public async Task The_event_stream_does_not_end_until_the_port_is_restored()
+    {
+        var restoreEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allowRestore = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int restores = 0;
+        async ValueTask Restore(CancellationToken _)
+        {
+            Interlocked.Increment(ref restores);
+            restoreEntered.TrySetResult();
+            await allowRestore.Task.ConfigureAwait(false);
+        }
+
+        var (nodeLink, _) = InMemoryTuningLink.CreatePair();
+        var session = new TxDelayMinPortSession(
+            "s5", "vhf-1", "12345678", TxDelayMinMode.Meter, nodeLink, new FakeStation(new FakeEther()),
+            FastOptions(), restore: Restore);
+
+        var sub = session.Subscribe(out var reader);
+        session.Start();
+        ValueTask stopping = default;
+        try
+        {
+            stopping = session.StopAsync();
+            await restoreEntered.Task.WaitAsync(Timeout);
+            var events = new List<Packet.Node.Core.Api.TuningEvent>();
+            while (reader.TryRead(out var e))
+            {
+                events.Add(e);
+            }
+            events[^1].Kind.Should().Be("ended");
+            reader.Completion.IsCompleted.Should().BeFalse(
+                "the event stream must not end while the port restore is still running");
+            restores.Should().Be(1);
+        }
+        finally
+        {
+            allowRestore.TrySetResult();
+            sub.Dispose();
+        }
+        await stopping.AsTask().WaitAsync(Timeout);
+        await reader.Completion.WaitAsync(Timeout);
+        restores.Should().Be(1, "the port is restored exactly once");
+    }
+
+    [Fact]
     public async Task Stopping_a_meter_session_restores_the_port_once()
     {
         var ether = new FakeEther();
