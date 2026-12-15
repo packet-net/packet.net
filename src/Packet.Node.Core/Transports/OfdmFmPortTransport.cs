@@ -65,6 +65,7 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
     private readonly OfdmFmAx25Transport _frames;
     private readonly OfdmFmLinkTuning _tuning;
     private readonly IdentificationNote? _note;
+    private readonly RawCaptureWriter? _rawCapture;
     private readonly string _endpoint;
     private readonly ILogger? _logger;
     private readonly TimeProvider _time;
@@ -91,6 +92,7 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
     /// <param name="stateDirectory">The states directory the note lives under. Null: the process's
     /// working directory, which is the node's state directory on the packaged service.</param>
     /// <param name="logger">Where a refused frame and a failed note write are said. Null: nowhere.</param>
+    /// <param name="rawCapture">Optional bench raw capture of the channel's receive audio. Null: off.</param>
     public OfdmFmPortTransport(
         IAudioInput input,
         IAudioOutput output,
@@ -100,7 +102,8 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
         Random? random = null,
         string? callsign = null,
         string? stateDirectory = null,
-        ILogger? logger = null)
+        ILogger? logger = null,
+        OfdmFmRawCaptureConfig? rawCapture = null)
         : this(
             SoundModemChannelHost.Prepare(SampleRate, input, output, ptt, timeProvider),
             timeProvider,
@@ -109,7 +112,8 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
             callsign,
             device: "test",
             stateDirectory,
-            logger)
+            logger,
+            rawCapture)
     {
     }
 
@@ -123,7 +127,8 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
         string? callsign,
         string device,
         string? stateDirectory,
-        ILogger? logger)
+        ILogger? logger,
+        OfdmFmRawCaptureConfig? rawCapture)
     {
         ArgumentNullException.ThrowIfNull(channelHost);
         _channelHost = channelHost;
@@ -144,6 +149,7 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
         OfdmFmLinkTuning? tuning = null;
         OfdmFmFramePort? port = null;
         OfdmFmAx25Transport? frames = null;
+        RawCaptureWriter? capture = null;
         try
         {
             // The tuning goes before the frame port and the transport, so the timer for a burst is
@@ -152,6 +158,21 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
             tuning = new OfdmFmLinkTuning(host);
             port = OfdmFmFramePort.Attach(channelHost.Channel, SubChannel, host);
             frames = new OfdmFmAx25Transport(port, host, channelHost.Channel, SubChannel, _time);
+            if (rawCapture is not null)
+            {
+                capture = new RawCaptureWriter(
+                    rawCapture.Path, rawCapture.MaxBytes, rawCapture.ChunkMinutes, SampleRate, _time);
+                RawCaptureWriter writer = capture;
+                writer.Failed = message => Say($"{_endpoint}: {message}");
+                channelHost.Channel.AddReceiveTap(writer.Process);
+                channelHost.Channel.KeyedReceiveBlock += writer.ProcessKeyed;
+                if (_logger is not null)
+                {
+                    LogRawCapture(
+                        _logger, _endpoint, rawCapture.Path, rawCapture.ChunkMinutes,
+                        rawCapture.MaxBytes / (1024.0 * 1024 * 1024));
+                }
+            }
             channelHost.Start();
         }
         catch
@@ -165,6 +186,7 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
             tuning?.Dispose();
             host?.Dispose();
             channelHost.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            capture?.Dispose();
             throw;
         }
 
@@ -172,6 +194,7 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
         _tuning = tuning!;
         _port = port!;
         _frames = frames!;
+        _rawCapture = capture;
         _host.IdentificationStarted += OnIdentificationStarted;
         _host.LinkState += OnLinkStateForRates;
         _frames.Refused += OnRefused;
@@ -249,7 +272,8 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
             callsign,
             config.Device,
             stateDirectory,
-            logger);
+            logger,
+            config.RawCapture);
 
         if (callsign is { Length: > 0 } && transport.SetIdentity(callsign) != IdentityResult.Accepted)
         {
@@ -476,6 +500,7 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
         _tuning.Dispose();
         _host.Dispose();
         await _channelHost.DisposeAsync().ConfigureAwait(false);
+        _rawCapture?.Dispose();
     }
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "{Endpoint}: refused a frame: {Reason}")]
@@ -483,6 +508,9 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "{Endpoint}: {Message}")]
     private static partial void LogBound(ILogger logger, string endpoint, string message);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "{Endpoint}: raw capture: {Path}, {ChunkMinutes} min chunks at 48000 Hz, budget {BudgetGb:F1} GB (oldest pruned)")]
+    private static partial void LogRawCapture(ILogger logger, string endpoint, string path, int chunkMinutes, double budgetGb);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "{Message}")]
     private static partial void LogLine(ILogger logger, string message);

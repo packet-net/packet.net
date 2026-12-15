@@ -91,8 +91,12 @@ export interface SoundModemTransport extends TransportComputed {
 // window, so the port carries only the device, the PTT line and - optionally - the
 // occupied-bandwidth cap. Its ax25:/kiss:/profile:/link: blocks are ignored (the server
 // warns about them at start), and it identifies in band only.
+export interface OfdmFmRawCapture {
+  path: string; maxBytes?: number; chunkMinutes?: number;
+}
 export interface OfdmFmTransport extends TransportComputed {
   kind: "ofdm-fm"; device: string; ptt?: string; occupiedBandwidthKhz?: number | null;
+  rawCapture?: OfdmFmRawCapture | null;
 }
 export type TransportConfig =
   | KissTcpTransport

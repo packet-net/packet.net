@@ -235,6 +235,10 @@ public static class NodeConfigTemplate
         #      # occupiedBandwidthKhz: 11      # optional 99 percent power bandwidth cap, kHz:
         #                                      # 11 on 12.5 kHz channel spacing, 16 on 25 kHz.
         #                                      # Not a channel spacing; leave it out for no cap.
+        #      # rawCapture:                   # optional bench recording of the 48 kHz RX stream
+        #      #   path: /var/lib/packetnet/raw
+        #      #   maxBytes: 17179869184       # default 4 GiB, oldest chunks pruned
+        #      #   chunkMinutes: 5             # default 15
         #    # The station identifies in band every fifteen minutes of activity (no Morse from
         #    # the node), and a restart inside that interval does not identify again. The time
         #    # is kept in /var/lib/packetnet/ofdm-fm/.

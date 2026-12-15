@@ -784,5 +784,20 @@ public sealed class OfdmFmValidator : AbstractValidator<OfdmFmTransportConfig>
                 $"ofdm-fm `occupiedBandwidthKhz` {t.OccupiedBandwidthKhz} is too narrow: the station's narrowest burst " +
                 $"occupies {M0LTE.OfdmFm.Station.MinimumOccupiedBandwidthKhz.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)} kHz. " +
                 "Set a wider cap, or leave it out for no cap.");
+
+        RuleFor(t => t.RawCapture!.Path)
+            .NotEmpty()
+            .When(t => t.RawCapture is not null)
+            .WithMessage("ofdm-fm `rawCapture.path` is required when rawCapture is on.");
+
+        RuleFor(t => t.RawCapture!.MaxBytes)
+            .GreaterThan(0)
+            .When(t => t.RawCapture is not null)
+            .WithMessage("ofdm-fm `rawCapture.maxBytes` must be greater than 0.");
+
+        RuleFor(t => t.RawCapture!.ChunkMinutes)
+            .GreaterThan(0)
+            .When(t => t.RawCapture is not null)
+            .WithMessage("ofdm-fm `rawCapture.chunkMinutes` must be greater than 0.");
     }
 }

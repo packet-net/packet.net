@@ -41,10 +41,12 @@ public sealed class TransportConfigYamlConverter : IYamlTypeConverter
         }
 
         var fields = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
-        // Nested fields a transport may carry: the multipoint AXUDP peer table, and the
-        // soundmodem flex-slice tuning. All other transport fields are flat scalars.
+        // Nested fields a transport may carry: the multipoint AXUDP peer table, the
+        // soundmodem flex-slice tuning, and the ofdm-fm raw capture block. All other
+        // transport fields are flat scalars.
         List<AxudpPeerConfig>? peers = null;
         SoundModemFlexConfig? flex = null;
+        OfdmFmRawCaptureConfig? rawCapture = null;
         while (!parser.TryConsume<MappingEnd>(out _))
         {
             var key = parser.Consume<Scalar>();
@@ -62,6 +64,13 @@ public sealed class TransportConfigYamlConverter : IYamlTypeConverter
             if (normalisedKey == "flex")
             {
                 flex = ReadFlex(parser, key);
+                continue;
+            }
+
+            // 'rawCapture:' is a single mapping (the ofdm-fm bench audio recorder).
+            if (normalisedKey == "rawcapture")
+            {
+                rawCapture = ReadRawCapture(parser, key);
                 continue;
             }
 
@@ -138,6 +147,7 @@ public sealed class TransportConfigYamlConverter : IYamlTypeConverter
                 Device = fields.GetValueOrDefault("device") ?? "default",
                 Ptt = fields.GetValueOrDefault("ptt") ?? "",
                 OccupiedBandwidthKhz = NullableDouble(fields, "occupiedbandwidthkhz", start),
+                RawCapture = rawCapture,
             },
             "taittransparent" => new TaitTransparentTransportConfig
             {
@@ -227,6 +237,57 @@ public sealed class TransportConfigYamlConverter : IYamlTypeConverter
             Antenna = flexFields.GetValueOrDefault("antenna") ?? defaults.Antenna,
             Mode = flexFields.GetValueOrDefault("mode") ?? defaults.Mode,
             DaxChannel = flexFields.GetValueOrDefault("daxchannel") ?? defaults.DaxChannel,
+        };
+    }
+
+    // Read a 'rawCapture:' value - a single mapping of the ofdm-fm recorder settings
+    // (path, maxBytes, chunkMinutes); omitted numeric fields take the same defaults as
+    // pdn-soundmodem's daemon section.
+    private static OfdmFmRawCaptureConfig ReadRawCapture(IParser parser, Scalar key)
+    {
+        if (!parser.TryConsume<MappingStart>(out _))
+        {
+            throw new YamlException(key.Start, key.End,
+                "transport field 'rawCapture' must be a mapping (path, maxBytes, chunkMinutes).");
+        }
+
+        var fields = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        while (!parser.TryConsume<MappingEnd>(out _))
+        {
+            var rk = parser.Consume<Scalar>();
+            if (!parser.TryConsume<Scalar>(out var rv))
+            {
+                throw new YamlException(rk.Start, rk.End, $"rawCapture field '{rk.Value}' must have a scalar value.");
+            }
+            fields[Normalise(rk.Value)] = rv.Value;
+        }
+
+        var defaults = new OfdmFmRawCaptureConfig();
+        long maxBytes = defaults.MaxBytes;
+        if (fields.GetValueOrDefault("maxbytes") is { Length: > 0 } maxText)
+        {
+            if (!long.TryParse(maxText, NumberStyles.Integer, CultureInfo.InvariantCulture, out maxBytes))
+            {
+                throw new YamlException(key.Start, key.End,
+                    $"rawCapture field 'maxBytes' must be an integer (got '{maxText}').");
+            }
+        }
+
+        int chunkMinutes = defaults.ChunkMinutes;
+        if (fields.GetValueOrDefault("chunkminutes") is { Length: > 0 } chunkText)
+        {
+            if (!int.TryParse(chunkText, NumberStyles.Integer, CultureInfo.InvariantCulture, out chunkMinutes))
+            {
+                throw new YamlException(key.Start, key.End,
+                    $"rawCapture field 'chunkMinutes' must be an integer (got '{chunkText}').");
+            }
+        }
+
+        return new OfdmFmRawCaptureConfig
+        {
+            Path = fields.GetValueOrDefault("path") ?? "",
+            MaxBytes = maxBytes,
+            ChunkMinutes = chunkMinutes,
         };
     }
 
@@ -326,6 +387,22 @@ public sealed class TransportConfigYamlConverter : IYamlTypeConverter
                 if (fm.OccupiedBandwidthKhz is { } occupied)
                 {
                     EmitField(emitter, "occupiedBandwidthKhz", occupied.ToString(CultureInfo.InvariantCulture));
+                }
+                if (fm.RawCapture is { } rawCapture)
+                {
+                    emitter.Emit(new Scalar("rawCapture"));
+                    emitter.Emit(new MappingStart());
+                    EmitField(emitter, "path", rawCapture.Path);
+                    var rawDefaults = new OfdmFmRawCaptureConfig();
+                    if (rawCapture.MaxBytes != rawDefaults.MaxBytes)
+                    {
+                        EmitField(emitter, "maxBytes", rawCapture.MaxBytes.ToString(CultureInfo.InvariantCulture));
+                    }
+                    if (rawCapture.ChunkMinutes != rawDefaults.ChunkMinutes)
+                    {
+                        EmitField(emitter, "chunkMinutes", rawCapture.ChunkMinutes.ToString(CultureInfo.InvariantCulture));
+                    }
+                    emitter.Emit(new MappingEnd());
                 }
                 break;
             case TaitTransparentTransportConfig t:
