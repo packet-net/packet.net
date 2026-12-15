@@ -157,16 +157,31 @@ public sealed class TxDelayMinPortSessionTests
             events[^1].Kind.Should().Be("ended");
             reader.Completion.IsCompleted.Should().BeFalse(
                 "the event stream must not end while the port restore is still running");
-            restores.Should().Be(1);
+
+            var lateSub = session.Subscribe(out var lateReader);
+            using (lateSub)
+            {
+                var replayed = new List<Packet.Node.Core.Api.TuningEvent>();
+                while (lateReader.TryRead(out var e))
+                {
+                    replayed.Add(e);
+                }
+                replayed.Should().ContainSingle(e => e.Kind == "ended");
+                lateReader.Completion.IsCompleted.Should().BeFalse(
+                    "a subscriber joining during the restore must wait for the restore too");
+                restores.Should().Be(1);
+            }
+
+            allowRestore.TrySetResult();
+            await reader.Completion.WaitAsync(Timeout);
+            restores.Should().Be(1, "the port is restored exactly once");
+            await stopping.AsTask().WaitAsync(Timeout);
         }
         finally
         {
             allowRestore.TrySetResult();
             sub.Dispose();
         }
-        await stopping.AsTask().WaitAsync(Timeout);
-        await reader.Completion.WaitAsync(Timeout);
-        restores.Should().Be(1, "the port is restored exactly once");
     }
 
     [Fact]
