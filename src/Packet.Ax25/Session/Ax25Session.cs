@@ -560,6 +560,32 @@ public sealed class Ax25Session
         }
     }
 
+    /// <summary>
+    /// Return the machine to <paramref name="state"/> without dispatching an input: used by the
+    /// management data-link driver to stop an exchange when the data link leaves the connected
+    /// states. Clears held inputs and deferred events and waits for any dispatch in progress.
+    /// </summary>
+    internal void StopToState(string state)
+    {
+        if (!transitionsByState.ContainsKey(state))
+        {
+            throw new ArgumentException($"initial state '{state}' is not present in the transition map", nameof(state));
+        }
+
+        lock (dispatchGate)
+        {
+            CurrentState = state;
+            heldInputs.Clear();
+            deferredEvents.Clear();
+            droppedUa = null;
+            connectingUa = null;
+            lastFrameZero = null;
+            peerCallAnswered = false;
+            vaAdvancedSinceT1Expiry = false;
+            CurrentTrigger = null;
+        }
+    }
+
     private bool IsSavedHere(Ax25Event evt)
     {
         // ax25spec#132: figure C5.2 saves an XID command received while negotiating. With the

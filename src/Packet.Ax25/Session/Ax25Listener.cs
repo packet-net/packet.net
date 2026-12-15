@@ -2328,7 +2328,11 @@ public sealed partial class Ax25Listener : IAsyncDisposable
                 // A request while the MDL is already negotiating is saved by figure C5.2, so it
                 // would start a second XID exchange when the first ends; the figure's own drop
                 // (no arm in Negotiating before saves) is kept by not posting it at all.
-                if (sig is MdlNegotiateRequestSignal && !ctx.ParametersNegotiated && !mdl.IsNegotiating)
+                // A held DL-DISCONNECT Request is released into Connected right after the
+                // connect transition; the link is about to go straight down, so do not open an
+                // XID exchange that would put an XID command before the DISC (packet.net#1019).
+                if (sig is MdlNegotiateRequestSignal && !ctx.ParametersNegotiated && !mdl.IsNegotiating
+                    && (sessionRef is null || sessionRef.HeldInputs.Count == 0))
                 {
                     mdl.Negotiate();
                 }
@@ -2378,6 +2382,18 @@ public sealed partial class Ax25Listener : IAsyncDisposable
         session.TransitionFired += (_, t) =>
             LogTransition(portName, ctx.Local.ToString(), ctx.Remote.ToString(),
                 t.On.ToString(), t.From, t.Next);
+
+        // A negotiation is only meaningful while the link is up. When the data link leaves the
+        // connected states (including an abandoned dial's held disconnect taking it straight
+        // down, packet.net#1019), stop the MDL so TM201 cannot keep retrying XID commands to a
+        // peer with no link and a late response cannot be merged into a link that is down.
+        session.TransitionFired += (_, t) =>
+        {
+            if (t.Next is not ("Connected" or "TimerRecovery"))
+            {
+                mdl.Stop();
+            }
+        };
 
         cachedRef = new CachedSession
         {

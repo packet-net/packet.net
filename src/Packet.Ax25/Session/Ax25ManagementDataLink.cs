@@ -47,6 +47,7 @@ namespace Packet.Ax25.Session;
 public sealed class Ax25ManagementDataLink
 {
     private readonly Ax25Session machine;
+    private readonly ITimerScheduler scheduler;
     private readonly Ax25SessionContext mdlContext;
     private readonly Ax25SessionContext linkContext;
     private readonly XidParameters? explicitOffer;
@@ -140,6 +141,7 @@ public sealed class Ax25ManagementDataLink
         ArgumentNullException.ThrowIfNull(sendFrame);
 
         this.linkContext = linkContext;
+        this.scheduler = scheduler;
         this.explicitOffer = offered;
         this.responderSendFrame = sendFrame;
 
@@ -254,6 +256,20 @@ public sealed class Ax25ManagementDataLink
         ArgumentNullException.ThrowIfNull(frame);
         SyncQuirks();
         machine.PostEvent(new FrmrResponseReceived(frame));
+    }
+
+    /// <summary>
+    /// Stop any negotiation and return the MDL machine to <c>Ready</c>, cancelling TM201 and
+    /// clearing held inputs. Called when the data link leaves the connected states
+    /// (packet.net#1019): TM201 must not keep sending XID commands to a peer with no link, and
+    /// a late XID response must not be merged into the link context while it is down.
+    /// </summary>
+    public void Stop()
+    {
+        scheduler.Cancel(Ax25TimerNames.TM201);
+        machine.StopToState("Ready");
+        scheduler.Cancel(Ax25TimerNames.TM201);
+        mdlContext.RC = 0;
     }
 
     /// <summary>
