@@ -147,6 +147,61 @@ public sealed class PortTuningSessionTests
     }
 
     [Fact]
+    public async Task The_event_stream_does_not_end_until_the_port_is_restored()
+    {
+        var restoreEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allowRestore = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int restores = 0;
+        async ValueTask Restore(CancellationToken _)
+        {
+            Interlocked.Increment(ref restores);
+            restoreEntered.TrySetResult();
+            await allowRestore.Task.ConfigureAwait(false);
+        }
+
+        var session = new PortTuningSession(
+            "s8", "vhf-1", "12345678", TuningRole.Tuned, new DeadTuningLink(), new FakeStimulus(), meter: null,
+            NoDelay, restore: Restore);
+
+        var sub = session.Subscribe(out var reader);
+        session.Start();
+        try
+        {
+            await restoreEntered.Task.WaitAsync(Timeout);
+            var events = new List<TuningEvent>();
+            while (reader.TryRead(out var e))
+            {
+                events.Add(e);
+            }
+            events[^1].Kind.Should().Be("error");
+            reader.Completion.IsCompleted.Should().BeFalse(
+                "the event stream must not end while the port restore is still running");
+
+            var lateSub = session.Subscribe(out var lateReader);
+            using (lateSub)
+            {
+                var replayed = new List<TuningEvent>();
+                while (lateReader.TryRead(out var e))
+                {
+                    replayed.Add(e);
+                }
+                replayed.Should().ContainSingle(e => e.Kind == "error");
+                lateReader.Completion.IsCompleted.Should().BeFalse(
+                    "a subscriber joining during the restore must wait for the restore too");
+                restores.Should().Be(1);
+            }
+            allowRestore.TrySetResult();
+            await reader.Completion.WaitAsync(Timeout);
+            restores.Should().Be(1, "the port is restored exactly once");
+        }
+        finally
+        {
+            allowRestore.TrySetResult();
+            sub.Dispose();
+        }
+    }
+
+    [Fact]
     public async Task Disposing_a_session_that_never_started_still_restores_the_port()
     {
         int restores = 0;

@@ -53,6 +53,8 @@ public sealed class PortTuningSession : IAsyncDisposable, IPortTuningSession
     private readonly object broadcastGate = new();
     private readonly List<TuningEvent> history = [];
     private readonly Dictionary<Guid, ChannelWriter<TuningEvent>> subscribers = [];
+    // Guarded by broadcastGate; true only once restore has completed.
+    private bool cleanupDone;
 
     private readonly object nextGate = new();
     private TaskCompletionSource<bool>? pendingNext;
@@ -165,7 +167,8 @@ public sealed class PortTuningSession : IAsyncDisposable, IPortTuningSession
     /// <summary>
     /// Subscribe to the live event feed. The new subscriber first receives every event so far (so a
     /// late or reconnecting SSE client sees the full trend), then live events. If the session has
-    /// already finished, the reader is completed after the replay.
+    /// already finished and its port has been restored, the reader is completed after the replay;
+    /// otherwise it stays open until the restore has finished.
     /// </summary>
     /// <param name="reader">The channel to read <see cref="TuningEvent"/>s from.</param>
     /// <returns>An <see cref="IDisposable"/> that unsubscribes.</returns>
@@ -183,7 +186,7 @@ public sealed class PortTuningSession : IAsyncDisposable, IPortTuningSession
             {
                 channel.Writer.TryWrite(e);
             }
-            if (TuningPreflight.IsTerminal(state))
+            if (cleanupDone)
             {
                 channel.Writer.TryComplete();
             }
@@ -328,15 +331,6 @@ public sealed class PortTuningSession : IAsyncDisposable, IPortTuningSession
             Log?.Invoke($"tuning: link teardown fault ignored: {ex.Message}");
         }
 
-        lock (broadcastGate)
-        {
-            foreach (var w in subscribers.Values)
-            {
-                w.TryComplete();
-            }
-            subscribers.Clear();
-        }
-
         try
         {
             await restore(CancellationToken.None).ConfigureAwait(false);
@@ -345,6 +339,16 @@ public sealed class PortTuningSession : IAsyncDisposable, IPortTuningSession
         {
             // Restore is best-effort by contract, but a failure is a genuine incident - surface it.
             Log?.Invoke($"tuning: PORT RESTORE FAILED for '{portId}': {ex.Message}");
+        }
+
+        lock (broadcastGate)
+        {
+            cleanupDone = true;
+            foreach (var w in subscribers.Values)
+            {
+                w.TryComplete();
+            }
+            subscribers.Clear();
         }
     }
 
@@ -428,16 +432,6 @@ public sealed class PortTuningSession : IAsyncDisposable, IPortTuningSession
             foreach (var w in subscribers.Values)
             {
                 w.TryWrite(evt);
-            }
-            // EmitLifecycle sets the new state before publishing, so a terminal event is visible
-            // here as a terminal `state` - complete every live reader so its SSE loop ends cleanly.
-            if (TuningPreflight.IsTerminal(state))
-            {
-                foreach (var w in subscribers.Values)
-                {
-                    w.TryComplete();
-                }
-                subscribers.Clear();
             }
         }
     }
