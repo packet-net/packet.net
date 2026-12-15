@@ -137,7 +137,7 @@ transport:
 The `ofdm-fm` transport runs the adaptive OFDM-FM station from pdn-soundmodem in
 process over one audio device, at a fixed 48 kHz. The station chooses the format,
 rate, burst length and window for each link itself, so the port carries only three
-settings:
+settings, plus an optional raw capture block for bench recordings:
 
 ```yaml
 ports:
@@ -148,7 +148,19 @@ ports:
       device: default      # ALSA capture+playback device
       # ptt: cm108:/dev/hidraw0:3   # empty = VOX, serial:<dev>[:rts|:dtr], or cm108
       # occupiedBandwidthKhz: 11     # optional cap, see below
+      # rawCapture:                  # optional bench recording, see below
+      #   path: /var/lib/packetnet/raw
+      #   maxBytes: 17179869184
+      #   chunkMinutes: 5
 ```
+
+`rawCapture` records the channel's 48 kHz receive audio continuously as 16-bit mono
+`raw-<UTC>.wav` chunks, patching the RIFF sizes every five seconds and pruning oldest
+chunks to stay within `maxBytes` (default 4 GiB; `chunkMinutes` default 15). Blocks skipped
+while the station transmits are written as silence of the same length (wired to the
+channel's keyed-block event), so the WAV stays on one continuous sample clock and sample
+positions line up with what the station received. `path` is required when the block is
+present. This is for bench runs, where the default budget is hours of disk.
 
 `occupiedBandwidthKhz` is the ITU 99 percent power bandwidth the station's signal
 may not exceed, not a channel spacing: 11 on 12.5 kHz channel spacing, 16 on 25 kHz.

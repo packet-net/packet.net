@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Packet.SoundModem.FlexRadio;
 using Packet.SoundModem.Modems;
 
@@ -466,14 +467,10 @@ public sealed record SoundModemFlexConfig
 /// An adaptive OFDM-FM port: the pdn-soundmodem station host in the node's own process over one
 /// ALSA device at a fixed 48 kHz. The station chooses the format, rate, burst length and window
 /// for each link itself, so this record carries the device, the PTT line and - when the operator
-/// sets one - the occupied-bandwidth cap, and nothing else. The <c>ax25:</c>, <c>kiss:</c>,
-/// <c>profile:</c> and <c>link:</c> blocks mean nothing to it (plan-962 A4/A6).
+/// sets one - the occupied-bandwidth cap, plus an optional bench-only raw capture block. The
+/// <c>ax25:</c>, <c>kiss:</c>, <c>profile:</c> and <c>link:</c> blocks mean nothing to it
+/// (plan-962 A4/A6).
 /// </summary>
-/// <remarks>
-/// The YAML, JSON, validation, template and editor plumbing for this kind is plan-962 A4; until it
-/// lands no configuration file can produce this record, so the factory's arm is reachable only
-/// from code today.
-/// </remarks>
 public sealed record OfdmFmTransportConfig : TransportConfig
 {
     /// <inheritdoc/>
@@ -494,6 +491,15 @@ public sealed record OfdmFmTransportConfig : TransportConfig
     /// </summary>
     public double? OccupiedBandwidthKhz { get; init; }
 
+    /// <summary>
+    /// Continuous chunked recording of the channel's 48 kHz receive audio, including keyed
+    /// blocks as silence. Null = off. Present = on; same shape and defaults as pdn-soundmodem's
+    /// <c>rawCapture</c> section, with <c>path</c> required because the node has no fixed raw
+    /// state directory. For bench runs only: the default budget is hours of audio on disk.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public OfdmFmRawCaptureConfig? RawCapture { get; init; }
+
     /// <inheritdoc/>
     public override string DescribeEndpoint() => $"ofdm-fm:{Device}";
 
@@ -501,4 +507,23 @@ public sealed record OfdmFmTransportConfig : TransportConfig
     /// <remarks>The exclusive resource is the audio device, exactly as for a soundmodem port:
     /// two ports on one ALSA device would key the same radio.</remarks>
     public override string EndpointKey => $"ofdm-fm:{Device}";
+}
+
+/// <summary>
+/// The <c>rawCapture</c> block inside an <c>ofdm-fm</c> transport: continuous chunked WAV
+/// recording of the station's receive audio at 48 kHz. Mirrors the pdn-soundmodem daemon's
+/// <c>rawCapture</c> section, except the path is required here rather than defaulting to a
+/// daemon state directory.
+/// </summary>
+public sealed record OfdmFmRawCaptureConfig
+{
+    /// <summary>Where chunks are written, as <c>raw-&lt;UTC&gt;.wav</c>. Required when the block
+    /// is present.</summary>
+    public string Path { get; init; } = "";
+
+    /// <summary>Byte budget for the directory; the oldest chunks are pruned to fit.</summary>
+    public long MaxBytes { get; init; } = 4L * 1024 * 1024 * 1024;
+
+    /// <summary>Audio minutes per chunk.</summary>
+    public int ChunkMinutes { get; init; } = 15;
 }

@@ -505,6 +505,151 @@ public class OfdmFmPortTransportTests
     }
 
     [Fact]
+    public async Task OpenAsync_turns_raw_capture_on_from_the_port_config()
+    {
+        var clock = new FakeTimeProvider();
+        var input = new Pipe();
+        var audio = new Sink();
+        string directory = TestPaths.NewDirectory("ofdm-open-capture");
+        string capture = Path.Combine(directory, "raw");
+        var config = new OfdmFmTransportConfig
+        {
+            Device = "test",
+            RawCapture = new OfdmFmRawCaptureConfig
+            {
+                Path = capture,
+                ChunkMinutes = 5,
+                MaxBytes = 17179869184,
+            },
+        };
+        var logs = new CapturingLoggerFactory();
+        OfdmFmPortTransport? port = null;
+        try
+        {
+            OfdmFmPortTransport.DeviceOpener = (_, _, _) => Task.FromResult(
+                SoundModemChannelHost.Prepare(Rate, input, audio, audio, clock));
+            port = await OfdmFmPortTransport.OpenAsync(
+                config, "M0LTE", directory, clock, logs.CreateLogger("ofdm"));
+
+            var block = new float[Block];
+            Array.Fill(block, 0.25f);
+            Task processed = port.NextBlockProcessed();
+            input.Feed(block);
+            clock.Advance(BlockTime);
+            await processed.WaitAsync(TestWait.DefaultBudget);
+
+            logs.Lines.Should().Contain(line =>
+                line.Contains($"raw capture: {capture}, 5 min chunks at 48000 Hz", StringComparison.Ordinal));
+            input.Dispose();
+            await port.DisposeAsync().AsTask().WaitAsync(TestWait.DefaultBudget);
+            port = null;
+
+            string chunk = Directory.GetFiles(capture, "raw-*.wav").Should().ContainSingle().Which;
+            (float[] samples, int rate) = Packet.SoundModem.Audio.WavFile.ReadMono(chunk);
+            rate.Should().Be(48_000);
+            samples.Should().HaveCount(Block);
+            samples.Should().OnlyContain(s => Math.Abs(s - 0.25f) < 0.001f);
+        }
+        finally
+        {
+            OfdmFmPortTransport.DeviceOpener = null;
+            input.Dispose();
+            if (port is not null)
+            {
+                await port.DisposeAsync().AsTask().WaitAsync(TestWait.DefaultBudget);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Raw_capture_records_keyed_blocks_as_silence_of_the_same_length()
+    {
+        var clock = new FakeTimeProvider();
+        using var input = new Pipe();
+        using var sinkPipe = new Pipe();
+        using var air = new Air(sinkPipe);
+        string directory = TestPaths.NewDirectory("ofdm-raw-capture");
+        string stateDirectory = TestPaths.NewDirectory("ofdm-raw-state");
+        var port = new OfdmFmPortTransport(
+            input, air, air, clock, Options(clock), random: new Random(5),
+            callsign: "M0LTE", stateDirectory: stateDirectory,
+            rawCapture: new OfdmFmRawCaptureConfig
+            {
+                Path = directory,
+                ChunkMinutes = 5,
+                MaxBytes = long.MaxValue,
+            });
+        try
+        {
+            port.SetIdentity("M0LTE").Should().Be(IdentityResult.Accepted);
+            Pace(port);
+            int fed = 0;
+            async Task FeedLevelAsync(float level)
+            {
+                await OfdmFmPortTransportTests.FeedLevelAsync(clock, port, input, level);
+                fed++;
+            }
+
+            for (int i = 0; i < 2; i++)
+            {
+                await FeedLevelAsync(0.25f);
+            }
+
+            air.HoldNextBurst();
+            Task<TxCompletion> sending =
+                port.SendAwaitingCompletionAsync(Frame(to: "G4ABC-2", from: "M0LTE-1", text: "capture"));
+            int guard = 0;
+            while (!air.HeldReached && guard++ < 300)
+            {
+                await FeedLevelAsync(0.25f);
+            }
+
+            air.HeldReached.Should().BeTrue("the frame keyed the transmitter");
+            int keyedFrom = fed;
+            for (int i = 0; i < 3; i++)
+            {
+                await FeedLevelAsync(0.25f);
+            }
+
+            air.ReleaseHeld();
+            guard = 0;
+            while ((!sending.IsCompleted || air.Keyed) && guard++ < 600)
+            {
+                await FeedLevelAsync(0.25f);
+            }
+
+            await sending.WaitAsync(TestWait.DefaultBudget);
+            air.Keyed.Should().BeFalse();
+            for (int i = 0; i < 2; i++)
+            {
+                await FeedLevelAsync(0.25f);
+            }
+
+            input.Dispose();
+            await port.DisposeAsync().AsTask().WaitAsync(TestWait.DefaultBudget);
+
+            string chunk = Directory.GetFiles(directory, "raw-*.wav").Should().ContainSingle().Which;
+            (float[] samples, int rate) = Packet.SoundModem.Audio.WavFile.ReadMono(chunk);
+            rate.Should().Be(48_000, "an ofdm-fm channel captures at 48 kHz");
+            samples.Should().HaveCount(fed * Block, "no block is dropped while the station transmits");
+            samples[..(2 * Block)].Should().OnlyContain(s => Math.Abs(s - 0.25f) < 0.001f,
+                "heard audio before the keyup is unchanged");
+            samples[(keyedFrom * Block)..((keyedFrom + 3) * Block)].Should().OnlyContain(s => s == 0,
+                "the blocks that arrived while keyed are silence of the right length");
+            samples[^(2 * Block)..].Should().OnlyContain(s => Math.Abs(s - 0.25f) < 0.001f,
+                "heard audio after the keyup is unchanged and on time");
+        }
+        finally
+        {
+            input.Dispose();
+            if (port is not null)
+            {
+                await port.DisposeAsync().AsTask().WaitAsync(TestWait.DefaultBudget);
+            }
+        }
+    }
+
+    [Fact]
     public async Task A_recent_identification_note_stops_the_first_identification()
     {
         var clock = new FakeTimeProvider();
@@ -626,6 +771,17 @@ public class OfdmFmPortTransportTests
     {
         Task processed = port.NextBlockProcessed();
         input.Feed(Silence);
+        clock.Advance(BlockTime);
+        await processed.WaitAsync(TestWait.DefaultBudget);
+    }
+
+    private static async Task FeedLevelAsync(
+        FakeTimeProvider clock, OfdmFmPortTransport port, Pipe input, float level)
+    {
+        Task processed = port.NextBlockProcessed();
+        var block = new float[Block];
+        Array.Fill(block, level);
+        input.Feed(block);
         clock.Advance(BlockTime);
         await processed.WaitAsync(TestWait.DefaultBudget);
     }

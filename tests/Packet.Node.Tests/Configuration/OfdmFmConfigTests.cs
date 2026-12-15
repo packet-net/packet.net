@@ -6,7 +6,8 @@ namespace Packet.Node.Tests.Configuration;
 
 /// <summary>
 /// The <c>ofdm-fm</c> port's configuration surface: the three settings (device, PTT, the optional
-/// occupied-bandwidth cap), the YAML and JSON converters, the SQLite store and the validator.
+/// occupied-bandwidth cap), the optional raw capture block, the YAML and JSON converters, the
+/// SQLite store and the validator.
 /// </summary>
 public class OfdmFmConfigTests
 {
@@ -69,6 +70,12 @@ public class OfdmFmConfigTests
             Device = "plughw:1,0",
             Ptt = "cm108:/dev/hidraw0:3",
             OccupiedBandwidthKhz = 11,
+            RawCapture = new OfdmFmRawCaptureConfig
+            {
+                Path = "/var/lib/packetnet/raw",
+                ChunkMinutes = 5,
+                MaxBytes = 17179869184,
+            },
         });
         var store = new SqliteConfigStore(TestPaths.NewPath("ofdm-cfg", ".db"), new FakeTimeProvider());
 
@@ -77,6 +84,105 @@ public class OfdmFmConfigTests
 
         loaded.Ports.Should().Equal(config.Ports, "the ofdm-fm transport must round-trip by value");
         NodeConfigJson.Serialize(loaded).Should().Be(NodeConfigJson.Serialize(config));
+    }
+
+    [Fact]
+    public void Raw_capture_round_trips_through_yaml_with_soundmodem_defaults()
+    {
+        const string yaml = """
+            identity:
+              callsign: M0LTE-1
+            ports:
+              - id: ofdm
+                enabled: true
+                transport:
+                  kind: ofdm-fm
+                  device: plughw:1,0
+                  rawCapture:
+                    path: /var/lib/packetnet/raw
+            """;
+
+        var parsed = NodeConfigYaml.Parse(yaml);
+        var raw = parsed.Ports[0].Transport.Should().BeOfType<OfdmFmTransportConfig>()
+            .Which.RawCapture.Should().BeOfType<OfdmFmRawCaptureConfig>().Subject;
+        raw.Path.Should().Be("/var/lib/packetnet/raw");
+        raw.MaxBytes.Should().Be(4L * 1024 * 1024 * 1024);
+        raw.ChunkMinutes.Should().Be(15);
+
+        const string sized = """
+            identity:
+              callsign: M0LTE-1
+            ports:
+              - id: ofdm
+                enabled: true
+                transport:
+                  kind: ofdm-fm
+                  device: plughw:1,0
+                  rawCapture:
+                    path: /var/lib/packetnet/raw
+                    maxBytes: 17179869184
+                    chunkMinutes: 5
+            """;
+        var reparsed = NodeConfigYaml.Parse(NodeConfigYaml.Serialize(NodeConfigYaml.Parse(sized)));
+        var transport = reparsed.Ports[0].Transport.Should().BeOfType<OfdmFmTransportConfig>().Subject;
+        transport.RawCapture.Should().Be(new OfdmFmRawCaptureConfig
+        {
+            Path = "/var/lib/packetnet/raw",
+            MaxBytes = 17179869184,
+            ChunkMinutes = 5,
+        });
+    }
+
+    [Fact]
+    public void Raw_capture_round_trips_through_json()
+    {
+        var config = Valid(new OfdmFmTransportConfig
+        {
+            Device = "plughw:2,0",
+            RawCapture = new OfdmFmRawCaptureConfig
+            {
+                Path = "/var/lib/packetnet/raw",
+                ChunkMinutes = 5,
+                MaxBytes = 17179869184,
+            },
+        });
+
+        var transport = NodeConfigJson.Deserialize(NodeConfigJson.Serialize(config))
+            .Ports[0].Transport.Should().BeOfType<OfdmFmTransportConfig>().Subject;
+
+        transport.RawCapture.Should().Be(new OfdmFmRawCaptureConfig
+        {
+            Path = "/var/lib/packetnet/raw",
+            ChunkMinutes = 5,
+            MaxBytes = 17179869184,
+        });
+    }
+
+    [Fact]
+    public void Raw_capture_validation_refuses_missing_path_and_non_positive_bounds()
+    {
+        Validator.Validate(Valid(new OfdmFmTransportConfig { Device = "default" }))
+            .IsValid.Should().BeTrue("no rawCapture block means off");
+
+        Validator.Validate(Valid(new OfdmFmTransportConfig
+        {
+            RawCapture = new OfdmFmRawCaptureConfig { Path = "/var/lib/packetnet/raw" },
+        })).IsValid.Should().BeTrue();
+
+        Validator.Validate(Valid(new OfdmFmTransportConfig
+        {
+            RawCapture = new OfdmFmRawCaptureConfig(),
+        })).Errors.Should().Contain(e => e.ErrorMessage.Contains("rawCapture.path"));
+
+        Validator.Validate(Valid(new OfdmFmTransportConfig
+        {
+            RawCapture = new OfdmFmRawCaptureConfig { Path = "raw", MaxBytes = 0 },
+        })).Errors.Should().Contain(e => e.ErrorMessage.Contains("maxBytes"));
+
+        Validator.Validate(Valid(new OfdmFmTransportConfig
+        {
+            RawCapture = new OfdmFmRawCaptureConfig { Path = "raw", ChunkMinutes = 0 },
+        })).Errors.Should().Contain(e => e.ErrorMessage.Contains("chunkMinutes"));
     }
 
     [Fact]
