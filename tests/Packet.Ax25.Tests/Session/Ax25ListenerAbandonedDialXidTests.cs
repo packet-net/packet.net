@@ -183,4 +183,97 @@ public sealed class Ax25ListenerAbandonedDialXidTests
         ctx.N2.Should().Be(n2Before);
         ctx.T1V.Should().Be(t1Before);
     }
+
+    [Fact]
+    public async Task A_reset_from_TimerRecovery_keeps_the_outstanding_post_UA_XID_exchange()
+    {
+        var time = new FakeTimeProvider();
+        var modem = new LoopbackModem();
+        await using var listener = new Ax25Listener(modem, new Ax25ListenerOptions
+        {
+            MyCall = Local,
+            N2 = 2,
+            T1V = TimeSpan.FromMilliseconds(200),
+            PreConnectXidNegotiatesSrej = false,
+        }, time);
+        await listener.StartAsync();
+
+        var dial = listener.ConnectAsync(Peer, Local, extended: true, preConnectXidNegotiatesSrej: false);
+        await modem.SentFrames.WaitForCountAsync(1, Budget); // SABME
+        var session = listener.ActiveSessions.Should().ContainSingle().Subject;
+        modem.InjectInbound(Ax25Frame.Ua(Local, Peer, finalBit: true));
+        await dial.WithTimeout(Budget);
+
+        await modem.SentFrames.WaitForCountAsync(2, Budget); // post-UA XID command
+        var xidCommand = Sent(modem)[1];
+        xidCommand.FrameType.Should().Be(Ax25FrameType.Xid);
+        session.CurrentState.Should().Be("Connected");
+
+        // Send an I frame so T1 runs, then let it expire into TimerRecovery while the XID
+        // exchange is still outstanding.
+        listener.SendData(session, new byte[] { 0x41 });
+        await modem.SentFrames.WaitForCountAsync(3, Budget); // I frame
+        var inTimerRecovery = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.TransitionFired += (_, t) =>
+        {
+            if (t.Next == "TimerRecovery")
+            {
+                inTimerRecovery.TrySetResult();
+            }
+        };
+        time.Advance(TimeSpan.FromMilliseconds(250));
+        await inTimerRecovery.Task.WaitAsync(Budget);
+        session.CurrentState.Should().Be("TimerRecovery");
+
+        // FRMR in TimerRecovery resets the link to AwaitingConnection. The listener would route
+        // an inbound FRMR to the negotiating MDL, so post the data-link reset event directly.
+        var reset = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.TransitionFired += (_, t) =>
+        {
+            if (t.From == "TimerRecovery" && t.Next == "AwaitingConnection")
+            {
+                reset.TrySetResult();
+            }
+        };
+        session.PostEvent(new FrmrReceived(Ax25Frame.Frmr(Local, Peer, info: new byte[] { 0x00, 0x00, 0x00 })));
+        await reset.Task.WaitAsync(Budget);
+        session.CurrentState.Should().Be("AwaitingConnection");
+        Sent(modem).Should().Contain(f => f.FrameType == Ax25FrameType.Sabm, "the FRMR reset re-establishes at v2.0");
+
+        // The UA reconnects at mod-8; AwaitingConnection's UA arm raises no MDL-NEGOTIATE.
+        var reconnected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.TransitionFired += (_, t) =>
+        {
+            if (t.From == "AwaitingConnection" && t.Next == "Connected")
+            {
+                reconnected.TrySetResult();
+            }
+        };
+        modem.InjectInbound(Ax25Frame.Ua(Local, Peer, finalBit: true));
+        await reconnected.Task.WaitAsync(Budget);
+        session.CurrentState.Should().Be("Connected");
+
+        // The peer's answer to the outstanding XID command still completes the exchange.
+        var beforeResponse = Sent(modem).Count;
+        var response = new XidParameters
+        {
+            HdlcOptionalFunctions = new HdlcOptionalFunctions
+            {
+                Reject = RejectMode.ImplicitReject,
+                Modulo128 = false,
+            },
+            IFieldLengthRxBits = XidParameters.OctetsToBits(128),
+            WindowSizeRx = 2,
+            AckTimerMillis = 12000,
+            Retries = 12,
+        };
+        modem.InjectInbound(Ax25Frame.Xid(Local, Peer, XidInfoField.Encode(response), isCommand: false, pollFinal: true));
+        modem.InjectInbound(Ax25Frame.Rr(Local, Peer, nr: 0, isCommand: true, pollFinal: true));
+        await modem.SentFrames.WaitForCountAsync(beforeResponse + 1, Budget);
+
+        session.CurrentState.Should().Be("Connected");
+        session.Context.ParametersNegotiated.Should().BeTrue(
+            "the outstanding post-UA XID exchange survived the reset and completed on its response");
+        session.Context.N1.Should().Be(128);
+    }
 }

@@ -11,11 +11,10 @@ namespace Packet.Ax25.Tests.Session;
 /// Figure C5.2 Negotiating saves MDL-NEGOTIATE Request, so offering a second request while the
 /// MDL is already negotiating would start a second XID exchange when the first ends. The
 /// listener keeps the old drop by not posting a request to a negotiating MDL (the post-UA
-/// internal signal and the pre-connect probe both guard). A link reset now stops the old MDL
-/// when the data link leaves the connected states (packet.net#1019), so the first test checks
-/// that the old TM201 is stopped and the reconnected link runs one fresh exchange. The second
-/// starts a dial with the pre-connect probe on while the cached session's connected MDL is
-/// still negotiating: no second request may be posted.
+/// internal signal and the pre-connect probe both guard). The first test provokes the post-UA
+/// internal signal a second time while the first post-UA negotiation is still open, then lets
+/// TM201 exhaust it. The second starts a dial with the pre-connect probe on while the cached
+/// session's MDL is still negotiating. In both, no second XID exchange may start.
 /// </summary>
 public sealed class Ax25ListenerXidGuardTests
 {
@@ -31,7 +30,7 @@ public sealed class Ax25ListenerXidGuardTests
             .ToList();
 
     [Fact]
-    public async Task A_link_reset_stops_the_old_XID_exchange_and_the_reconnected_link_runs_one_fresh_one()
+    public async Task A_second_MDL_negotiate_request_while_negotiating_does_not_start_a_second_XID_exchange()
     {
         var time = new FakeTimeProvider();
         var modem = new LoopbackModem();
@@ -55,16 +54,12 @@ public sealed class Ax25ListenerXidGuardTests
         Sent(modem)[1].FrameType.Should().Be(Ax25FrameType.Xid);
 
         // Reset the link from Connected: SABME goes out and the state is AwaitingV22Connection.
-        // Leaving the connected states stops the old MDL, so the old exchange's TM201 is gone.
         session.PostEvent(new DlConnectRequest());
         await modem.SentFrames.WaitForCountAsync(3, Budget);
         session.CurrentState.Should().Be("AwaitingV22Connection");
-        time.Advance(TimeSpan.FromMilliseconds(3050));
-        Sent(modem).Count(f => f.FrameType == Ax25FrameType.Xid).Should().Be(1,
-            "the old exchange stopped with the link, so its TM201 did not retry");
 
-        // Its UA runs the post-UA MDL-NEGOTIATE Request on the new link. Wait for the transition
-        // to finish (after its actions).
+        // Its UA runs the same post-UA MDL-NEGOTIATE Request signal while the first XID exchange
+        // is still negotiating. Wait for the transition to finish (after its actions).
         var reconnected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         session.TransitionFired += (_, t) =>
         {
@@ -77,18 +72,18 @@ public sealed class Ax25ListenerXidGuardTests
         await reconnected.Task.WaitAsync(Budget);
 
         session.CurrentState.Should().Be("Connected");
-        Sent(modem).Count(f => f.FrameType == Ax25FrameType.Xid).Should().Be(2,
-            "the reconnected link opens one fresh XID exchange");
+        Sent(modem).Count(f => f.FrameType == Ax25FrameType.Xid).Should().Be(1,
+            "the request while negotiating was dropped, not queued");
 
-        // Exhaust the fresh negotiation on the fake clock: its initial command plus NM201 = 2
-        // retries, then give-up. No second exchange starts behind it.
+        // Exhaust the first negotiation on the fake clock: the initial command plus NM201 = 2
+        // retries, then give-up. A held second request would start a fresh exchange from Ready.
         for (int i = 0; i < 3; i++)
         {
             time.Advance(TimeSpan.FromMilliseconds(3050));
         }
 
         var commands = Sent(modem).Where(f => f.FrameType == Ax25FrameType.Xid).ToList();
-        commands.Should().HaveCount(4, "one old command plus one fresh exchange of 1 + NM201 = 2 retries");
+        commands.Should().HaveCount(3, "one XID command and NM201 = 2 retries; no second exchange");
         commands.Should().OnlyContain(f => f.IsCommand);
     }
 
