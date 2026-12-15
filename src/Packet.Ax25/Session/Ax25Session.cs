@@ -45,6 +45,7 @@ public sealed class Ax25Session
     // leave this queue alone.
     private readonly List<Ax25Event> heldInputs = new();
     private bool releasingHeldInputs;
+    private bool dispatchingHeldInput;
 
     // Early-inbound replay buffer. A consumer that wraps this session (the node's
     // Ax25NodeConnection) subscribes to DataLinkSignalEmitted, but for an OUTBOUND
@@ -81,6 +82,12 @@ public sealed class Ax25Session
     // only while it is still the last frame the peer sent. A byte-identical UA arriving next
     // is a second delivery of it, not the figure's unexpected UA. See IsRepeatedConnectUa.
     private byte[]? connectingUa;
+
+    // True while the connecting UA is still fresh (no peer frame has closed the window) and the
+    // link can leave Connected for AwaitingRelease directly from that connect, as a saved
+    // DL-DISCONNECT Request does (ax25spec#99; packet.net#1020): the window survives into
+    // AwaitingRelease so a duplicated connect UA cannot answer the DISC.
+    private bool connectingUaFreshForRelease;
 
     // Ax25Spec114UnexpectedUaIgnored (#874): the last UA dropped on the up link, kept until the peer shows
     // it carried on (an in-sequence I frame) or the link leaves the connected states. If the
@@ -602,7 +609,15 @@ public sealed class Ax25Session
 
                 var input = heldInputs[index];
                 heldInputs.RemoveAt(index);
-                DispatchEvent(input);
+                dispatchingHeldInput = true;
+                try
+                {
+                    DispatchEvent(input);
+                }
+                finally
+                {
+                    dispatchingHeldInput = false;
+                }
             }
         }
         finally
@@ -820,20 +835,23 @@ public sealed class Ax25Session
 
         if (evt is UaReceived repeat
             && Context.Quirks.Ax25Spec114RepeatedConnectUaIgnored
-            && string.Equals(CurrentState, "Connected", StringComparison.Ordinal)
+            && (string.Equals(CurrentState, "Connected", StringComparison.Ordinal)
+                || (string.Equals(CurrentState, "AwaitingRelease", StringComparison.Ordinal)
+                    && connectingUaFreshForRelease))
             && repeat.Frame.ToBytes().AsSpan().SequenceEqual(connecting))
         {
             return true;
         }
 
         connectingUa = null;
+        connectingUaFreshForRelease = false;
         return false;
     }
 
     /// <summary>
     /// Keep the UA that took a dial from AwaitingConnection or AwaitingV22Connection to
     /// Connected (for <see cref="IsRepeatedConnectUa"/>), and forget it once the link leaves
-    /// Connected by any route.
+    /// Connected, except through an immediate release from that connect (packet.net#1020).
     /// </summary>
     private void NoteConnectingUa(Ax25Event evt, string stateBefore)
     {
@@ -844,13 +862,25 @@ public sealed class Ax25Session
 
         if (!string.Equals(CurrentState, "Connected", StringComparison.Ordinal))
         {
-            connectingUa = null;
+            // A saved DL-DISCONNECT Request is released into Connected straight after the UA
+            // (packet.net#1018), so the release can follow the connect in the same dispatch.
+            // Keep the connecting window through that held release so a duplicated connect UA
+            // does not take figc4.3's F=1 UA arm as the DISC's answer (ax25spec#99; #1020).
+            if (!(string.Equals(CurrentState, "AwaitingRelease", StringComparison.Ordinal)
+                && string.Equals(stateBefore, "Connected", StringComparison.Ordinal)
+                && connectingUaFreshForRelease
+                && dispatchingHeldInput))
+            {
+                connectingUa = null;
+                connectingUaFreshForRelease = false;
+            }
         }
         else if (Context.Quirks.Ax25Spec114RepeatedConnectUaIgnored
             && evt is UaReceived connecting
             && stateBefore is "AwaitingConnection" or "AwaitingV22Connection")
         {
             connectingUa = connecting.Frame.ToBytes();
+            connectingUaFreshForRelease = true;
         }
     }
 

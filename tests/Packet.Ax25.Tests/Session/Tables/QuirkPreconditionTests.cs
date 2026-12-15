@@ -60,6 +60,8 @@ public sealed class QuirkPreconditionTests
                         Next: "AwaitingV22Connection", MustContain: A(Ax25ActionVerb.DLERRORIndicationK, Ax25ActionVerb.EstablishDataLink)),
                     new("Connected", SdlEvent.UAReceived, G((Ax25Guard.Version22, true)),
                         Next: "AwaitingConnection", MustContain: A(Ax25ActionVerb.DLERRORIndicationK, Ax25ActionVerb.EstablishDataLink)),
+                    new("AwaitingRelease", SdlEvent.UAReceived, G((Ax25Guard.FEq1, false)),
+                        Next: "Disconnected", MustContain: A(Ax25ActionVerb.DLDISCONNECTConfirm, Ax25ActionVerb.StopT1)),
                 ]),
             ["Ax25Spec114UnexpectedUaIgnored"] = new(
                 [

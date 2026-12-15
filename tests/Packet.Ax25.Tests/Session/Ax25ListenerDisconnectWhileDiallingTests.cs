@@ -28,7 +28,7 @@ public sealed class Ax25ListenerDisconnectWhileDiallingTests
             .Select(f => f!)
             .ToList();
 
-    private static async Task<(Ax25Listener Listener, LoopbackModem Modem, Task<Ax25Session> Dial, Ax25Session Session)>
+    private static async Task<(Ax25Listener Listener, LoopbackModem Modem, Task<Ax25Session> Dial, Ax25Session Session, FakeTimeProvider Time)>
         StartDialAsync(bool extended)
     {
         var time = new FakeTimeProvider();
@@ -44,7 +44,7 @@ public sealed class Ax25ListenerDisconnectWhileDiallingTests
         await modem.SentFrames.WaitForCountAsync(1, Budget);
         var session = listener.ActiveSessions.Should().ContainSingle().Subject;
         session.CurrentState.Should().Be(extended ? "AwaitingV22Connection" : "AwaitingConnection");
-        return (listener, modem, dial, session);
+        return (listener, modem, dial, session, time);
     }
 
     private static (ConcurrentQueue<DataLinkSignal> Signals, Task<string> Confirm) WatchSignals(Ax25Session session)
@@ -67,7 +67,7 @@ public sealed class Ax25ListenerDisconnectWhileDiallingTests
     [InlineData(true)]
     public async Task Disconnect_asked_for_while_dialling_is_acted_on_when_the_dial_succeeds(bool extended)
     {
-        var (listener, modem, dial, session) = await StartDialAsync(extended);
+        var (listener, modem, dial, session, time) = await StartDialAsync(extended);
         await using var _ = listener;
         var (signals, confirm) = WatchSignals(session);
 
@@ -95,8 +95,25 @@ public sealed class Ax25ListenerDisconnectWhileDiallingTests
         sent[^1].FrameType.Should().Be(Ax25FrameType.Disc);
         sent.Count(f => f.FrameType == Ax25FrameType.Disc).Should().Be(1);
 
-        // The peer answers the DISC: Disconnected, and layer 3 gets its disconnect confirm.
+        // The peer's UA to the DISC is byte-identical to the UA that connected the link, so
+        // the duplicate-UA window drops it (packet.net#1020) and the release stays waiting.
         modem.InjectInbound(Ax25Frame.Ua(Local, Peer, finalBit: true));
+        session.CurrentState.Should().Be("AwaitingRelease");
+
+        // T1 retries the DISC; the peer is by now Disconnected and answers it with DM(F=1).
+        var retried = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.TransitionFired += (_, t) =>
+        {
+            if (t.From == "AwaitingRelease" && t.Next == "AwaitingRelease")
+            {
+                retried.TrySetResult();
+            }
+        };
+        time.Advance(session.Context.T1V + TimeSpan.FromMilliseconds(50));
+        await retried.Task.WaitAsync(Budget);
+        Sent(modem).Count(f => f.FrameType == Ax25FrameType.Disc).Should().Be(2, "T1 retried the DISC");
+
+        modem.InjectInbound(Ax25Frame.Dm(Local, Peer, finalBit: true));
         var stateAtConfirm = await confirm.WaitAsync(Budget);
 
         stateAtConfirm.Should().Be("Disconnected");
@@ -109,7 +126,7 @@ public sealed class Ax25ListenerDisconnectWhileDiallingTests
     [InlineData(true)]
     public async Task Disconnect_asked_for_while_dialling_is_confirmed_from_Disconnected_when_the_dial_fails(bool extended)
     {
-        var (listener, modem, dial, session) = await StartDialAsync(extended);
+        var (listener, modem, dial, session, time) = await StartDialAsync(extended);
         await using var _ = listener;
         var (signals, confirm) = WatchSignals(session);
 
@@ -149,7 +166,7 @@ public sealed class Ax25ListenerDisconnectWhileDiallingTests
     [InlineData(true)]
     public async Task Disconnect_then_connect_while_dialling_comes_up_and_goes_straight_down(bool extended)
     {
-        var (listener, modem, dial, session) = await StartDialAsync(extended);
+        var (listener, modem, dial, session, time) = await StartDialAsync(extended);
         await using var _ = listener;
         var (signals, confirm) = WatchSignals(session);
 
@@ -174,7 +191,23 @@ public sealed class Ax25ListenerDisconnectWhileDiallingTests
         sent[0].FrameType.Should().Be(extended ? Ax25FrameType.Sabme : Ax25FrameType.Sabm);
         sent[^1].FrameType.Should().Be(Ax25FrameType.Disc);
 
+        // The UA to the DISC matches the connecting UA and is dropped (packet.net#1020), so
+        // T1 retries the DISC and the now-Disconnected peer answers that with DM(F=1).
         modem.InjectInbound(Ax25Frame.Ua(Local, Peer, finalBit: true));
+        session.CurrentState.Should().Be("AwaitingRelease");
+
+        var retried = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.TransitionFired += (_, t) =>
+        {
+            if (t.From == "AwaitingRelease" && t.Next == "AwaitingRelease")
+            {
+                retried.TrySetResult();
+            }
+        };
+        time.Advance(session.Context.T1V + TimeSpan.FromMilliseconds(50));
+        await retried.Task.WaitAsync(Budget);
+
+        modem.InjectInbound(Ax25Frame.Dm(Local, Peer, finalBit: true));
         await confirm.WaitAsync(Budget);
         session.CurrentState.Should().Be("Disconnected");
         signals.OfType<DataLinkDisconnectConfirm>().Should().ContainSingle();

@@ -160,8 +160,12 @@ public sealed record Ax25SessionQuirks
     /// When <c>true</c>, a UA received in the connected state is dropped if it is byte for
     /// byte the UA that took this link from AwaitingConnection or AwaitingV22Connection to
     /// Connected, and no other frame from the peer has arrived since. Any number of copies are
-    /// dropped. Anything else still runs the figure: a UA that differs (F=0, say), or one that
-    /// follows other traffic from the peer. Since #874 that is the narrow case only:
+    /// dropped. The same window survives a held release that comes straight from the connect (a
+    /// saved DL-DISCONNECT Request released into Connected and taking the link to Awaiting
+    /// Release in the same dispatch): a duplicated connect UA arriving there is dropped too,
+    /// rather than answering the DISC as figc4.3's F=1 UA arm does (packethacking/ax25spec#99,
+    /// packet.net#1020). Anything else still runs the figure: a UA that differs (F=0, say), or
+    /// one that follows other traffic from the peer. Since #874 that is the narrow case only:
     /// <see cref="Ax25Spec114UnexpectedUaIgnored"/>, on by default, drops every UA on an up link and watches
     /// for the peer's sequence restarting instead; this quirk is what is left with that one off.
     /// </para>
