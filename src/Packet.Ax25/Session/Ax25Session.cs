@@ -113,6 +113,22 @@ public sealed class Ax25Session
     internal IReadOnlyList<Ax25Event> HeldInputs => heldInputs;
 
     /// <summary>
+    /// True while any input is held by a save, read under the dispatch lock so a caller sees the
+    /// queue after the dispatch that filled or released it has finished. Used by the listener to
+    /// keep a new dial off a cached session that still owes another caller's held request.
+    /// </summary>
+    internal bool HasHeldInputs
+    {
+        get
+        {
+            lock (dispatchGate)
+            {
+                return heldInputs.Count > 0;
+            }
+        }
+    }
+
+    /// <summary>
     /// <see cref="CurrentState"/> as it stands once any dispatch in progress has finished,
     /// signals and deferred events included. <see cref="CurrentState"/> moves on before a
     /// transition's actions run, so a reader on another thread can see the next state while
