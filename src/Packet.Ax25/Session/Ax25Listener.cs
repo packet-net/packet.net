@@ -2414,7 +2414,14 @@ public sealed partial class Ax25Listener : IAsyncDisposable
                 // A request while the MDL is already negotiating is saved by figure C5.2, so it
                 // would start a second XID exchange when the first ends; the figure's own drop
                 // (no arm in Negotiating before saves) is kept by not posting it at all.
-                if (sig is MdlNegotiateRequestSignal && !ctx.ParametersNegotiated && !mdl.IsNegotiating)
+                // A held DL-DISCONNECT Request is released into Connected right after the
+                // connect transition; the link is about to go straight down, so do not open an
+                // XID exchange that would put an XID command before the DISC (packet.net#1019).
+                // Test the saved input by type, so a future save of another primitive does not
+                // silently suppress normal post-UA negotiation.
+                if (sig is MdlNegotiateRequestSignal && !ctx.ParametersNegotiated && !mdl.IsNegotiating
+                    && (sessionRef is null
+                        || !sessionRef.HeldInputs.Any(h => h is DlDisconnectRequest)))
                 {
                     mdl.Negotiate();
                 }
@@ -2464,6 +2471,21 @@ public sealed partial class Ax25Listener : IAsyncDisposable
         session.TransitionFired += (_, t) =>
             LogTransition(portName, ctx.Local.ToString(), ctx.Remote.ToString(),
                 t.On.ToString(), t.From, t.Next);
+
+        // A negotiation is only meaningful while the link is up. Stop the MDL only when the
+        // link actually goes down: from a connected state (or a waiting state after a connect)
+        // into Disconnected or AwaitingRelease. Resets into AwaitingConnection / AwaitingV22
+        // keep the outstanding exchange, since the reconnected UA arms may not raise a fresh
+        // MDL-NEGOTIATE, and transitions within Disconnected must leave a pre-connect probe
+        // alone (packet.net#1019).
+        session.TransitionFired += (_, t) =>
+        {
+            if ((t.From is "Connected" or "TimerRecovery" or "AwaitingConnection" or "AwaitingV22Connection")
+                && (t.Next is "Disconnected" or "AwaitingRelease"))
+            {
+                mdl.Stop();
+            }
+        };
 
         cachedRef = new CachedSession
         {

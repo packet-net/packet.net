@@ -80,11 +80,11 @@ public sealed class Ax25ListenerDisconnectWhileDiallingTests
         modem.InjectInbound(Ax25Frame.Ua(Local, Peer, finalBit: true));
 
         // The dial returns that the link came up, and the held request runs at once in Connected:
-        // DISC goes out and the session is in AwaitingRelease. A mod-128 link also opens its
-        // post-UA XID exchange on the way, so DISC is the last U frame after that.
+        // DISC goes out and the session is in AwaitingRelease. A mod-128 link skips the post-UA
+        // XID exchange because the held disconnect is about to take it down (packet.net#1019).
         var connected = await dial.WithTimeout(Budget);
         connected.Should().BeSameAs(session);
-        var expectedFrames = extended ? 3 : 2;
+        var expectedFrames = 2;
         await modem.SentFrames.WaitForCountAsync(expectedFrames, Budget);
         session.CurrentState.Should().Be("AwaitingRelease");
         session.HeldInputs.Should().BeEmpty("the held request was released in Connected");
@@ -167,7 +167,7 @@ public sealed class Ax25ListenerDisconnectWhileDiallingTests
 
         var connected = await dial.WithTimeout(Budget);
         connected.Should().BeSameAs(session);
-        var expectedFrames = extended ? 3 : 2;
+        var expectedFrames = 2;
         await modem.SentFrames.WaitForCountAsync(expectedFrames, Budget);
         session.CurrentState.Should().Be("AwaitingRelease");
         var sent = Sent(modem);
