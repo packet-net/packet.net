@@ -32,7 +32,7 @@ namespace Packet.Node.Core.Transports;
 /// A7). A read comes from the tuning's own copy of the last link state, never from the station,
 /// and a change is announced from the station's link-state event with the peer's callsign.</para>
 /// <para><b>Identity.</b> The station only listens until <see cref="SetIdentity"/> accepts a
-/// callsign; a send before that faults with the station's <c>NoIdentityException</c> and keys
+/// callsign; a send before that faults with the package's <c>OfdmFmNoIdentityException</c> and keys
 /// nothing. The callsign is the licence callsign, not an address, so the SSID is dropped by the
 /// caller. A callsign change is a different station, so the port is restarted.</para>
 /// <para><b>Identification.</b> In band only: the node does not send audible Morse, so the
@@ -47,7 +47,7 @@ namespace Packet.Node.Core.Transports;
 /// when a burst has finished. A wrapper that hid it would turn all of that off. The transport's one warning (a
 /// received burst the stack never finished with, released at its bound) is logged as one line.</para>
 /// <para><b>Threads.</b> The station raises its events on the receive thread inside its lock. The
-/// frame port and the AX.25 transport follow the pdn-soundmodem rule that a handler only copies
+/// frame port and the AX.25 transport follow the package's rule that a handler only copies
 /// what it was given and never calls the host; this class's handlers do the same.</para>
 /// </remarks>
 public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionTransport, ILinkAdvisor, ILinkRateSource
