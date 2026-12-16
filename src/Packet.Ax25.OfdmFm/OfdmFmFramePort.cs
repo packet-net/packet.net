@@ -1,0 +1,309 @@
+using Packet.ModemHost;
+
+namespace Packet.Ax25.OfdmFm;
+
+/// <summary>
+/// The AX.25 frame port of an OFDM-FM modem host: a whole AX.25 frame in, sent as a datagram of
+/// protocol 0x00 through an <see cref="IPacketModem"/>, and every received datagram of that
+/// protocol handed up as a received frame. A program makes one with <see cref="Attach"/>.
+/// </summary>
+/// <remarks>
+/// <para><b>Sending.</b> The link addresses come from the frame's header through <see cref="Ax25Hops"/>
+/// (the packet.net library reads the frame; nothing here looks inside it): the datagram goes to the
+/// next hop, as the station the frame is being transmitted as; a UI frame with no digipeater still
+/// to repeat it goes to everyone. Spelled as ASCII <c>CALL-SSID</c>, upper case, SSID 0 bare. An
+/// acknowledgement or response (RR, RNR, REJ, SREJ, UA, DM) is expedited, the rest ordinary, except
+/// that one is sent as ordinary while an ordinary frame to the same station is still waiting: the
+/// link needs its frames in order. No report is asked for: AX.25 acknowledges for itself. One tag
+/// per frame, from a counter; the task completes when the modem raises
+/// <see cref="IPacketModem.Transmitted"/> for it and faults when it raises
+/// <see cref="IPacketModem.Dropped"/>. A frame the modem refuses, or whose header does not read,
+/// faults the task and sends nothing. A send refused for want of a callsign faults with
+/// <see cref="OfdmFmNoIdentityException"/>.</para>
+/// <para><b>Threads.</b> The modem may raise its events on its own thread inside its lock. The
+/// handlers here only complete tasks (with continuations run asynchronously, so no caller's code
+/// runs there) or raise <see cref="FrameReceived"/> with a copy of a received frame; they never
+/// call the modem. A <see cref="FrameReceived"/> handler runs inside the modem's handler and must
+/// return promptly and not call the modem.</para>
+/// </remarks>
+public sealed class OfdmFmFramePort : IDisposable
+{
+    private readonly IPacketModem _modem;
+    private readonly Lock _gate = new();
+    private readonly Dictionary<long, TaskCompletionSource<TransmittedEvent?>> _outstanding = [];
+    private readonly Dictionary<long, LinkAddress> _ordinaryTo = [];
+    private readonly Dictionary<LinkAddress, int> _ordinaryAhead = [];
+    private readonly Action<ReceivedEvent> _onReceived;
+    private readonly Action<TransmittedEvent> _onTransmitted;
+    private readonly Action<DroppedEvent> _onDropped;
+    private long _nextTag;
+    private long _nonAx25;
+    private string? _callsign;
+    private bool _disposed;
+
+    private OfdmFmFramePort(IPacketModem modem)
+    {
+        _modem = modem;
+        _onReceived = OnReceived;
+        _onTransmitted = OnTransmitted;
+        _onDropped = OnDropped;
+    }
+
+    /// <summary>
+    /// Makes a port over <paramref name="modem"/>. The caller disposes the port before the modem.
+    /// </summary>
+    public static OfdmFmFramePort Attach(IPacketModem modem)
+    {
+        ArgumentNullException.ThrowIfNull(modem);
+        var port = new OfdmFmFramePort(modem);
+        modem.Received += port._onReceived;
+        modem.Transmitted += port._onTransmitted;
+        modem.Dropped += port._onDropped;
+        return port;
+    }
+
+    /// <summary>Datagrams heard whose protocol byte is not 0x00 (a whole AX.25 frame). They are not delivered as frames.</summary>
+    public long NonAx25Datagrams => Interlocked.Read(ref _nonAx25);
+
+    /// <summary>Raised after <see cref="NonAx25Datagrams"/> has moved, on the thread that heard it.</summary>
+    public event Action? NonAx25Counted;
+
+    /// <summary>Raised for every received datagram of protocol 0x00 (a whole AX.25 frame) with a copy of its bytes, on the thread that heard it inside the modem's handler.</summary>
+    public event Action<byte[]>? FrameReceived;
+
+    /// <summary>The callsign this port last set through <see cref="SetIdentity"/>, or null if it has set none. A refusal naming the callsign the station already transmits as reads this because <see cref="IPacketModem"/> has no callsign getter.</summary>
+    public string? Callsign
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _callsign;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Gives <paramref name="callsign"/> to the modem through <see cref="IPacketModem.SetIdentity"/>
+    /// and keeps it as <see cref="Callsign"/> when accepted.
+    /// </summary>
+    public IdentityResult SetIdentity(string callsign)
+    {
+        IdentityResult result = _modem.SetIdentity(callsign);
+        if (result == IdentityResult.Accepted)
+        {
+            lock (_gate)
+            {
+                _callsign = callsign;
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>How many frames accepted as ordinary, an acknowledgement held to the order of its station's frames among them, have not yet been reported transmitted or dropped.</summary>
+    public int OrdinaryWaiting
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _ordinaryTo.Count;
+            }
+        }
+    }
+
+    /// <summary>How many frames have been accepted by the modem and not yet reported transmitted or dropped.</summary>
+    public int Outstanding
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _outstanding.Count;
+            }
+        }
+    }
+
+    /// <summary>The choice of link addresses and urgency for a frame, or null when its header does not read. The first element is where the datagram goes, the second who it is from.</summary>
+    public static (LinkAddress To, LinkAddress From, SendPriority Priority)? Plan(byte[] frame)
+    {
+        if (Ax25Hops.NextHop(frame) is not { } nextHop || Ax25Hops.HeardStation(frame) is not { } from)
+        {
+            return null;
+        }
+
+        LinkAddress to = Ax25Hops.IsUiWithNoDigipeaterPending(frame) ? LinkAddress.Everyone : LinkAddress.FromAscii(nextHop);
+        return (to, LinkAddress.FromAscii(from), Ax25Hops.IsExpedited(frame) ? SendPriority.Expedited : SendPriority.Ordinary);
+    }
+
+    /// <summary>Sends a whole AX.25 frame as a datagram of protocol 0x00. The task's result is the modem's report of the transmission (its upper reply wait among it).</summary>
+    public Task<TransmittedEvent?> TransmitReporting(byte[] frame)
+    {
+        ArgumentNullException.ThrowIfNull(frame);
+
+        if (Plan(frame) is not { } plan)
+        {
+            return Task.FromException<TransmittedEvent?>(new InvalidOperationException("frame addresses unreadable, not sent"));
+        }
+
+        var done = new TaskCompletionSource<TransmittedEvent?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        long tag = Interlocked.Increment(ref _nextTag);
+        SendPriority priority = plan.Priority;
+
+        // Registered before the call: the modem may report the datagram's fate as soon as it has released its lock.
+        lock (_gate)
+        {
+            if (_disposed)
+            {
+                return Task.FromException<TransmittedEvent?>(new InvalidOperationException("frame port closed"));
+            }
+
+            _outstanding.Add(tag, done);
+
+            // AX.25 relies on frames arriving in the order they were sent. The modem sends an expedited datagram ahead of ordinary ones, so an acknowledgement sent after an I frame that is still queued
+            // for the same station would arrive first, with an N(R) that the I frame then appears to take back: the receiver resets the link. An acknowledgement goes first only when nothing ordinary is ahead of it.
+            if (priority == SendPriority.Expedited && _ordinaryAhead.TryGetValue(plan.To, out int ahead) && ahead > 0)
+            {
+                priority = SendPriority.Ordinary;
+            }
+
+            if (priority == SendPriority.Ordinary)
+            {
+                _ordinaryTo[tag] = plan.To;
+                _ordinaryAhead[plan.To] = _ordinaryAhead.GetValueOrDefault(plan.To) + 1;
+            }
+        }
+
+        SendResult result;
+        try
+        {
+            result = _modem.Send(frame, plan.To, plan.From, LinkProtocol.Ax25Frame, new HostTag(tag), reportWanted: false, priority);
+        }
+        catch
+        {
+            Forget(tag);
+            throw;
+        }
+
+        if (result != SendResult.Accepted)
+        {
+            Forget(tag);
+            if (result == SendResult.NoIdentity)
+            {
+                return Task.FromException<TransmittedEvent?>(new OfdmFmNoIdentityException(Refusal(result, plan.To)));
+            }
+
+            return Task.FromException<TransmittedEvent?>(new InvalidOperationException(Refusal(result, plan.To)));
+        }
+
+        return done.Task;
+    }
+
+    private string Refusal(SendResult result, LinkAddress to) => result switch
+    {
+        SendResult.NoIdentity => "no callsign set, not sent",
+        SendResult.QueueFull => $"queue to {Name(to)} full, not sent",
+        SendResult.TooLarge => $"frame too large for one burst to {Name(to)} now{RoomNote(to)}, not sent",
+        _ => $"refused ({result}), not sent",
+    };
+
+    private string RoomNote(LinkAddress to)
+    {
+        foreach (LinkStateEvent state in _modem.Snapshot())
+        {
+            if (state.Address.Equals(to))
+            {
+                return $" ({state.DatagramRoom} bytes room)";
+            }
+        }
+
+        return string.Empty;
+    }
+
+    private static string Name(LinkAddress address) => address.IsEveryone ? "everyone" : System.Text.Encoding.ASCII.GetString(address.Bytes);
+
+    private void Forget(long tag)
+    {
+        lock (_gate)
+        {
+            _outstanding.Remove(tag);
+            ReleaseOrdinary(tag);
+        }
+    }
+
+    private TaskCompletionSource<TransmittedEvent?>? Take(long tag)
+    {
+        lock (_gate)
+        {
+            ReleaseOrdinary(tag);
+            return _outstanding.Remove(tag, out TaskCompletionSource<TransmittedEvent?>? done) ? done : null;
+        }
+    }
+
+    /// <summary>Under the gate: an ordinary frame is no longer ahead of the acknowledgements that follow it.</summary>
+    private void ReleaseOrdinary(long tag)
+    {
+        if (_ordinaryTo.Remove(tag, out LinkAddress to) && _ordinaryAhead.TryGetValue(to, out int count))
+        {
+            if (count <= 1)
+            {
+                _ordinaryAhead.Remove(to);
+            }
+            else
+            {
+                _ordinaryAhead[to] = count - 1;
+            }
+        }
+    }
+
+    // The three handlers run on the modem's thread inside its lock: no modem calls, no caller's code except async continuations or the FrameReceived event in the modem's own Received handler.
+    private void OnTransmitted(TransmittedEvent e) => Take(e.Tag.Value)?.TrySetResult(e);
+
+    private void OnDropped(DroppedEvent e) => Take(e.Tag.Value)?.TrySetException(new InvalidOperationException(e.Reason switch
+    {
+        DropReason.Cancelled => "frame cancelled before it was sent",
+        DropReason.Expired => "frame expired in the queue",
+        DropReason.NoLongerFits => "frame no longer fits one burst at the link's present format",
+        _ => $"frame dropped ({e.Reason})",
+    }));
+
+    private void OnReceived(ReceivedEvent e)
+    {
+        if (e.Protocol != LinkProtocol.Ax25Frame)
+        {
+            Interlocked.Increment(ref _nonAx25);
+            NonAx25Counted?.Invoke();
+            return;
+        }
+
+        FrameReceived?.Invoke(e.Datagram.ToArray());
+    }
+
+    /// <summary>Stops listening to the modem and faults every frame still waiting to go. Safe to call twice.</summary>
+    public void Dispose()
+    {
+        TaskCompletionSource<TransmittedEvent?>[] pending;
+        lock (_gate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            pending = [.. _outstanding.Values];
+            _outstanding.Clear();
+            _ordinaryTo.Clear();
+            _ordinaryAhead.Clear();
+        }
+
+        _modem.Received -= _onReceived;
+        _modem.Transmitted -= _onTransmitted;
+        _modem.Dropped -= _onDropped;
+        foreach (TaskCompletionSource<TransmittedEvent?> done in pending)
+        {
+            done.TrySetException(new InvalidOperationException("frame port closed"));
+        }
+    }
+}
