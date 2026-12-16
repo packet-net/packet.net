@@ -20,7 +20,6 @@ public class FakePacketModemTests
             CancelAnswer = 2,
         };
         var tag = new HostTag(7);
-        var transmitted = new TransmittedEvent(tag, Destination, 3, 2, 2400, 0.5, 10, 0.2, 0.4);
 
         modem.NowSeconds.Should().Be(12.5);
         modem.SetIdentity("M0LTE-1").Should().Be(IdentityResult.Different);
@@ -122,6 +121,7 @@ public class FakePacketModemTests
         modem.SnapshotResult.Should().BeEmpty();
         modem.SnapshotResult = [linkState];
         modem.Snapshot().Should().Equal(linkState);
+        modem.SnapshotCalls.Should().Be(1);
     }
 
     [Fact]

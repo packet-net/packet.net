@@ -148,7 +148,14 @@ public sealed class FakePacketModem : IPacketModem
         return result;
     }
 
-    public IReadOnlyList<LinkStateEvent> Snapshot() => SnapshotResult;
+    /// <summary>How many times <see cref="Snapshot"/> has been called.</summary>
+    public int SnapshotCalls { get; private set; }
+
+    public IReadOnlyList<LinkStateEvent> Snapshot()
+    {
+        SnapshotCalls++;
+        return SnapshotResult;
+    }
 
     public void RaiseReceived(ReceivedEvent e) => Received?.Invoke(e);
 

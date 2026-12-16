@@ -13,6 +13,7 @@ The [developer guide](../guide/index.md) walks this surface from a raw frame dum
 | `src/Packet.Ax25/` | AX.25 v2.2 frame codec + connected-mode session machine + `Ax25Listener` | [`Packet.Ax25`](https://www.nuget.org/packages/Packet.Ax25) |
 | `src/Packet.Ax25.Radio/` | AX.25 adapters over a radio control channel: `RssiTaggingTransport` (per-frame RSSI/SNR/airtime), `RadioCarrierSense` (hardware DCD into the CSMA gate) | [`Packet.Ax25.Radio`](https://www.nuget.org/packages/Packet.Ax25.Radio) |
 | `src/Packet.Ax25.Radio.Tait/` | `TaitTransparentTransport` - AX.25 over a Tait radio's own Transparent-mode FFSK modem, no external TNC | [`Packet.Ax25.Radio.Tait`](https://www.nuget.org/packages/Packet.Ax25.Radio.Tait) |
+| `src/Packet.Ax25.OfdmFm/` | AX.25 over an `IPacketModem` (Packet.ModemHost): the frame-to-datagram port, the transport and the link tuning for the OFDM-FM modem | [`Packet.Ax25.OfdmFm`](https://www.nuget.org/packages/Packet.Ax25.OfdmFm) |
 | `src/Packet.NetRom/` | NET/ROM L3 routing + L4 circuits + INP3 time-routing | [`Packet.NetRom`](https://www.nuget.org/packages/Packet.NetRom) |
 | `src/Packet.Kiss/` | KISS framing, ACKMODE, multi-drop, TCP transport (`KissFrame`, `KissTcpClient`) | [`Packet.Kiss`](https://www.nuget.org/packages/Packet.Kiss) |
 | `src/Packet.Agw/` | AGW (AGWPE / SV2AGW) client | [`Packet.Agw`](https://www.nuget.org/packages/Packet.Agw) |
