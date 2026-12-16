@@ -1458,6 +1458,13 @@ Most recent first. Format:
 What changed, why, where to look for details.
 ```
 
+### 2026-12-16 - The node uses Packet.Ax25.OfdmFm and pdn-soundmodem 0.118.0 (epic #1032, slices 15 and 16)
+
+The node's ofdm-fm port now builds the frame port, AX.25 transport and link tuning from `Packet.Ax25.OfdmFm` over the station host (an `IPacketModem`), in the same order as before: host, tuning, port, transport. The node no longer puts a port on the `SoundModemChannel`. NET/ROM's circuit timer calls `M0LTE.OfdmFm.Hosting.LinkTuner.Timer` with `OfdmFmLinkTuning.FrameBytes`, and `OfdmFmLinkSettings.Paclen` is `OfdmFmLinkTuning.Paclen`. `OfdmFmLinkMonitor` (with the deferred retune of #1009) and the stack's link-advisor handling are unchanged, as is every log line.
+- pdn-soundmodem 0.116.0 -> 0.118.0 (#1048); the M0LTE.OfdmFm 0.8.0 pin is no longer scoped by project name, so every project takes one version. `Packet.ModemHost` is a global using in the node and its tests.
+- New test: the tuning subscribes to the host's Transmitted event before the frame port.
+- No change to frames, timers, config or on-air behaviour is intended. The older entries below that name pdn-soundmodem as the home of these types are left as they were written.
+
 ### 2026-12-16 - Packet.Ax25.OfdmFm: the OFDM-FM AX.25 pieces move into packet.net (epic #1032)
 
 The AX.25-specific OFDM-FM code moves out of pdn-soundmodem into a new library package here, `Packet.Ax25.OfdmFm` (#1041 project, Ax25Hops and a fake modem; #1042 the frame-to-datagram port; #1043 the transport; #1045 the link tuning). It talks to the modem only through `IPacketModem` from the new modem-neutral package Packet.ModemHost (packet-net/modem-host), which is meant to replace KISS as the way a host talks to a modem; the link tuner's arithmetic lives in M0LTE.OfdmFm (`M0LTE.OfdmFm.Hosting.LinkTuner`, 0.8.0). pdn-soundmodem keeps audio, PTT, the modem host, the daemon and KISS, and its daemon's KISS port becomes a wrapper over the shared frame port.

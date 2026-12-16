@@ -2,10 +2,13 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using Microsoft.Extensions.Logging;
 using M0LTE.OfdmFm;
+using Packet.Ax25.OfdmFm;
 using Packet.Ax25.Session;
 using Packet.Node.Core.Api;
 using Packet.SoundModem.Modems.OfdmFmStation;
-using FmTuning = Packet.SoundModem.Modems.OfdmFmStation.Tuning;
+using OfdmFmLinkTuning = Packet.Ax25.OfdmFm.OfdmFmLinkTuning;
+using T1ExpiryFacts = Packet.Ax25.OfdmFm.T1ExpiryFacts;
+using FmTuning = M0LTE.OfdmFm.Hosting.Tuning;
 
 namespace Packet.Node.Core.Hosting;
 

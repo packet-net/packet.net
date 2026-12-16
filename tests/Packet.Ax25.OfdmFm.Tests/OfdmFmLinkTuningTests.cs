@@ -352,6 +352,55 @@ public class OfdmFmLinkTuningTests
         }
     }
 
+    [Fact]
+    public async Task A_link_state_with_a_longer_T1_after_a_shorter_burst_timer_takes_the_longer_figure()
+    {
+        var modem = new FakePacketModem();
+        using var tuning = new OfdmFmLinkTuning(modem);
+        Ax25Session? session = null;
+        using var dialStop = new CancellationTokenSource();
+        await using var listener = new Ax25Listener(new SilentTransport(), new Ax25ListenerOptions
+        {
+            MyCall = Callsign.Parse("G4ABC"),
+            N2 = 1,
+            T1V = LinkTuner.FirstContactT1,
+            PreConnectXidNegotiatesSrej = false,
+            ConfigureSession = built =>
+            {
+                session = built;
+                tuning.Attach(built);
+            },
+        }, new FakeTimeProvider());
+        await listener.StartAsync();
+        Task<Ax25Session> dial = listener.ConnectAsync(Callsign.Parse("M0XYZ-1"), Callsign.Parse("G4ABC-1"), extended: true, preConnectXidNegotiatesSrej: false, dialStop.Token);
+        session.Should().NotBeNull("the link was made and attached");
+
+        // A fast link and a burst with a short reply wait: the burst's figure sets the timer.
+        modem.RaiseLinkState(Known(backRate: 30_000, replyWait: 0.5));
+        modem.RaiseTransmitted(new TransmittedEvent(new HostTag(1), Peer, 1, 3, 1200, 1.7, 30, 1.6, 0.2));
+        TimeSpan perBurst = LinkTuner.Timer(0.2, 30_000, OfdmFmLinkTuning.FrameBytes);
+        session!.Context.T1V.Should().Be(perBurst);
+
+        // A slower state needs a longer timer than the burst's: the per-burst figure only ever
+        // holds a timer up, so the longer one is taken.
+        LinkStateEvent slow = Known(backRate: 900, replyWait: 6.0);
+        LinkTuner.Compute(slow, OfdmFmLinkTuning.FrameBytes).T1V.Should().BeGreaterThan(perBurst);
+        modem.RaiseLinkState(slow);
+        session.Context.T1V.Should().Be(LinkTuner.Compute(slow, OfdmFmLinkTuning.FrameBytes).T1V);
+
+        await dialStop.CancelAsync();
+        try
+        {
+            await dial;
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private static LinkStateEvent Known(double backRate, double replyWait) =>
+        new(Peer, true, 3, 1200.0, backRate, 200, LinkKnowledge.Report, 1.0, false, 4000, replyWait, replyWait, LinkPathState.Up);
+
     private static LinkStateEvent State(int burstRoom, double replyWaitUpper = 1.2) =>
         new(Peer, true, 3, 1200.0, 900.0, 200, default, 1.0, false, burstRoom, 0.9, replyWaitUpper, LinkPathState.Up);
 

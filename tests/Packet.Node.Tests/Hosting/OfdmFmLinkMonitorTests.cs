@@ -11,7 +11,8 @@ using Packet.Node.Core.Hosting;
 using Packet.Node.Tests.Support;
 using Packet.SoundModem.Channel;
 using Packet.SoundModem.Modems.OfdmFmStation;
-using FmTuning = Packet.SoundModem.Modems.OfdmFmStation.Tuning;
+using OfdmFmLinkTuning = Packet.Ax25.OfdmFm.OfdmFmLinkTuning;
+using FmTuning = M0LTE.OfdmFm.Hosting.Tuning;
 using LinkPathState = Packet.ModemHost.LinkPathState;
 
 namespace Packet.Node.Tests.Hosting;
@@ -53,35 +54,35 @@ public sealed class OfdmFmLinkMonitorTests
         Ax25Session session = await rig.CallInAsync(Node);
 
         session.Context.K.Should().Be(1, "a fresh link starts at the fixed set's window");
-        session.Context.T1V.Should().Be(LinkTuner.FirstContactT1);
+        session.Context.T1V.Should().Be(M0LTE.OfdmFm.Hosting.LinkTuner.FirstContactT1);
 
-        // The modem learns the peer: window and timer follow LinkTuner.Compute exactly.
+        // The modem learns the peer: window and timer follow M0LTE.OfdmFm.Hosting.LinkTuner.Compute exactly.
         LinkStateEvent known = State(burstRoom: 4000, outRate: 1200, backRate: 900, replyWait: 2.0);
         RaiseLinkState(rig.Tuning, known);
-        FmTuning computed = LinkTuner.Compute(known);
+        FmTuning computed = M0LTE.OfdmFm.Hosting.LinkTuner.Compute(known, OfdmFmLinkTuning.FrameBytes);
         computed.K.Should().BeGreaterThan(1, "the state is past first contact, so the test can tell the tunings apart");
         session.Context.K.Should().Be(computed.K);
         session.Context.T1V.Should().Be(computed.T1V);
 
         // A burst goes: its own upper reply wait sets the timer for the turn.
         RaiseTransmitted(rig.Tuning, Burst(replyWaitUpper: 6.0));
-        TimeSpan perBurst = LinkTuner.Timer(6.0, 900);
+        TimeSpan perBurst = M0LTE.OfdmFm.Hosting.LinkTuner.Timer(6.0, 900, OfdmFmLinkTuning.FrameBytes);
         session.Context.T1V.Should().Be(perBurst);
 
         // The next link state would be shorter on its own; it must not cut the timer of the
         // burst that has just gone. The window does follow it.
         LinkStateEvent narrow = State(burstRoom: 1000, outRate: 1200, backRate: 30_000, replyWait: 0.5, path: LinkPathState.BeingQueried);
-        LinkTuner.Compute(narrow).T1V.Should().BeLessThan(perBurst);
+        M0LTE.OfdmFm.Hosting.LinkTuner.Compute(narrow, OfdmFmLinkTuning.FrameBytes).T1V.Should().BeLessThan(perBurst);
         RaiseLinkState(rig.Tuning, narrow);
-        session.Context.K.Should().Be(LinkTuner.Compute(narrow).K);
+        session.Context.K.Should().Be(M0LTE.OfdmFm.Hosting.LinkTuner.Compute(narrow, OfdmFmLinkTuning.FrameBytes).K);
         session.Context.T1V.Should().Be(perBurst, "a link-state update never shortens a just-sent burst's T1");
 
         // The next burst's own figure replaces it.
         RaiseTransmitted(rig.Tuning, Burst(replyWaitUpper: 0.2));
-        session.Context.T1V.Should().Be(LinkTuner.Timer(0.2, 30_000));
+        session.Context.T1V.Should().Be(M0LTE.OfdmFm.Hosting.LinkTuner.Timer(0.2, 30_000, OfdmFmLinkTuning.FrameBytes));
 
         // The status row carries the modem's figures and what the tuner last applied.
-        FmTuning applied = LinkTuner.Compute(narrow);
+        FmTuning applied = M0LTE.OfdmFm.Hosting.LinkTuner.Compute(narrow, OfdmFmLinkTuning.FrameBytes);
         OfdmFmLinkStatus row = rig.Monitor.Links().Should().ContainSingle().Subject;
         row.Local.Should().Be(Node.ToString());
         row.Remote.Should().Be(Peer.ToString());
@@ -93,6 +94,28 @@ public sealed class OfdmFmLinkMonitorTests
     }
 
     [Fact]
+    public async Task A_link_state_with_a_longer_T1_after_a_shorter_burst_timer_takes_the_longer_figure()
+    {
+        var clock = new FakeTimeProvider();
+        await using var rig = new Rig(clock);
+        await rig.StartAsync();
+        Ax25Session session = await rig.CallInAsync(Node);
+
+        // A fast link and a burst with a short reply wait: the burst's figure sets the timer.
+        RaiseLinkState(rig.Tuning, State(burstRoom: 4000, outRate: 1200, backRate: 30_000, replyWait: 0.5));
+        RaiseTransmitted(rig.Tuning, Burst(replyWaitUpper: 0.2));
+        TimeSpan perBurst = M0LTE.OfdmFm.Hosting.LinkTuner.Timer(0.2, 30_000, OfdmFmLinkTuning.FrameBytes);
+        session.Context.T1V.Should().Be(perBurst);
+
+        // A slower state needs a longer timer than the burst's: the per-burst figure only ever
+        // holds a timer up, so the longer one is taken.
+        LinkStateEvent slow = State(burstRoom: 4000, outRate: 1200, backRate: 900, replyWait: 6.0);
+        M0LTE.OfdmFm.Hosting.LinkTuner.Compute(slow, OfdmFmLinkTuning.FrameBytes).T1V.Should().BeGreaterThan(perBurst);
+        RaiseLinkState(rig.Tuning, slow);
+        session.Context.T1V.Should().Be(M0LTE.OfdmFm.Hosting.LinkTuner.Compute(slow, OfdmFmLinkTuning.FrameBytes).T1V);
+    }
+
+    [Fact]
     public async Task An_inbound_link_whose_peer_is_already_known_starts_on_the_learned_T1_not_first_contact()
     {
         var clock = new FakeTimeProvider();
@@ -100,8 +123,8 @@ public sealed class OfdmFmLinkMonitorTests
         await rig.StartAsync();
         LinkStateEvent known = State(burstRoom: 4000, outRate: 1200, backRate: 900, replyWait: 2.0);
         RaiseLinkState(rig.Tuning, known);
-        FmTuning computed = LinkTuner.Compute(known);
-        computed.T1V.Should().NotBe(LinkTuner.FirstContactT1, "the test can tell the tunings apart");
+        FmTuning computed = M0LTE.OfdmFm.Hosting.LinkTuner.Compute(known, OfdmFmLinkTuning.FrameBytes);
+        computed.T1V.Should().NotBe(M0LTE.OfdmFm.Hosting.LinkTuner.FirstContactT1, "the test can tell the tunings apart");
 
         Ax25Session session = await rig.CallInAsync(Node);
 
@@ -118,8 +141,8 @@ public sealed class OfdmFmLinkMonitorTests
         await rig.StartAsync();
         LinkStateEvent first = State(burstRoom: 4000, outRate: 1200, backRate: 900, replyWait: 2.0);
         LinkStateEvent latest = State(burstRoom: 2000, outRate: 1200, backRate: 900, replyWait: 3.0);
-        FmTuning latestTuning = LinkTuner.Compute(latest);
-        latestTuning.K.Should().NotBe(LinkTuner.Compute(first).K, "the test can tell the two states apart");
+        FmTuning latestTuning = M0LTE.OfdmFm.Hosting.LinkTuner.Compute(latest, OfdmFmLinkTuning.FrameBytes);
+        latestTuning.K.Should().NotBe(M0LTE.OfdmFm.Hosting.LinkTuner.Compute(first, OfdmFmLinkTuning.FrameBytes).K, "the test can tell the two states apart");
 
         // Raised on the stack's thread at the connect signal, before the chain's own T1V and SRT
         // assignments: the window the report used to fall into.
@@ -135,7 +158,7 @@ public sealed class OfdmFmLinkMonitorTests
 
         // A burst that goes in the same window keeps its own, longer timer.
         rig.DuringConnectSignal = () => RaiseTransmitted(rig.Tuning, Burst(replyWaitUpper: 6.0));
-        TimeSpan perBurst = LinkTuner.Timer(6.0, 900);
+        TimeSpan perBurst = M0LTE.OfdmFm.Hosting.LinkTuner.Timer(6.0, 900, OfdmFmLinkTuning.FrameBytes);
         perBurst.Should().BeGreaterThan(latestTuning.T1V);
         Ax25Session second = await rig.CallInAsync(Alias);
         second.Context.T1V.Should().Be(perBurst);
@@ -150,7 +173,7 @@ public sealed class OfdmFmLinkMonitorTests
         await rig.StartAsync();
         LinkStateEvent known = State(burstRoom: 4000, outRate: 1200, backRate: 900, replyWait: 2.0);
         RaiseLinkState(rig.Tuning, known);
-        FmTuning computed = LinkTuner.Compute(known);
+        FmTuning computed = M0LTE.OfdmFm.Hosting.LinkTuner.Compute(known, OfdmFmLinkTuning.FrameBytes);
 
         using var stop = new CancellationTokenSource();
         Task<Ax25Session> dial = rig.DialAsync(Peer, stop.Token);
@@ -171,7 +194,7 @@ public sealed class OfdmFmLinkMonitorTests
         await rig.StartAsync();
         LinkStateEvent known = State(burstRoom: 4000, outRate: 1200, backRate: 900, replyWait: 2.0);
         RaiseLinkState(rig.Tuning, known);
-        FmTuning computed = LinkTuner.Compute(known);
+        FmTuning computed = M0LTE.OfdmFm.Hosting.LinkTuner.Compute(known, OfdmFmLinkTuning.FrameBytes);
 
         using var stop = new CancellationTokenSource();
         Task<Ax25Session> dial = rig.DialAsync(Peer, stop.Token);
@@ -196,7 +219,7 @@ public sealed class OfdmFmLinkMonitorTests
         await rig.StartAsync();
         LinkStateEvent known = State(burstRoom: 4000, outRate: 1200, backRate: 900, replyWait: 2.0);
         RaiseLinkState(rig.Tuning, known);
-        FmTuning computed = LinkTuner.Compute(known);
+        FmTuning computed = M0LTE.OfdmFm.Hosting.LinkTuner.Compute(known, OfdmFmLinkTuning.FrameBytes);
 
         Ax25Session session = await rig.CallInAsync(Node);
         session.CurrentState.Should().Be("Connected");
@@ -282,8 +305,8 @@ public sealed class OfdmFmLinkMonitorTests
 
         rig.Tuning.Apply(first, State(burstRoom: 1000));
         rig.Tuning.Apply(second, State(burstRoom: 3000));
-        first.Context.K.Should().Be(LinkTuner.Compute(State(burstRoom: 1000)).K);
-        second.Context.K.Should().Be(LinkTuner.Compute(State(burstRoom: 3000)).K);
+        first.Context.K.Should().Be(M0LTE.OfdmFm.Hosting.LinkTuner.Compute(State(burstRoom: 1000), OfdmFmLinkTuning.FrameBytes).K);
+        second.Context.K.Should().Be(M0LTE.OfdmFm.Hosting.LinkTuner.Compute(State(burstRoom: 3000), OfdmFmLinkTuning.FrameBytes).K);
         first.Context.K.Should().NotBe(second.Context.K);
         rig.Tuning.TuningFor(Node.ToString(), Peer.ToString()).Should().NotBeNull();
         rig.Tuning.TuningFor(Alias.ToString(), Peer.ToString()).Should().NotBeNull();
@@ -321,13 +344,13 @@ public sealed class OfdmFmLinkMonitorTests
 
         LinkStateEvent known = State(burstRoom: 2000, replyWait: 0.5);
         RaiseLinkState(rig.Tuning, known);
-        session.Context.T1V.Should().Be(LinkTuner.Compute(known).T1V);
+        session.Context.T1V.Should().Be(M0LTE.OfdmFm.Hosting.LinkTuner.Compute(known, OfdmFmLinkTuning.FrameBytes).T1V);
 
         // An I-frame goes and nothing answers: T1 runs out on the fake clock.
         int sentBefore = rig.NodeWire.Sent;
         session.PostEvent(new DlDataRequest("hello"u8.ToArray()));
         await Wait.ForAsync(() => rig.NodeWire.Sent > sentBefore, "the frame is sent");
-        clock.Advance(LinkTuner.Compute(known).T1V + TimeSpan.FromSeconds(1));
+        clock.Advance(M0LTE.OfdmFm.Hosting.LinkTuner.Compute(known, OfdmFmLinkTuning.FrameBytes).T1V + TimeSpan.FromSeconds(1));
 
         await Wait.ForAsync(
             () => rig.Lines.Any(line => line.Contains("T1 expiry", StringComparison.Ordinal)),
@@ -469,7 +492,7 @@ public sealed class OfdmFmLinkMonitorTests
             _listener = new Ax25Listener(NodeWire, new Ax25ListenerOptions
             {
                 MyCall = Node,
-                T1V = t1 ?? LinkTuner.FirstContactT1,
+                T1V = t1 ?? M0LTE.OfdmFm.Hosting.LinkTuner.FirstContactT1,
                 T2 = TimeSpan.FromSeconds(1),
                 T3 = TimeSpan.FromSeconds(120),
                 N2 = n2,

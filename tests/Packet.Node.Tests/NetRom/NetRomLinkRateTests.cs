@@ -12,7 +12,7 @@ using Packet.Node.Core.Configuration;
 using Packet.Node.Core.NetRom;
 using Packet.Node.Core.Transports;
 using Packet.Node.Tests.Support;
-using Packet.SoundModem.Modems.OfdmFmStation;
+using Packet.Ax25.OfdmFm;
 
 namespace Packet.Node.Tests.NetRom;
 
@@ -221,7 +221,7 @@ public sealed class NetRomLinkRateTests
 
         NetRomCircuit circuit = rig.ConnectInbound(Neighbour, Vhf, Neighbour);
 
-        TimeSpan t1 = LinkTuner.Timer(ReplyWait, rate);
+        TimeSpan t1 = M0LTE.OfdmFm.Hosting.LinkTuner.Timer(ReplyWait, rate, OfdmFmLinkTuning.FrameBytes);
         t1.Should().BeGreaterThan(TimeSpan.FromSeconds(5),
             "the fixed level 4 timeout is the figure this test has to beat");
         circuit.RetransmitTimeout.Should().Be(t1, "the first hop's T1 holds the level 4 timer up");
@@ -253,7 +253,7 @@ public sealed class NetRomLinkRateTests
         NetRomCircuit circuit = rig.ConnectInbound(Far, Vhf, Neighbour);
 
         circuit.RemoteNode.Should().Be(Far, "the circuit ends at the far node");
-        TimeSpan t1 = LinkTuner.Timer(ReplyWait, 250);
+        TimeSpan t1 = M0LTE.OfdmFm.Hosting.LinkTuner.Timer(ReplyWait, 250, OfdmFmLinkTuning.FrameBytes);
         circuit.RetransmitTimeout.Should().Be(t1,
             "the timer follows the neighbour the Connect Request arrived from, not the far node in its L3 header");
         rig.Rates(Vhf).RateFor(Far.ToString()).Should().BeNull("nothing measured the far node");
@@ -280,7 +280,7 @@ public sealed class NetRomLinkRateTests
         await rig.HearNodesAsync(Uhf, Neighbour);
 
         NetRomCircuit circuit = rig.ConnectInbound(Neighbour, Vhf, Neighbour);
-        TimeSpan fast = LinkTuner.Timer(ReplyWait, 30_000);
+        TimeSpan fast = M0LTE.OfdmFm.Hosting.LinkTuner.Timer(ReplyWait, 30_000, OfdmFmLinkTuning.FrameBytes);
         circuit.RetransmitTimeout.Should().Be(fast, "the vhf adjacency is the better one, so it is the first hop");
 
         // The uhf adjacency becomes the better one: the next datagram leaves by it, and the timer
@@ -294,7 +294,7 @@ public sealed class NetRomLinkRateTests
         circuit.Send("hello"u8.ToArray());
 
         rig.Sent[^1].Key.Should().Be(new NeighbourKey(Uhf, Neighbour), "the reroute put the datagram on uhf");
-        TimeSpan slow = LinkTuner.Timer(ReplyWait, 250);
+        TimeSpan slow = M0LTE.OfdmFm.Hosting.LinkTuner.Timer(ReplyWait, 250, OfdmFmLinkTuning.FrameBytes);
         slow.Should().BeGreaterThan(fast);
         circuit.RetransmitTimeout.Should().Be(slow, "the timer follows the hop the last send used");
     }
@@ -310,7 +310,7 @@ public sealed class NetRomLinkRateTests
         await rig.HearNodesAsync(Uhf, Neighbour);
 
         NetRomCircuit circuit = rig.ConnectInbound(Neighbour, Vhf, Neighbour);
-        TimeSpan slow = LinkTuner.Timer(ReplyWait, 250);
+        TimeSpan slow = M0LTE.OfdmFm.Hosting.LinkTuner.Timer(ReplyWait, 250, OfdmFmLinkTuning.FrameBytes);
         circuit.RetransmitTimeout.Should().Be(slow);
 
         // A frame goes on the slow link and stays unacknowledged.
@@ -394,11 +394,11 @@ public sealed class NetRomLinkRateTests
         await rig.StartAsync();
         await rig.HearNodesAsync(Vhf, Neighbour);
         NetRomCircuit circuit = rig.ConnectInbound(Neighbour, Vhf, Neighbour);
-        circuit.RetransmitTimeout.Should().Be(LinkTuner.Timer(ReplyWait, 30_000));
+        circuit.RetransmitTimeout.Should().Be(M0LTE.OfdmFm.Hosting.LinkTuner.Timer(ReplyWait, 30_000, OfdmFmLinkTuning.FrameBytes));
 
         rig.Rates(Vhf).Set(Neighbour.ToString(), new LinkRate(250, 250, ReplyWait));
 
-        circuit.RetransmitTimeout.Should().Be(LinkTuner.Timer(ReplyWait, 250),
+        circuit.RetransmitTimeout.Should().Be(M0LTE.OfdmFm.Hosting.LinkTuner.Timer(ReplyWait, 250, OfdmFmLinkTuning.FrameBytes),
             "the modem's change event retimes the live circuit, not just the next one");
     }
 
