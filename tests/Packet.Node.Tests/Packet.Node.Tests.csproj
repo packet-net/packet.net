@@ -22,4 +22,9 @@
     <PackageReference Include="MQTTnet.Server" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- The modem host vocabulary moved here from M0LTE.OfdmFm (pdn-soundmodem 0.118.0). -->
+    <Using Include="Packet.ModemHost" />
+  </ItemGroup>
+
 </Project>

@@ -12,7 +12,7 @@ using Packet.Node.Tests.Support;
 using Packet.SoundModem.Channel;
 using Packet.SoundModem.Modems.OfdmFmStation;
 using FmTuning = Packet.SoundModem.Modems.OfdmFmStation.Tuning;
-using LinkPathState = M0LTE.OfdmFm.LinkPathState;
+using LinkPathState = Packet.ModemHost.LinkPathState;
 
 namespace Packet.Node.Tests.Hosting;
 
