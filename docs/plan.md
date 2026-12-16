@@ -1458,6 +1458,13 @@ Most recent first. Format:
 What changed, why, where to look for details.
 ```
 
+### 2026-12-16 - Packet.Ax25.OfdmFm: the OFDM-FM AX.25 pieces move into packet.net (epic #1032)
+
+The AX.25-specific OFDM-FM code moves out of pdn-soundmodem into a new library package here, `Packet.Ax25.OfdmFm` (#1041 project, Ax25Hops and a fake modem; #1042 the frame-to-datagram port; #1043 the transport; #1045 the link tuning). It talks to the modem only through `IPacketModem` from the new modem-neutral package Packet.ModemHost (packet-net/modem-host), which is meant to replace KISS as the way a host talks to a modem; the link tuner's arithmetic lives in M0LTE.OfdmFm (`M0LTE.OfdmFm.Hosting.LinkTuner`, 0.8.0). pdn-soundmodem keeps audio, PTT, the modem host, the daemon and KISS, and its daemon's KISS port becomes a wrapper over the shared frame port.
+- New dependencies: Packet.ModemHost 0.1.1 and M0LTE.OfdmFm 0.8.0 for `Packet.Ax25.OfdmFm` only (the M0LTE.OfdmFm pin is scoped by project name until the node takes a pdn-soundmodem built on 0.8.0, #1038).
+- The node is not changed yet; it switches to the package in #1039 after lib-v0.57.0 and a pdn-soundmodem release. No change to frames, timers, config or on-air behaviour is intended; a bench A/B against the current node release gates the node tag (#1040).
+- Design and ordered slices: the epic's design comment on #1032.
+
 ### 2026-12-14 - follow-the-tables tests (AX.25 2.3 tables, slice 5)
 
 Slice 5 of the move to the AX.25 2.3 tables: the tests that make each new `Packet.Ax25.Sdl` version fail loudly and specifically where it needs code, and pass silently where it does not. No product behaviour changes.
