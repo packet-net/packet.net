@@ -11,6 +11,7 @@ using Packet.Node.Core.Hosting;
 using Packet.Node.Tests.Support;
 using Packet.SoundModem.Channel;
 using Packet.SoundModem.Modems.OfdmFmStation;
+using OfdmFmLinkTuning = Packet.Ax25.OfdmFm.OfdmFmLinkTuning;
 using FmTuning = Packet.SoundModem.Modems.OfdmFmStation.Tuning;
 using LinkPathState = Packet.ModemHost.LinkPathState;
 

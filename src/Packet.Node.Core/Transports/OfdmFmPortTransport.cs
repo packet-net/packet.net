@@ -1,10 +1,14 @@
 using Microsoft.Extensions.Logging;
 using M0LTE.OfdmFm;
 using M0LTE.Radio.Audio;
+using Packet.Ax25.OfdmFm;
 using Packet.Ax25.Transport;
 using Packet.Node.Core.Configuration;
 using Packet.SoundModem.Channel;
 using Packet.SoundModem.Modems.OfdmFmStation;
+using OfdmFmAx25Transport = Packet.Ax25.OfdmFm.OfdmFmAx25Transport;
+using OfdmFmFramePort = Packet.Ax25.OfdmFm.OfdmFmFramePort;
+using OfdmFmLinkTuning = Packet.Ax25.OfdmFm.OfdmFmLinkTuning;
 
 namespace Packet.Node.Core.Transports;
 
@@ -16,8 +20,9 @@ namespace Packet.Node.Core.Transports;
 /// </summary>
 /// <remarks>
 /// <para><b>What it owns.</b> A <see cref="SoundModemChannelHost"/> at 48 kHz (the RX pump and the
-/// channel's transmitter over the audio device), the station over that channel, the station's
-/// frame port, the public AX.25 transport over the port, and the per-link
+/// channel's transmitter over the audio device), the station over that channel, and over the
+/// station (as an <c>IPacketModem</c>) the package's <c>Packet.Ax25.OfdmFm</c> pieces: the frame port,
+/// the public AX.25 transport over the port, and the per-link
 /// <see cref="OfdmFmLinkTuning"/> the node attaches its sessions to. Nothing else: the modem owns
 /// channel access, so this class deliberately does not implement <c>ICarrierSense</c> or
 /// <c>ICsmaChannelParams</c>, and there is no KISS modem in the path.</para>
@@ -156,8 +161,8 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
             // set before the port's report of that burst completes the send the stack awaits.
             host = new OfdmFmStationHost(channelHost.Channel, random ?? new Random(), Settings(options, _time, _note));
             tuning = new OfdmFmLinkTuning(host);
-            port = OfdmFmFramePort.Attach(channelHost.Channel, SubChannel, host);
-            frames = new OfdmFmAx25Transport(port, host, channelHost.Channel, SubChannel, _time);
+            port = OfdmFmFramePort.Attach(host);
+            frames = new OfdmFmAx25Transport(port, host, _time);
             if (rawCapture is not null)
             {
                 capture = new RawCaptureWriter(

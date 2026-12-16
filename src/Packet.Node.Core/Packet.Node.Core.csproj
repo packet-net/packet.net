@@ -20,6 +20,9 @@
          probe core against the live RunningPort handles. Tom approved pulling Tune.Core into
          the node for this; only the doctor probes are used here (not the tuning link machinery). -->
     <ProjectReference Include="..\Packet.Tune.Core\Packet.Tune.Core.csproj" />
+    <!-- The OFDM-FM frame port, AX.25 transport and link tuning over the neutral modem host
+         interface (moved here from pdn-soundmodem, epic #1032). -->
+    <ProjectReference Include="..\Packet.Ax25.OfdmFm\Packet.Ax25.OfdmFm.csproj" />
   </ItemGroup>
 
   <ItemGroup>

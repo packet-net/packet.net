@@ -12,7 +12,8 @@ using Packet.Node.Core.Capabilities;
 using Packet.Node.Core.Configuration;
 using Packet.Node.Core.Console;
 using Packet.Node.Core.Transports;
-using Packet.SoundModem.Modems.OfdmFmStation;
+using M0LTE.OfdmFm.Hosting;
+using Packet.Ax25.OfdmFm;
 
 namespace Packet.Node.Core.NetRom;
 
@@ -1885,7 +1886,7 @@ public sealed partial class NetRomService : INetRomRoutingView, IDisposable, IAs
     }
 
     // The circuit's timeout: the fixed figure, or the first hop's T1 when that is longer. The T1
-    // is the same arithmetic the AX.25 tuner uses (LinkTuner.Timer), so a level 4 retransmission
+    // is the same arithmetic the AX.25 tuner uses (M0LTE.OfdmFm.Hosting.LinkTuner.Timer), so a level 4 retransmission
     // cannot beat the link's own reply wait. Without a measured back rate there is no honest T1,
     // so the fixed figure stands.
     private void ApplyCircuitTimeout(NetRomCircuit circuit, NeighbourKey hop)
@@ -1897,7 +1898,7 @@ public sealed partial class NetRomService : INetRomRoutingView, IDisposable, IAs
             && rate.ReplyWaitUpperSeconds is > 0
             && rate.RateBackBitsPerSecond is > 0)
         {
-            TimeSpan t1 = LinkTuner.Timer(rate.ReplyWaitUpperSeconds.Value, rate.RateBackBitsPerSecond);
+            TimeSpan t1 = LinkTuner.Timer(rate.ReplyWaitUpperSeconds.Value, rate.RateBackBitsPerSecond, OfdmFmLinkTuning.FrameBytes);
             if (t1 > timeout)
             {
                 timeout = t1;

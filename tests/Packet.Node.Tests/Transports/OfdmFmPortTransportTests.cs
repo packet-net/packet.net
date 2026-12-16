@@ -43,6 +43,33 @@ public class OfdmFmPortTransportTests
     private static readonly float[] Silence = new float[Block];
 
     [Fact]
+    public async Task The_Tuning_Subscribes_To_Transmitted_Before_The_Frame_Port()
+    {
+        // The timer for a burst must be set before the port's report of that burst completes the
+        // send the stack awaits, so the tuning's handler has to come first in the host's invocation
+        // list (handlers run in subscription order).
+        var clock = new FakeTimeProvider();
+        using var aAudio = new Pipe();
+        using var bAudio = new Pipe();
+        using var aAir = new Air(bAudio);
+
+        await using var a = new OfdmFmPortTransport(
+            aAudio, aAir, aAir, clock, Options(clock), random: new Random(11));
+
+        System.Reflection.FieldInfo field = typeof(OfdmFmStationHost).GetField(
+            nameof(OfdmFmStationHost.Transmitted),
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        field.Should().NotBeNull("the host's Transmitted event is a field-like event");
+        var handlers = ((Delegate)field.GetValue(a.Station)!).GetInvocationList();
+        int tuning = Array.FindIndex(handlers, d => ReferenceEquals(d.Target, a.Tuning));
+        int port = Array.FindIndex(handlers, d => ReferenceEquals(d.Target, a.FramePort));
+
+        tuning.Should().BeGreaterThanOrEqualTo(0, "the tuning listens for transmitted bursts");
+        port.Should().BeGreaterThanOrEqualTo(0, "the frame port listens for transmitted bursts");
+        tuning.Should().BeLessThan(port, "the tuning must hear a burst before the port reports it");
+    }
+
+    [Fact]
     public async Task Two_Cross_Connected_Ports_Exchange_A_Frame_Each_Way()
     {
         var clock = new FakeTimeProvider();

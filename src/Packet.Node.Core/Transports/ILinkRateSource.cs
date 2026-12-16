@@ -12,7 +12,7 @@ namespace Packet.Node.Core.Transports;
 /// given and never calls the station, the rule plan-962 section 6 sets for every node handler.</para>
 /// <para><b>Units and direction.</b> Rates are bit/s; "out" is us to the neighbour, "back" is the
 /// neighbour to us. The reply wait is seconds from our burst leaving until the first sample of the
-/// neighbour's reply, as the modem measures it, and is what <c>LinkTuner.Timer</c> turns into the
+/// neighbour's reply, as the modem measures it, and is what <c>M0LTE.OfdmFm.Hosting.LinkTuner.Timer</c> turns into the
 /// neighbour's T1.</para>
 /// </remarks>
 public interface ILinkRateSource

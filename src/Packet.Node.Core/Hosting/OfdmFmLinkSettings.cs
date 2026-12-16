@@ -41,7 +41,7 @@ internal static class OfdmFmLinkSettings
     public const int FirstContactWindow = 1;
 
     /// <summary>The largest information field the stack is held to.</summary>
-    public const int Paclen = 256;
+    public const int Paclen = Packet.Ax25.OfdmFm.OfdmFmLinkTuning.Paclen;
 
     /// <summary>
     /// The port's link policy: the tool's dial, fixed. Extended connect (SABME first) and no

@@ -82,7 +82,7 @@ public sealed record PortStatus(
 /// <summary>
 /// One link on an <c>ofdm-fm</c> port, as the modem describes it and the tuner applied it
 /// (plan-962 A5). Rate is the modem's figure each way; <see cref="Window"/> and
-/// <see cref="T1Seconds"/> are what the port's <c>OfdmFmLinkTuning</c> last set on the
+/// <see cref="T1Seconds"/> are what the port's <c>Packet.Ax25.OfdmFm.OfdmFmLinkTuning</c> last set on the
 /// session; <see cref="PathState"/> is up, being queried, gone or unknown.
 /// </summary>
 public sealed record OfdmFmLinkStatus(
