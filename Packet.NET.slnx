@@ -2,6 +2,7 @@
   <Folder Name="/src/">
     <Project Path="src/Packet.Agw/Packet.Agw.csproj" />
     <Project Path="src/Packet.Ax25/Packet.Ax25.csproj" />
+    <Project Path="src/Packet.Ax25.OfdmFm/Packet.Ax25.OfdmFm.csproj" />
     <Project Path="src/Packet.Ax25.Transport.Abstractions/Packet.Ax25.Transport.Abstractions.csproj" />
     <Project Path="src/Packet.Ax25.Radio/Packet.Ax25.Radio.csproj" />
     <Project Path="src/Packet.Ax25.Radio.Tait/Packet.Ax25.Radio.Tait.csproj" />
@@ -22,6 +23,7 @@
     <Project Path="tests/Packet.Agw.Tests/Packet.Agw.Tests.csproj" />
     <Project Path="tests/Packet.Ax25.Properties/Packet.Ax25.Properties.csproj" />
     <Project Path="tests/Packet.Ax25.Tests/Packet.Ax25.Tests.csproj" />
+    <Project Path="tests/Packet.Ax25.OfdmFm.Tests/Packet.Ax25.OfdmFm.Tests.csproj" />
     <Project Path="tests/Packet.Ax25.Radio.Tests/Packet.Ax25.Radio.Tests.csproj" />
     <Project Path="tests/Packet.Ax25.Radio.Tait.Tests/Packet.Ax25.Radio.Tait.Tests.csproj" />
     <Project Path="tests/Packet.Axudp.Tests/Packet.Axudp.Tests.csproj" />

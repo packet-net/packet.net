@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <PackageId>Packet.Ax25.OfdmFm</PackageId>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <Title>Packet.Ax25.OfdmFm: AX.25 helpers for OFDM-FM modem hosts</Title>
+    <Description>AX.25 helpers shared by OFDM-FM modem hosts: header questions for packet host adapters, with link tuning, frame port and transport to follow. Source: github.com/packet-net/packet.net.</Description>
+    <PackageTags>ax25;amateur-radio;packet-radio;ofdm-fm;packet-host</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Packet.Ax25\Packet.Ax25.csproj" />
+    <PackageReference Include="Packet.ModemHost" />
+  </ItemGroup>
+
+</Project>

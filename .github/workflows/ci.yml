@@ -46,6 +46,7 @@ jobs:
           - Packet.Agw.Tests
           - Packet.Ax25.Properties
           - Packet.Ax25.Tests
+          - Packet.Ax25.OfdmFm.Tests
           - Packet.Ax25.Radio.Tests
           - Packet.Ax25.Radio.Tait.Tests
           - Packet.Axudp.Tests
