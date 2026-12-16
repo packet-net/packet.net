@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Packet.Ax25.OfdmFm\Packet.Ax25.OfdmFm.csproj" />
+  </ItemGroup>
+
+</Project>

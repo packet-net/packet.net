@@ -53,6 +53,8 @@
     <PackageVersion Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.11" />
     <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.11" />
 
+    <!-- Modem host interface (packet-net/modem-host), used by Packet.Ax25.OfdmFm. -->
+    <PackageVersion Include="Packet.ModemHost" Version="0.1.1" />
     <!-- Soundmodem (GPL-3.0-or-later sibling repo packet-net/pdn-soundmodem; AGPL node
          combines with it under GPLv3 §13 / AGPLv3 §13) -->
     <PackageVersion Include="pdn-soundmodem" Version="0.116.0" />

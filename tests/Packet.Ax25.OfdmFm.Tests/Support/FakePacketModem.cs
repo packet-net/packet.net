@@ -1,0 +1,180 @@
+using Packet.ModemHost;
+
+namespace Packet.Ax25.OfdmFm.Tests.Support;
+
+/// <summary>
+/// An <see cref="IPacketModem"/> test double for the package's tests. The test raises every event,
+/// reads the recorded calls in order, sets the modem's clock and the answers its methods return,
+/// and reads the order in which handlers subscribed to <see cref="Transmitted"/>. It has no
+/// threads and no clock of its own.
+/// </summary>
+public sealed class FakePacketModem : IPacketModem
+{
+    /// <summary>A recorded call to the modem, in the order it was made.</summary>
+    public abstract record ModemCall;
+
+    /// <summary>A recorded <see cref="SetIdentity"/> call and its answer.</summary>
+    public sealed record SetIdentityCall(string Callsign, IdentityResult Result) : ModemCall;
+
+    /// <summary>A recorded <see cref="Cancel(HostTag)"/> or <see cref="Cancel(LinkAddress)"/> call.</summary>
+    public abstract record CancelCall : ModemCall;
+
+    /// <summary>A recorded <see cref="Cancel(HostTag)"/> call and its answer.</summary>
+    public sealed record CancelTagCall(HostTag Tag, int Result) : CancelCall;
+
+    /// <summary>A recorded <see cref="Cancel(LinkAddress)"/> call and its answer.</summary>
+    public sealed record CancelAddressCall(LinkAddress Address, int Result) : CancelCall;
+
+    /// <summary>A recorded <see cref="Send"/> call and its answer. <paramref name="Datagram"/> is a copy of the bytes.</summary>
+    public sealed record SendCall(
+        byte[] Datagram,
+        LinkAddress To,
+        LinkAddress From,
+        byte Protocol,
+        HostTag Tag,
+        bool ReportWanted,
+        SendPriority Priority,
+        SendResult Result) : ModemCall;
+
+    private readonly List<ModemCall> calls = [];
+    private readonly List<Action<TransmittedEvent>> transmittedSubscribers = [];
+
+    public ModemCapabilities Capabilities { get; set; } = ModemCapabilities.AdaptiveModem;
+
+    public double NowSeconds { get; set; }
+
+    /// <summary>The answer <see cref="Send"/> returns.</summary>
+    public SendResult SendAnswer { get; set; } = SendResult.Accepted;
+
+    /// <summary>The answer <see cref="SetIdentity"/> returns.</summary>
+    public IdentityResult IdentityAnswer { get; set; } = IdentityResult.Accepted;
+
+    /// <summary>The answer both <see cref="Cancel(HostTag)"/> and <see cref="Cancel(LinkAddress)"/> return.</summary>
+    public int CancelAnswer { get; set; }
+
+    /// <summary>The list <see cref="Snapshot"/> returns.</summary>
+    public IReadOnlyList<LinkStateEvent> SnapshotResult { get; set; } = [];
+
+    /// <summary>Every recorded <see cref="Send"/>, <see cref="Cancel(HostTag)"/>, <see cref="Cancel(LinkAddress)"/> and <see cref="SetIdentity"/> call, in order.</summary>
+    public IReadOnlyList<ModemCall> Calls => calls;
+
+    /// <summary>The recorded <see cref="Send"/> calls, in order.</summary>
+    public IReadOnlyList<SendCall> Sends => [.. calls.OfType<SendCall>()];
+
+    /// <summary>The recorded cancel calls, in order.</summary>
+    public IReadOnlyList<CancelCall> Cancels => [.. calls.OfType<CancelCall>()];
+
+    /// <summary>The recorded <see cref="SetIdentity"/> calls, in order.</summary>
+    public IReadOnlyList<SetIdentityCall> Identities => [.. calls.OfType<SetIdentityCall>()];
+
+    /// <summary>The handlers subscribed to <see cref="Transmitted"/>, in subscription order.</summary>
+    public IReadOnlyList<Action<TransmittedEvent>> TransmittedSubscribers => transmittedSubscribers;
+
+    public event Action<ReceivedEvent>? Received;
+
+    public event Action<ReceivingEvent>? Receiving;
+
+    public event Action<BurstFinishedEvent>? BurstFinished;
+
+    public event Action<TransmittedEvent>? Transmitted
+    {
+        add
+        {
+            if (value is not null)
+            {
+                transmittedSubscribers.Add(value);
+            }
+        }
+
+        remove
+        {
+            if (value is not null)
+            {
+                int index = transmittedSubscribers.LastIndexOf(value);
+                if (index >= 0)
+                {
+                    transmittedSubscribers.RemoveAt(index);
+                }
+            }
+        }
+    }
+
+    public event Action<DroppedEvent>? Dropped;
+
+    public event Action<LinkStateEvent>? LinkState;
+
+    public event Action<ChannelBusyEvent>? ChannelBusy;
+
+    public event Action<PathReportEvent>? PathReport;
+
+    public event Action<BurstNotDecodedEvent>? BurstNotDecoded;
+
+    public event Action<CongestionEvent>? Congestion;
+
+    public event Action<ChannelOccupancyEvent>? ChannelOccupancyReported;
+
+    public IdentityResult SetIdentity(string callsign)
+    {
+        IdentityResult result = IdentityAnswer;
+        calls.Add(new SetIdentityCall(callsign, result));
+        return result;
+    }
+
+    public SendResult Send(
+        ReadOnlyMemory<byte> datagram,
+        LinkAddress to,
+        LinkAddress from,
+        byte protocol,
+        HostTag tag,
+        bool reportWanted = false,
+        SendPriority priority = SendPriority.Ordinary)
+    {
+        SendResult result = SendAnswer;
+        calls.Add(new SendCall(datagram.ToArray(), to, from, protocol, tag, reportWanted, priority, result));
+        return result;
+    }
+
+    public int Cancel(HostTag tag)
+    {
+        int result = CancelAnswer;
+        calls.Add(new CancelTagCall(tag, result));
+        return result;
+    }
+
+    public int Cancel(LinkAddress address)
+    {
+        int result = CancelAnswer;
+        calls.Add(new CancelAddressCall(address, result));
+        return result;
+    }
+
+    public IReadOnlyList<LinkStateEvent> Snapshot() => SnapshotResult;
+
+    public void RaiseReceived(ReceivedEvent e) => Received?.Invoke(e);
+
+    public void RaiseReceiving(ReceivingEvent e) => Receiving?.Invoke(e);
+
+    public void RaiseBurstFinished(BurstFinishedEvent e) => BurstFinished?.Invoke(e);
+
+    public void RaiseTransmitted(TransmittedEvent e)
+    {
+        foreach (Action<TransmittedEvent> subscriber in transmittedSubscribers.ToArray())
+        {
+            subscriber(e);
+        }
+    }
+
+    public void RaiseDropped(DroppedEvent e) => Dropped?.Invoke(e);
+
+    public void RaiseLinkState(LinkStateEvent e) => LinkState?.Invoke(e);
+
+    public void RaiseChannelBusy(ChannelBusyEvent e) => ChannelBusy?.Invoke(e);
+
+    public void RaisePathReport(PathReportEvent e) => PathReport?.Invoke(e);
+
+    public void RaiseBurstNotDecoded(BurstNotDecodedEvent e) => BurstNotDecoded?.Invoke(e);
+
+    public void RaiseCongestion(CongestionEvent e) => Congestion?.Invoke(e);
+
+    public void RaiseChannelOccupancyReported(ChannelOccupancyEvent e) => ChannelOccupancyReported?.Invoke(e);
+}
