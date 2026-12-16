@@ -4,4 +4,8 @@
     <ProjectReference Include="..\..\src\Packet.Ax25.OfdmFm\Packet.Ax25.OfdmFm.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
+  </ItemGroup>
+
 </Project>
