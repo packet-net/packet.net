@@ -11,6 +11,7 @@
   <ItemGroup>
     <ProjectReference Include="..\Packet.Ax25\Packet.Ax25.csproj" />
     <PackageReference Include="Packet.ModemHost" />
+    <PackageReference Include="M0LTE.OfdmFm" />
   </ItemGroup>
 
 </Project>
