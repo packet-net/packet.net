@@ -15,11 +15,11 @@ namespace Packet.Ax25.OfdmFm;
 /// <para><b>One outstanding copy.</b> The stack can retransmit a frame while its first copy is still queued in the modem. A frame whose bytes equal one still outstanding is not sent again: its task completes
 /// when the original's does, with the same outcome, and no second datagram is queued.</para>
 /// <para><b>At rest.</b> A bench has to know when the stack has no work in hand, so that it moves the clock and feeds audio only then. <see cref="AtRest"/> says so from what this class sees of the three places the stack hands
-/// work across a thread: frames in (the port's delivery thread, then this class's queue, then the stack's pump), and completions out (the modem's report, then a continuation here, which completes the task the stack awaits
+/// work across a thread: frames in (queued here inside the modem's Received handler, then taken by the stack's pump), and completions out (the modem's report, then a continuation here, which completes the task the stack awaits
 /// inline). Everything else the stack does is synchronous on the thread that gave it the event.</para>
 /// <para><b>Busy.</b> <see cref="Busy"/> is on while the host's channel is busy, or from the header of a received burst (<see cref="IPacketModem.Receiving"/>) until the stack has been through every frame that burst
-/// carried. The host raises its close of the burst (<see cref="IPacketModem.BurstFinished"/>) on its receive thread inside its lock, before the burst's frames have crossed two threads to the stack, so the close is not
-/// passed on there: the transport notes how many frames the host had handed up, and when that many are consumed the <see cref="ReceiveAsync"/> loop drops the bracket from <see cref="Busy"/>,
+/// carried. The modem raises each frame (<see cref="IPacketModem.Received"/>) and then its close of the burst (<see cref="IPacketModem.BurstFinished"/>) on its own thread inside its lock; the frames are queued here by then
+/// but the stack may not have been through them, so the close is not passed on there: the transport notes how many frames the modem had handed up, and when that many are consumed the <see cref="ReceiveAsync"/> loop drops the bracket from <see cref="Busy"/>,
 /// raises <see cref="BusyChanged"/> and then <see cref="BurstFinished"/>, on the stack's own thread, between frames. An acknowledgement the stack sends from that event therefore follows the burst's frames, and a timer held for
 /// the burst resumes only after them.</para>
 /// <para><b>The bound.</b> A burst that never closes in band (a stack that has stopped reading, a host that lost the close) must not hold the stack's timers for ever. Each bracket carries a deadline, the burst's stated end plus
@@ -396,7 +396,7 @@ public sealed class OfdmFmAx25Transport : ITxCompletionTransport, ILinkAdvisor
 
     private void OnBurstFinished(BurstFinishedEvent e)
     {
-        // Inside the host's lock, before the burst's frames have reached the stack: note how many the host has handed up, and let the ReceiveAsync loop close the bracket when the stack is through them.
+        // Inside the modem's lock, after the burst's frames were queued here but perhaps before the stack has been through them: note how many the modem has handed up, and let the ReceiveAsync loop close the bracket when the stack is through them.
         TaskCompletionSource? waiter;
         lock (_gate)
         {

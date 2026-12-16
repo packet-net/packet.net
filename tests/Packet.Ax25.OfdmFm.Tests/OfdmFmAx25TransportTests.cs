@@ -168,6 +168,108 @@ public class OfdmFmAx25TransportTests
         (await StopPendingAsync(pending, stop)).Should().BeFalse();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task With_the_pump_parked_the_frames_of_two_bursts_reach_the_stack_before_each_close(bool stackHeldInFirstFrame)
+    {
+        await using var rig = new Rig();
+        LinkAddress other = LinkAddress.FromAscii("G4DEF-2");
+        var log = new List<string>();
+        var gate = new Lock();
+        void Add(string entry)
+        {
+            lock (gate)
+            {
+                log.Add(entry);
+            }
+        }
+
+        int closes = 0;
+        var bothClosed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Transport.BurstFinished += finished =>
+        {
+            Add($"finished {finished.From}");
+            if (Interlocked.Increment(ref closes) == 2)
+            {
+                bothClosed.TrySetResult();
+            }
+        };
+
+        using var release = new SemaphoreSlim(0);
+        using var stop = new CancellationTokenSource();
+        Task<bool> parked = AtRestAsync(rig.Transport);
+        Task pump = Task.Run(async () =>
+        {
+            bool first = true;
+            await foreach (Ax25InboundFrame frame in rig.Transport.ReceiveAsync(stop.Token))
+            {
+                Add($"frame {frame.Ax25.Span[^1]}");
+                if (stackHeldInFirstFrame && first)
+                {
+                    first = false;
+                    await release.WaitAsync(Guard);
+                }
+            }
+        });
+        (await parked).Should().BeTrue("the pump parks before the burst arrives");
+
+        // The modem's order: the header, the burst's datagrams, its close, all on the modem's thread; then a second station's burst straight after.
+        rig.Modem.RaiseReceiving(new ReceivingEvent(Rig.CallerAddress, 100.5));
+        rig.ReceiveFrame(Tagged(1));
+        rig.ReceiveFrame(Tagged(2));
+        rig.ReceiveFrame(Tagged(3));
+        rig.Modem.RaiseBurstFinished(new BurstFinishedEvent(Rig.CallerAddress, true));
+        rig.Modem.RaiseReceiving(new ReceivingEvent(other, 101.0));
+        rig.Modem.RaiseReceived(new ReceivedEvent(Tagged(4), other, LinkProtocol.Ax25Frame, Addressing.ToThisStation, LinkAddress.FromAscii("M0XYZ-1"), -5.0));
+        rig.Modem.RaiseBurstFinished(new BurstFinishedEvent(other, true));
+        release.Release();
+
+        await bothClosed.Task.WaitAsync(Guard);
+        (await AtRestAsync(rig.Transport)).Should().BeTrue();
+        string[] seen;
+        lock (gate)
+        {
+            seen = [.. log];
+        }
+
+        seen.Should().Equal(["frame 1", "frame 2", "frame 3", "finished G4ABC-1", "frame 4", "finished G4DEF-2"], "each close follows every frame of its burst, and comes once");
+        rig.Transport.Busy.Should().BeFalse();
+        rig.Transport.Describe().Should().Be("started=True parked=True queued=0 closes=0 brackets=0 heardByHost=4 consumed=4 reported=0 completed=0 outstanding=0");
+        stop.Cancel();
+        await pump.WaitAsync(Guard);
+
+        static byte[] Tagged(byte last)
+        {
+            byte[] frame = Rig.DataFrame(last);
+            frame[^1] = last;
+            return frame;
+        }
+    }
+
+    /// <summary>Waits on the transport's change signal, never on time, until it is at rest; false if the guard runs out first.</summary>
+    private static async Task<bool> AtRestAsync(OfdmFmAx25Transport transport)
+    {
+        using var guard = new CancellationTokenSource(Guard);
+        while (true)
+        {
+            Task changed = transport.Changed();
+            if (transport.AtRest)
+            {
+                return true;
+            }
+
+            try
+            {
+                await changed.WaitAsync(guard.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                return false;
+            }
+        }
+    }
+
     [Fact]
     public async Task The_bound_is_measured_to_the_millisecond_and_releases_busy_with_one_warning()
     {
