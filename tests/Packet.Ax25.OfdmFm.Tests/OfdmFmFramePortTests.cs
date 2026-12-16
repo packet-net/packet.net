@@ -86,7 +86,7 @@ public class OfdmFmFramePortTests
         { DropReason.Cancelled, "frame cancelled before it was sent" },
         { DropReason.Expired, "frame expired in the queue" },
         { DropReason.NoLongerFits, "frame no longer fits one burst at the link's present format" },
-        { DropReason.LinkClosed, "frame dropped (LinkClosed)" },
+        { DropReason.LinkClosed, "frame dropped: modem closed" },
     };
 
     [Theory]

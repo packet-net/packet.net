@@ -24,7 +24,7 @@ namespace Packet.Ax25.OfdmFm;
 /// handlers here only complete tasks (with continuations run asynchronously, so no caller's code
 /// runs there) or raise <see cref="FrameReceived"/> with a copy of a received frame; they never
 /// call the modem. A <see cref="FrameReceived"/> handler runs inside the modem's handler and must
-/// return promptly and not call the modem.</para>
+/// return promptly, not throw and not call the modem; the same holds for <see cref="NonAx25Counted"/>.</para>
 /// </remarks>
 public sealed class OfdmFmFramePort : IDisposable
 {
@@ -68,7 +68,7 @@ public sealed class OfdmFmFramePort : IDisposable
     /// <summary>Raised after <see cref="NonAx25Datagrams"/> has moved, on the thread that heard it.</summary>
     public event Action? NonAx25Counted;
 
-    /// <summary>Raised for every received datagram of protocol 0x00 (a whole AX.25 frame) with a copy of its bytes, on the thread that heard it inside the modem's handler.</summary>
+    /// <summary>Raised for every received datagram of protocol 0x00 (a whole AX.25 frame) with a copy of its bytes, on the thread that heard it inside the modem's handler. A handler must return promptly, not throw and not call the modem.</summary>
     public event Action<byte[]>? FrameReceived;
 
     /// <summary>The callsign this port last set through <see cref="SetIdentity"/>, or null if it has set none. A refusal naming the callsign the station already transmits as reads this because <see cref="IPacketModem"/> has no callsign getter.</summary>
@@ -265,6 +265,7 @@ public sealed class OfdmFmFramePort : IDisposable
         DropReason.Cancelled => "frame cancelled before it was sent",
         DropReason.Expired => "frame expired in the queue",
         DropReason.NoLongerFits => "frame no longer fits one burst at the link's present format",
+        DropReason.LinkClosed => "frame dropped: modem closed",
         _ => $"frame dropped ({e.Reason})",
     }));
 
