@@ -14,6 +14,7 @@ internal sealed class KissTestRelay
     private readonly object gate = new();
     private readonly FakeTimeProvider time;
     private readonly List<Written> written = [];
+    private readonly List<(int Side, byte[] Bytes)> heldEchoes = [];
     private readonly Pipe[] toTnc = [new Pipe(), new Pipe()];
     private readonly Pipe[] fromTnc = [new Pipe(), new Pipe()];
     private readonly Stream[] tncRead = new Stream[2];
@@ -44,6 +45,31 @@ internal sealed class KissTestRelay
     public Stream[] Clients { get; } = new Stream[2];
 
     public bool EchoAckMode { get; set; }
+
+    /// <summary>Hold each ACKMODE echo until <see cref="ReleaseEchoes"/>, so a frame's echo arrives later than its write.</summary>
+    public bool HoldEchoes { get; set; }
+
+    /// <summary>Sends every held echo to the side that wrote the frame.</summary>
+    public async Task ReleaseEchoesAsync()
+    {
+        List<(int Side, byte[] Bytes)> held;
+        lock (gate)
+        {
+            held = [.. heldEchoes];
+            heldEchoes.Clear();
+        }
+
+        foreach ((int side, byte[] bytes) in held)
+        {
+            await WriteAsync(side, bytes);
+        }
+    }
+
+    /// <summary>Ends the KISS stream the client on <paramref name="side"/> reads from, as a TNC link that goes away does.</summary>
+    public async Task EndStreamAsync(int side)
+    {
+        await fromTnc[side].Writer.CompleteAsync();
+    }
 
     /// <summary>Return true to lose a frame written on <c>side</c> instead of delivering it. Frames lost are still recorded.</summary>
     public Func<int, KissFrame, bool>? Drop { get; set; }
@@ -133,7 +159,18 @@ internal sealed class KissTestRelay
         {
             if (EchoAckMode)
             {
-                await WriteAsync(side, KissEncoder.Encode(0, KissCommand.AckMode, frame.Payload.AsSpan(0, 2)));
+                byte[] echo = KissEncoder.Encode(0, KissCommand.AckMode, frame.Payload.AsSpan(0, 2));
+                if (HoldEchoes)
+                {
+                    lock (gate)
+                    {
+                        heldEchoes.Add((side, echo));
+                    }
+                }
+                else
+                {
+                    await WriteAsync(side, echo);
+                }
             }
 
             ax25 = frame.Payload[2..];

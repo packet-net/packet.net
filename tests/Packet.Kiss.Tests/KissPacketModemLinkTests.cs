@@ -1,6 +1,7 @@
 using Packet.Core;
 using Microsoft.Extensions.Time.Testing;
 using Packet.Ax25.Session;
+using Packet.Ax25.Transport;
 using Packet.Kiss;
 
 namespace Packet.Kiss.Tests;
@@ -77,6 +78,25 @@ public sealed class KissPacketModemLinkTests
         await closedB.Task.WaitAsync(cts.Token);
         sessionA.CurrentState.Should().Be("Disconnected");
 
+        await relay.StopAsync();
+    }
+
+    [Fact]
+    public async Task A_stack_over_the_shim_sees_the_end_of_the_kiss_stream()
+    {
+        var time = new FakeTimeProvider();
+        var relay = new KissTestRelay(time);
+        await using var a = KissStation.OnShim(new Callsign("M0AAA", 1), relay.Clients[0], time, new KissPacketModemOptions());
+        IAsyncEnumerator<Ax25InboundFrame> frames = a.Stack.ReceiveAsync().GetAsyncEnumerator();
+        Task<bool> next = frames.MoveNextAsync().AsTask();
+
+        await relay.EndStreamAsync(0);
+
+        (await next.WaitAsync(Backstop)).Should().BeFalse("the stack's receive stream ends with the KISS stream");
+        a.Modem!.IsClosed.Should().BeTrue();
+        a.Transport!.IsClosed.Should().BeTrue();
+        Func<Task> send = () => a.Stack.SendAsync(new byte[] { 1, 2, 3 });
+        await send.Should().ThrowAsync<InvalidOperationException>();
         await relay.StopAsync();
     }
 }

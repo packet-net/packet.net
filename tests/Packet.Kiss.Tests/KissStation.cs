@@ -53,6 +53,8 @@ internal sealed class KissStation : IAsyncDisposable
 
     public KissPacketModem? Modem => modem;
 
+    public ModemAx25Transport? Transport => transport;
+
     public static KissStation OnDriver(Callsign call, Stream stream, FakeTimeProvider time, bool restartT1 = false)
         => new(call, stream, time, shim: null, pace: false, restartT1);
 
