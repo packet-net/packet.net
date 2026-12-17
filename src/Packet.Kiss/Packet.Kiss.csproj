@@ -17,6 +17,7 @@
   <ItemGroup>
     <ProjectReference Include="..\Packet.Ax25\Packet.Ax25.csproj" />
     <ProjectReference Include="..\Packet.Ax25.Transport.Abstractions\Packet.Ax25.Transport.Abstractions.csproj" />
+    <PackageReference Include="Packet.ModemHost" />
   </ItemGroup>
 
   <!-- Lets the test projects drive KissTcpClient over an injected loopback
