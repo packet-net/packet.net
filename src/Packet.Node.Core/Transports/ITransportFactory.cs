@@ -68,4 +68,7 @@ public interface ITransportFactory
 /// <param name="Callsign">The node callsign, base only (for example <c>M0LTE</c>).</param>
 /// <param name="StateDirectory">The node's writable state directory (for example
 /// <c>/var/lib/packetnet</c>).</param>
-public sealed record TransportOpenContext(string Callsign, string StateDirectory);
+/// <param name="AckMode">The port's resolved <c>kiss.ackMode</c>. Read by a <c>kiss-tcp</c> port only.</param>
+/// <param name="T1FromTxComplete">The port's resolved <c>kiss.t1FromTxComplete</c>. Read by a <c>kiss-tcp</c> port only.</param>
+public sealed record TransportOpenContext(
+    string Callsign, string StateDirectory, bool AckMode = false, bool T1FromTxComplete = false);
