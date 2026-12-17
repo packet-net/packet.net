@@ -1465,6 +1465,7 @@ The AX.25 pieces that talk to a modem only through `IPacketModem` move out of `P
 - A plain modem: no busy hold, T1 from the write, every frame ordinary, no advice from a configured link state, and a frame whose header does not read goes to everyone instead of being refused.
 - What the stack is handed follows what the modem offers (#1081): `ForStack()` returns the transport, or a view that forwards only completion, only advice or neither, and a modem that can say its link has closed (`IModemLifetime`, Packet.ModemHost 0.1.2) ends the receive stream after the frames already handed up and faults new and waiting sends with "modem closed".
 - `OfdmFmLinkTuning` checks its modem (#1082): `TryCreate` returns null, and the constructor throws, unless the modem states `Adaptive`, `ReplyWait` and `ExactTransmitted`, and a configured link state is never stored.
+- `Packet.Kiss` gains `KissPacketModem : IPacketModem` over an `IAx25Transport` KISS driver, plain mode (#1083, slice 12): capabilities `PlainModem`, frames written in call order with the driver's `SendAsync`, `Transmitted` raised when the write completes, one `Configured` link state per address before its first write. No node behaviour change; `AckMode` is refused until slice 13.
 - Design and ordered slices: the epic's design comment on #1052. Packet.ModemHost 0.1.2 (`IModemLifetime`, a modem can say its link has closed) is published for the slices that follow.
 
 ### 2026-12-17 - An ofdm-fm port reads receive audio in 20 ms blocks (#1047, part 1)

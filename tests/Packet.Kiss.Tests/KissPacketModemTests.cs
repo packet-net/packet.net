@@ -297,6 +297,80 @@ public sealed class KissPacketModemTests
     }
 
     [Fact]
+    public async Task Disposing_when_the_driver_turns_cancellation_into_an_io_error_still_gives_every_datagram_an_outcome()
+    {
+        var rig = new Rig();
+        rig.Modem.SetIdentity("M0LTE-1");
+        rig.Driver.HoldWrites = true;
+        rig.Driver.CancelAsIoError = true;
+        rig.Modem.Send(new byte[] { 1 }, Bob, Alice, LinkProtocol.Ax25Frame, new HostTag(1));
+        rig.Modem.Send(new byte[] { 2 }, Bob, Alice, LinkProtocol.Ax25Frame, new HostTag(2));
+        await rig.Driver.WaitForWriteStartedAsync();
+
+        await rig.Modem.DisposeAsync();
+
+        rig.Dropped.Select(d => (d.Tag, d.Reason)).Should().BeEquivalentTo(new[]
+        {
+            (new HostTag(1), DropReason.LinkClosed),
+            (new HostTag(2), DropReason.LinkClosed),
+        });
+        rig.Transmitted.Should().BeEmpty();
+        rig.Dispose();
+    }
+
+    [Fact]
+    public async Task The_configured_link_state_comes_before_the_first_transmitted_for_its_address()
+    {
+        using var rig = new Rig();
+        rig.Modem.SetIdentity("M0LTE-1");
+        var sequence = new List<string>();
+        rig.Modem.LinkState += e => { lock (sequence) { sequence.Add($"LinkState:{e.Address}"); } };
+        rig.Modem.Transmitted += e => { lock (sequence) { sequence.Add($"Transmitted:{e.Tag.Value}"); } };
+
+        for (int i = 1; i <= 3; i++)
+        {
+            rig.Modem.Send(new byte[] { (byte)i }, i == 3 ? Carol : Bob, Alice, LinkProtocol.Ax25Frame, new HostTag(i));
+        }
+
+        for (int i = 0; i < 3; i++)
+        {
+            await rig.Outcomes.NextAsync();
+        }
+
+        lock (sequence)
+        {
+            sequence.Should().Equal($"LinkState:{Bob}", "Transmitted:1", "Transmitted:2", $"LinkState:{Carol}", "Transmitted:3");
+        }
+    }
+
+    [Fact]
+    public async Task Nothing_is_received_after_the_drops_when_the_modem_is_disposed()
+    {
+        var rig = new Rig();
+        rig.Modem.SetIdentity("M0LTE-1");
+        var sequence = new List<string>();
+        rig.Modem.Received += _ => { lock (sequence) { sequence.Add("Received"); } };
+        rig.Modem.Dropped += e => { lock (sequence) { sequence.Add($"Dropped:{e.Tag.Value}"); } };
+        rig.Driver.HoldWrites = true;
+        rig.Driver.ReceiveGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Modem.Send(new byte[] { 1 }, Bob, Alice, LinkProtocol.Ax25Frame, new HostTag(1));
+        await rig.Driver.WaitForWriteStartedAsync();
+
+        Task dispose = rig.Modem.DisposeAsync().AsTask();
+        rig.Driver.ReceiveGate.SetResult();
+        await dispose;
+
+        lock (sequence)
+        {
+            int firstDrop = sequence.FindIndex(x => x.StartsWith("Dropped", StringComparison.Ordinal));
+            firstDrop.Should().BeGreaterThanOrEqualTo(0);
+            sequence.Skip(firstDrop).Should().NotContain("Received");
+        }
+
+        rig.Dispose();
+    }
+
+    [Fact]
     public void Options_are_checked()
     {
         var driver = new FakeDriver();
@@ -464,6 +538,10 @@ public sealed class KissPacketModemTests
 
         public bool FailNextWrite { get; set; }
 
+        public bool CancelAsIoError { get; set; }
+
+        public TaskCompletionSource? ReceiveGate { get; set; }
+
         public IReadOnlyList<byte[]> Written
         {
             get
@@ -519,11 +597,30 @@ public sealed class KissPacketModemTests
 
             var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             started.Writer.TryWrite(tcs);
-            return tcs.Task.WaitAsync(cancellationToken);
+            return CancelAsIoError ? HeldAsIoErrorAsync(tcs.Task, cancellationToken) : tcs.Task.WaitAsync(cancellationToken);
+        }
+
+        private static async Task HeldAsIoErrorAsync(Task held, CancellationToken cancellationToken)
+        {
+            try
+            {
+                await held.WaitAsync(cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                throw new IOException("socket torn down");
+            }
         }
 
         public async IAsyncEnumerable<Ax25InboundFrame> ReceiveAsync([System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
+            if (ReceiveGate is { } gate)
+            {
+                // Deliberately ignores cancellation: a driver that is slow to notice it is being torn down.
+                await gate.Task;
+                yield return new Ax25InboundFrame(new byte[] { 9 }, 0, DateTimeOffset.UnixEpoch);
+            }
+
             while (await inbound.Reader.WaitToReadAsync(cancellationToken))
             {
                 while (inbound.Reader.TryRead(out Ax25InboundFrame f))

@@ -13,7 +13,7 @@ namespace Packet.Kiss;
 /// The capabilities are <see cref="ModemCapabilities.PlainModem"/>. <c>Send</c> ignores both addresses, <c>reportWanted</c> and the
 /// priority (frames go out in call order, which keeps the bytes to the TNC identical to a driver used directly).
 /// <see cref="Transmitted"/> is raised when the write completes, so it is approximate. Each address gets one
-/// <see cref="LinkKnowledge.Configured"/> link state at its first send. Events are raised outside any lock a host call takes.
+/// <see cref="LinkKnowledge.Configured"/> link state at its first send, raised from the writer just before that address's first write. Events are raised outside any lock a host call takes.
 /// The shim does not own the driver and does not dispose it.
 /// </remarks>
 public sealed class KissPacketModem : IPacketModem, IAsyncDisposable
@@ -169,7 +169,6 @@ public sealed class KissPacketModem : IPacketModem, IAsyncDisposable
         }
 
         LinkStateEvent? first = null;
-        Pending item;
         lock (gate)
         {
             ObjectDisposedException.ThrowIf(disposed, this);
@@ -198,13 +197,7 @@ public sealed class KissPacketModem : IPacketModem, IAsyncDisposable
                 }
             }
 
-            item = new Pending(datagram.ToArray(), to, tag);
-            queue.Writer.TryWrite(item);
-        }
-
-        if (first is not null)
-        {
-            LinkState?.Invoke(first.Value);
+            queue.Writer.TryWrite(new Pending(datagram.ToArray(), to, tag, first));
         }
 
         return SendResult.Accepted;
@@ -242,11 +235,14 @@ public sealed class KissPacketModem : IPacketModem, IAsyncDisposable
 
         queue.Writer.TryComplete();
         await stop.CancelAsync().ConfigureAwait(false);
-        await writer.ConfigureAwait(false);
+
+        // The receive pump ends first, so nothing is received after the drops.
         if (pumpTask is not null)
         {
             await pumpTask.ConfigureAwait(false);
         }
+
+        await writer.ConfigureAwait(false);
 
         stop.Dispose();
     }
@@ -257,20 +253,26 @@ public sealed class KissPacketModem : IPacketModem, IAsyncDisposable
         {
             await foreach (Pending item in queue.Reader.ReadAllAsync(stop.Token).ConfigureAwait(false))
             {
+                if (item.FirstLinkState is { } configured)
+                {
+                    LinkState?.Invoke(configured);
+                }
+
                 try
                 {
                     await kiss.SendAsync(item.Datagram, stop.Token).ConfigureAwait(false);
                 }
-                catch (Exception) when (!stop.IsCancellationRequested)
+                catch (Exception)
                 {
                     // A failed write is the datagram's end; the link ending is reported by a later slice.
+                    // During dispose a driver may turn the cancellation into any exception, so stop on that, not on the type.
                     Dropped?.Invoke(new DroppedEvent(item.Tag, DropReason.LinkClosed));
+                    if (stop.IsCancellationRequested)
+                    {
+                        break;
+                    }
+
                     continue;
-                }
-                catch (OperationCanceledException)
-                {
-                    Dropped?.Invoke(new DroppedEvent(item.Tag, DropReason.LinkClosed));
-                    break;
                 }
 
                 RaiseTransmitted(item);
@@ -362,5 +364,5 @@ public sealed class KissPacketModem : IPacketModem, IAsyncDisposable
         return true;
     }
 
-    private sealed record Pending(byte[] Datagram, LinkAddress To, HostTag Tag);
+    private sealed record Pending(byte[] Datagram, LinkAddress To, HostTag Tag, LinkStateEvent? FirstLinkState);
 }
