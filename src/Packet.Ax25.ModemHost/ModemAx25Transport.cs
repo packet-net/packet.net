@@ -126,7 +126,14 @@ public sealed partial class ModemAx25Transport : ITxCompletionTransport, ILinkAd
         if (_lifetime is { } lifetime)
         {
             lifetime.Closed += _onClosed;
-            _closed = lifetime.IsClosed;
+            if (lifetime.IsClosed)
+            {
+                // Under the gate and never a plain store: a Closed raised since the subscription must not be overwritten.
+                lock (_gate)
+                {
+                    _closed = true;
+                }
+            }
         }
 
         if (_followsChannelBusy)
@@ -484,11 +491,21 @@ public sealed partial class ModemAx25Transport : ITxCompletionTransport, ILinkAd
     private void OnClosed()
     {
         TaskCompletionSource? waiter;
+        Waiter[] stranded;
         lock (_gate)
         {
             _closed = true;
             waiter = _waiter;
             _waiter = null;
+
+            // A modem that has closed may never report on what it was holding: the sends still waiting for a report end here.
+            stranded = [.. _outstanding.Values.SelectMany(o => o.Waiters)];
+            _outstanding.Clear();
+        }
+
+        foreach (Waiter lost in stranded)
+        {
+            lost.Source.TrySetException(new InvalidOperationException("modem closed"));
         }
 
         waiter?.TrySetResult();
@@ -709,6 +726,12 @@ public sealed partial class ModemAx25Transport : ITxCompletionTransport, ILinkAd
         string key = _exactTransmitted ? Convert.ToBase64String(frame) : $"#{Interlocked.Increment(ref _unrepeatable)}";
         lock (_gate)
         {
+            if (_closed)
+            {
+                wait?.Source.TrySetException(new InvalidOperationException("modem closed"));
+                return;
+            }
+
             if (_outstanding.TryGetValue(key, out Outstanding? original))
             {
                 if (wait is not null)
@@ -731,9 +754,23 @@ public sealed partial class ModemAx25Transport : ITxCompletionTransport, ILinkAd
 
         if (!refusedAtOnce)
         {
+            bool closedMeanwhile;
             lock (_gate)
             {
-                _outstanding[key] = entry;
+                closedMeanwhile = _closed;
+                if (!closedMeanwhile)
+                {
+                    _outstanding[key] = entry;
+                }
+            }
+
+            if (closedMeanwhile)
+            {
+                // The modem closed between the send and this registration, and may never report: end the waiters now.
+                foreach (Waiter lost in entry.Waiters)
+                {
+                    lost.Source.TrySetException(new InvalidOperationException("modem closed"));
+                }
             }
         }
 

@@ -113,14 +113,34 @@ public class ModemAx25TransportViewsTests
 
     private sealed class LifetimeModem(FakePacketModem inner) : IPacketModem, IModemLifetime
     {
-        public bool IsClosed { get; private set; }
+        private Action? closed;
 
-        public event Action? Closed;
+        public bool IsClosed { get; set; }
+
+        /// <summary>Raise <see cref="Closed"/> as soon as a handler subscribes, while <see cref="IsClosed"/> still reads false: a close that lands between the subscription and the read.</summary>
+        public bool CloseOnSubscribe { get; set; }
+
+        /// <summary>Close inside <see cref="Send"/>, after the datagram is accepted: a close racing the send that registers it.</summary>
+        public bool CloseDuringSend { get; set; }
+
+        public event Action? Closed
+        {
+            add
+            {
+                closed += value;
+                if (CloseOnSubscribe)
+                {
+                    value?.Invoke();
+                }
+            }
+
+            remove => closed -= value;
+        }
 
         public void Close()
         {
             IsClosed = true;
-            Closed?.Invoke();
+            closed?.Invoke();
         }
 
         public ModemCapabilities Capabilities => inner.Capabilities;
@@ -151,8 +171,16 @@ public class ModemAx25TransportViewsTests
 
         public IdentityResult SetIdentity(string callsign) => inner.SetIdentity(callsign);
 
-        public SendResult Send(ReadOnlyMemory<byte> datagram, LinkAddress to, LinkAddress from, byte protocol, HostTag tag, bool reportWanted = false, SendPriority priority = SendPriority.Ordinary) =>
-            inner.Send(datagram, to, from, protocol, tag, reportWanted, priority);
+        public SendResult Send(ReadOnlyMemory<byte> datagram, LinkAddress to, LinkAddress from, byte protocol, HostTag tag, bool reportWanted = false, SendPriority priority = SendPriority.Ordinary)
+        {
+            SendResult result = inner.Send(datagram, to, from, protocol, tag, reportWanted, priority);
+            if (CloseDuringSend)
+            {
+                Close();
+            }
+
+            return result;
+        }
 
         public int Cancel(HostTag tag) => inner.Cancel(tag);
 
@@ -196,6 +224,65 @@ public class ModemAx25TransportViewsTests
         Exception awaiting = (await transport.Awaiting(t => t.SendAwaitingCompletionAsync(new byte[] { 1 })).Should().ThrowAsync<InvalidOperationException>()).Which;
         awaiting.Message.Should().Be("modem closed");
         fake.Sends.Should().BeEmpty("nothing reached the modem after it closed");
+    }
+
+    [Fact]
+    public async Task Frames_already_handed_up_come_out_before_the_stream_ends()
+    {
+        var fake = new FakePacketModem();
+        var modem = new LifetimeModem(fake);
+        await using var transport = new ModemAx25Transport(ModemFramePort.Attach(modem), modem, new FakeTimeProvider(Start));
+        byte[] frame = FramePortFrames.I("M0XYZ-1", "G4ABC-1", ns: 0, nr: 0);
+        fake.RaiseReceived(new ReceivedEvent(
+            frame, LinkAddress.FromAscii("G4ABC-1"), LinkProtocol.Ax25Frame, Addressing.ToThisStation, LinkAddress.FromAscii("M0XYZ-1"), -5.0));
+
+        modem.Close();
+
+        using var stop = new CancellationTokenSource();
+        await using IAsyncEnumerator<Ax25InboundFrame> frames = transport.ReceiveAsync(stop.Token).GetAsyncEnumerator();
+        (await frames.MoveNextAsync().AsTask().WaitAsync(Backstop)).Should().BeTrue("the frame the modem handed up before it closed is still the stack's");
+        frames.Current.Ax25.ToArray().Should().Equal(frame);
+        (await frames.MoveNextAsync().AsTask().WaitAsync(Backstop)).Should().BeFalse("then the stream ends");
+    }
+
+    [Fact]
+    public async Task A_close_that_lands_after_the_subscription_is_not_lost()
+    {
+        var modem = new LifetimeModem(new FakePacketModem()) { CloseOnSubscribe = true };
+
+        await using var transport = new ModemAx25Transport(ModemFramePort.Attach(modem), modem, new FakeTimeProvider(Start));
+
+        transport.IsClosed.Should().BeTrue("the constructor does not overwrite a close it was told of");
+    }
+
+    [Fact]
+    public async Task A_send_racing_the_close_ends_instead_of_waiting_for_a_report_that_never_comes()
+    {
+        var fake = new FakePacketModem();
+        var modem = new LifetimeModem(fake) { CloseDuringSend = true };
+        await using var transport = new ModemAx25Transport(ModemFramePort.Attach(modem), modem, new FakeTimeProvider(Start));
+
+        Task<TxCompletion> sent = transport.SendAwaitingCompletionAsync(FramePortFrames.I("M0XYZ-1", "G4ABC-1", ns: 0, nr: 0));
+
+        Exception fault = (await sent.Awaiting(t => t.WaitAsync(Backstop)).Should().ThrowAsync<InvalidOperationException>()).Which;
+        fault.Message.Should().Be("modem closed");
+        fake.Sends.Should().HaveCount(1, "the datagram was accepted before the close");
+        transport.Describe().Should().Contain("outstanding=0");
+    }
+
+    [Fact]
+    public async Task A_send_waiting_when_the_modem_closes_ends()
+    {
+        var fake = new FakePacketModem();
+        var modem = new LifetimeModem(fake);
+        await using var transport = new ModemAx25Transport(ModemFramePort.Attach(modem), modem, new FakeTimeProvider(Start));
+        Task<TxCompletion> sent = transport.SendAwaitingCompletionAsync(FramePortFrames.I("M0XYZ-1", "G4ABC-1", ns: 0, nr: 0));
+        sent.IsCompleted.Should().BeFalse();
+
+        modem.Close();
+
+        Exception fault = (await sent.Awaiting(t => t.WaitAsync(Backstop)).Should().ThrowAsync<InvalidOperationException>()).Which;
+        fault.Message.Should().Be("modem closed");
     }
 
     [Fact]
