@@ -24,6 +24,13 @@ public interface ILinkRateSource
     LinkRate? RateFor(string callsign);
 
     /// <summary>
+    /// The link-layer acknowledgement timer the modem's own tuning would set for the neighbour named by its <c>CALL-SSID</c>
+    /// text, or null when it has no honest figure (no measured reply wait or back rate). A layer above AX.25 keeps its own
+    /// timer at or above it, so a retransmission cannot beat the link's reply wait.
+    /// </summary>
+    TimeSpan? LinkTimerFor(string callsign);
+
+    /// <summary>
     /// Raised when a neighbour's figures change, with the neighbour's <c>CALL-SSID</c> text.
     /// Inside the station's lock when a link-state event caused the change: copy and return.
     /// </summary>
