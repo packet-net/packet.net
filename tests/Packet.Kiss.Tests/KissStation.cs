@@ -11,6 +11,8 @@ namespace Packet.Kiss.Tests;
 internal sealed class KissStation : IAsyncDisposable
 {
     private readonly KissTcpClient client;
+    private readonly CountSignal completions = new();
+    private readonly CompletionObserver? observed;
     private readonly OneAtATimeAckModeTransport? pacing;
     private readonly KissPacketModem? modem;
     private readonly ModemFramePort? port;
@@ -24,6 +26,7 @@ internal sealed class KissStation : IAsyncDisposable
         if (shim is not null)
         {
             modem = new KissPacketModem(client, shim, time);
+            modem.Transmitted += _ => completions.Increment();
             modem.SetIdentity(call.ToString());
             port = ModemFramePort.Attach(modem);
             port.SetIdentity(call.ToString());
@@ -37,7 +40,8 @@ internal sealed class KissStation : IAsyncDisposable
         }
         else
         {
-            stack = client;
+            observed = new CompletionObserver(client, completions);
+            stack = observed;
         }
 
         Stack = stack;
@@ -45,6 +49,9 @@ internal sealed class KissStation : IAsyncDisposable
     }
 
     public Callsign Call { get; }
+
+    /// <summary>Waits until this many transmissions have ended: ACKMODE echoes taken by the driver (directly), or <c>Transmitted</c> events (shim).</summary>
+    public Task WaitForCompletionsAsync(int count) => completions.AtLeastAsync(count);
 
     public Ax25Listener Listener { get; }
 
@@ -85,6 +92,60 @@ internal sealed class KissStation : IAsyncDisposable
         }
 
         await client.DisposeAsync();
+    }
+
+    /// <summary>Counts echoes the driver has taken, for the stack straight on the driver; forwards everything else unchanged.</summary>
+    private sealed class CompletionObserver(KissTcpClient inner, CountSignal completions) : ITxCompletionTransport
+    {
+        public Task SendAsync(ReadOnlyMemory<byte> ax25, CancellationToken cancellationToken = default)
+            => inner.SendAsync(ax25, cancellationToken);
+
+        public async Task<TxCompletion> SendAwaitingCompletionAsync(ReadOnlyMemory<byte> ax25, TimeSpan? timeout = null, CancellationToken cancellationToken = default)
+        {
+            TxCompletion done = await inner.SendAwaitingCompletionAsync(ax25, timeout, cancellationToken).ConfigureAwait(false);
+            completions.Increment();
+            return done;
+        }
+
+        public IAsyncEnumerable<Ax25InboundFrame> ReceiveAsync(CancellationToken cancellationToken = default)
+            => ((IAx25Transport)inner).ReceiveAsync(cancellationToken);
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class CountSignal
+    {
+        private readonly object gate = new();
+        private readonly List<(int Target, TaskCompletionSource Done)> waiters = [];
+        private int count;
+
+        public void Increment()
+        {
+            lock (gate)
+            {
+                count++;
+                foreach ((int target, TaskCompletionSource done) in waiters.Where(w => w.Target <= count).ToList())
+                {
+                    done.TrySetResult();
+                    waiters.Remove((target, done));
+                }
+            }
+        }
+
+        public Task AtLeastAsync(int target)
+        {
+            lock (gate)
+            {
+                if (count >= target)
+                {
+                    return Task.CompletedTask;
+                }
+
+                var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                waiters.Add((target, done));
+                return done.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            }
+        }
     }
 
     /// <summary>

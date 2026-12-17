@@ -49,8 +49,8 @@ internal sealed class KissTestRelay
     /// <summary>Hold each ACKMODE echo until <see cref="ReleaseEchoes"/>, so a frame's echo arrives later than its write.</summary>
     public bool HoldEchoes { get; set; }
 
-    /// <summary>Sends every held echo to the side that wrote the frame.</summary>
-    public async Task ReleaseEchoesAsync()
+    /// <summary>Sends every held echo to the side that wrote the frame, and says how many each side was sent.</summary>
+    public async Task<int[]> ReleaseEchoesAsync()
     {
         List<(int Side, byte[] Bytes)> held;
         lock (gate)
@@ -59,10 +59,14 @@ internal sealed class KissTestRelay
             heldEchoes.Clear();
         }
 
+        var counts = new int[2];
         foreach ((int side, byte[] bytes) in held)
         {
             await WriteAsync(side, bytes);
+            counts[side]++;
         }
+
+        return counts;
     }
 
     /// <summary>Ends the KISS stream the client on <paramref name="side"/> reads from, as a TNC link that goes away does.</summary>

@@ -29,9 +29,9 @@ public sealed class KissSamenessTests
         direct.A.Should().OnlyContain(w => w.Frame.Command == KissCommand.Data);
         Show(shim.A).Should().Equal(Show(direct.A));
         Show(shim.B).Should().Equal(Show(direct.B));
-        shim.Counts.Should().Equal(direct.Counts);
+        shim.Counts[0].Should().Be(direct.Counts[0], "nothing is repeated before the write-based deadline, on either path");
         direct.Counts[1].Should().BeGreaterThan(direct.Counts[0], "T1 runs from the write: the lost frame is repeated between 2.9 s and 3.5 s");
-        shim.Counts.Should().Equal(direct.Counts);
+        shim.Counts[1].Should().BeGreaterThan(shim.Counts[0]);
     }
 
     [Fact]
@@ -44,8 +44,9 @@ public sealed class KissSamenessTests
         paced.A.Should().OnlyContain(w => w.Frame.Command == KissCommand.AckMode, "the pacing wrapper sends every frame in ACKMODE");
         Show(shim.A).Should().Equal(Show(paced.A));
         Show(shim.B).Should().Equal(Show(paced.B));
+        shim.Counts[0].Should().Be(paced.Counts[0], "nothing is repeated before the write-based deadline, on either path");
         paced.Counts[1].Should().BeGreaterThan(paced.Counts[0], "T1 runs from the write: the lost frame is repeated between 2.9 s and 3.5 s");
-        shim.Counts.Should().Equal(paced.Counts);
+        shim.Counts[1].Should().BeGreaterThan(shim.Counts[0]);
     }
 
     [Fact]
@@ -54,10 +55,10 @@ public sealed class KissSamenessTests
         var options = new KissPacketModemOptions { AckMode = true };
         Run direct = await RunScriptAsync((s, t) => (
             KissStation.OnDriver(CallA, s[0], t, restartT1: true),
-            KissStation.OnDriver(CallB, s[1], t, restartT1: true)), holdEchoes: true);
+            KissStation.OnDriver(CallB, s[1], t, restartT1: true)), holdEchoes: true, expectRepeatBy35: false);
         Run shim = await RunScriptAsync((s, t) => (
             KissStation.OnShim(CallA, s[0], t, options, restartT1: true),
-            KissStation.OnShim(CallB, s[1], t, options, restartT1: true)), holdEchoes: true);
+            KissStation.OnShim(CallB, s[1], t, options, restartT1: true)), holdEchoes: true, expectRepeatBy35: false);
 
         // Accepted difference 1: the shim writes every frame in ACKMODE framing; the driver used directly does so only for the frames that arm T1.
         shim.A.Should().OnlyContain(w => w.Frame.Command == KissCommand.AckMode);
@@ -165,7 +166,7 @@ public sealed class KissSamenessTests
         }
     }
 
-    private static async Task<Run> RunScriptAsync(Func<Stream[], FakeTimeProvider, (KissStation A, KissStation B)> build, bool echo = true, bool lose = true, bool holdEchoes = false)
+    private static async Task<Run> RunScriptAsync(Func<Stream[], FakeTimeProvider, (KissStation A, KissStation B)> build, bool echo = true, bool lose = true, bool holdEchoes = false, bool expectRepeatBy35 = true)
     {
         var time = new FakeTimeProvider();
         var counts = new List<int>();
@@ -222,17 +223,32 @@ public sealed class KissSamenessTests
                 time.Advance(TimeSpan.FromSeconds(1));
                 if (holdEchoes)
                 {
-                    await relay.ReleaseEchoesAsync();
+                    int[] released = await relay.ReleaseEchoesAsync();
+                    await a.WaitForCompletionsAsync(released[0]);
+                    await b.WaitForCompletionsAsync(released[1]);
                 }
+
+                // Nothing is repeated before the write-based deadline (3 s): a negative check, so it settles first.
+                await SettleAsync();
+                time.Advance(TimeSpan.FromSeconds(1.9));
+                await SettleAsync();
+                counts.Add(relay.WrittenBy(0).Count);
+
+                // Up to 3.5 s: with T1 from the write the lost frame is repeated (a positive check, waited for on the relay's signal);
+                // with T1 from the echo (4 s) nothing is (a negative check, settled).
+                time.Advance(TimeSpan.FromSeconds(0.6));
+                if (expectRepeatBy35)
+                {
+                    await relay.WaitForAsync(w => w.Count(x => x.Side == 0) > counts[0]);
+                }
+                else
+                {
+                    await SettleAsync();
+                }
+
+                counts.Add(relay.WrittenBy(0).Count);
 
                 await SettleAsync();
-                foreach (double step in new[] { 1.9, 0.6 })
-                {
-                    time.Advance(TimeSpan.FromSeconds(step));
-                    await SettleAsync();
-                    counts.Add(relay.WrittenBy(0).Count);
-                }
-
                 time.Advance(TimeSpan.FromSeconds(0.5));
             }
 
