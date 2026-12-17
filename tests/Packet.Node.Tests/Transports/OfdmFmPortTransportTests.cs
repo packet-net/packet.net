@@ -75,11 +75,8 @@ public class OfdmFmPortTransportTests
         field.Should().NotBeNull("the host's Transmitted event is a field-like event");
         var handlers = ((Delegate)field.GetValue(a.Station)!).GetInvocationList();
         int tuning = Array.FindIndex(handlers, d => ReferenceEquals(d.Target, a.Tuning));
-        // The frame port is a forwarding shell over Packet.Ax25.ModemHost's ModemFramePort, and it is the inner port that subscribes to the host.
-        object innerPort = typeof(Packet.Ax25.OfdmFm.OfdmFmFramePort)
-            .GetField("_port", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-            .GetValue(a.FramePort)!;
-        int port = Array.FindIndex(handlers, d => ReferenceEquals(d.Target, innerPort));
+        // The node's port holds the modem-neutral frame port itself, so it is the handler's target.
+        int port = Array.FindIndex(handlers, d => ReferenceEquals(d.Target, a.FramePort));
 
         tuning.Should().BeGreaterThanOrEqualTo(0, "the tuning listens for transmitted bursts");
         port.Should().BeGreaterThanOrEqualTo(0, "the frame port listens for transmitted bursts");
