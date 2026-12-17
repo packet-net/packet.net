@@ -1,0 +1,217 @@
+using Packet.Core;
+using Microsoft.Extensions.Time.Testing;
+using Packet.Ax25.Session;
+using Packet.Ax25.Transport;
+using Packet.Kiss;
+
+namespace Packet.Kiss.Tests;
+
+/// <summary>
+/// One fixed stack script, run with the listener straight on the KISS driver (today's path) and again through the shim and the modem-neutral transport.
+/// The script: connect, a payload each way with the first I frame lost (so T1 runs out and the frame is repeated), disconnect.
+/// What each side writes to its TNC, with the fake clock's time at each write (the T1 deadline shows as the time of the repeat), must match.
+/// </summary>
+public sealed class KissSamenessTests
+{
+    private static readonly TimeSpan Backstop = TimeSpan.FromSeconds(30);
+    private static readonly Callsign CallA = new("M0AAA", 1);
+    private static readonly Callsign CallB = new("M0BBB", 2);
+
+    [Fact]
+    public async Task Default_mode_writes_the_same_bytes_at_the_same_times()
+    {
+        Run direct = await RunScriptAsync((s, t) => (KissStation.OnDriver(CallA, s[0], t), KissStation.OnDriver(CallB, s[1], t)));
+        Run shim = await RunScriptAsync((s, t) => (
+            KissStation.OnShim(CallA, s[0], t, new KissPacketModemOptions()),
+            KissStation.OnShim(CallB, s[1], t, new KissPacketModemOptions())));
+
+        direct.A.Should().Contain(w => w.Dropped, "the script loses a frame, so T1 ran out");
+        direct.A.Should().OnlyContain(w => w.Frame.Command == KissCommand.Data);
+        Show(shim.A).Should().Equal(Show(direct.A));
+        Show(shim.B).Should().Equal(Show(direct.B));
+    }
+
+    [Fact]
+    public async Task Ackmode_writes_the_same_bytes_at_the_same_times()
+    {
+        var options = new KissPacketModemOptions { AckMode = true, AckTimeout = TimeSpan.FromSeconds(5) };
+        Run paced = await RunScriptAsync((s, t) => (KissStation.OnPacedDriver(CallA, s[0], t), KissStation.OnPacedDriver(CallB, s[1], t)));
+        Run shim = await RunScriptAsync((s, t) => (KissStation.OnShim(CallA, s[0], t, options), KissStation.OnShim(CallB, s[1], t, options)));
+
+        paced.A.Should().OnlyContain(w => w.Frame.Command == KissCommand.AckMode, "the pacing wrapper sends every frame in ACKMODE");
+        Show(shim.A).Should().Equal(Show(paced.A));
+        Show(shim.B).Should().Equal(Show(paced.B));
+    }
+
+    [Fact]
+    public async Task T1_from_tx_complete_alone_writes_the_same_frames_at_the_same_times_in_ackmode_framing()
+    {
+        var options = new KissPacketModemOptions { AckMode = true };
+        Run direct = await RunScriptAsync((s, t) => (
+            KissStation.OnDriver(CallA, s[0], t, restartT1: true),
+            KissStation.OnDriver(CallB, s[1], t, restartT1: true)));
+        Run shim = await RunScriptAsync((s, t) => (
+            KissStation.OnShim(CallA, s[0], t, options, restartT1: true),
+            KissStation.OnShim(CallB, s[1], t, options, restartT1: true)));
+
+        // Accepted difference 1: the shim writes every frame in ACKMODE framing; the driver used directly does so only for the frames that arm T1.
+        shim.A.Should().OnlyContain(w => w.Frame.Command == KissCommand.AckMode);
+        shim.B.Should().OnlyContain(w => w.Frame.Command == KissCommand.AckMode);
+        KissCommand[] directCommands = [.. direct.A.Concat(direct.B).Select(w => w.Frame.Command).Distinct()];
+        directCommands.Should().Contain(KissCommand.Data).And.Contain(KissCommand.AckMode);
+
+        // Apart from that, the same AX.25 frames at the same times.
+        ShowAx25(shim.A).Should().Equal(ShowAx25(direct.A));
+        ShowAx25(shim.B).Should().Equal(ShowAx25(direct.B));
+    }
+
+    [Fact]
+    public async Task Without_echoes_the_shim_still_writes_what_the_direct_path_writes()
+    {
+        var options = new KissPacketModemOptions { AckMode = true };
+        Run direct = await RunScriptAsync(
+            (s, t) => (KissStation.OnDriver(CallA, s[0], t, restartT1: true), KissStation.OnDriver(CallB, s[1], t, restartT1: true)),
+            echo: false,
+            lose: false);
+        Run shim = await RunScriptAsync(
+            (s, t) => (KissStation.OnShim(CallA, s[0], t, options, restartT1: true), KissStation.OnShim(CallB, s[1], t, options, restartT1: true)),
+            echo: false,
+            lose: false);
+
+        ShowAx25(shim.A).Should().Equal(ShowAx25(direct.A));
+        ShowAx25(shim.B).Should().Equal(ShowAx25(direct.B));
+    }
+
+    [Fact]
+    public async Task A_frame_repeated_while_its_first_copy_waits_for_an_echo_is_written_once_by_the_shim_and_twice_directly()
+    {
+        // Accepted difference 2, named literally: under ACKMODE the shim's frame port does not write a frame again while its first copy is outstanding.
+        byte[] frame = UiFrame();
+
+        var time = new FakeTimeProvider();
+        var relay = new KissTestRelay(time, echoAckMode: false);
+        await using (var direct = KissStation.OnDriver(CallA, relay.Clients[0], time, restartT1: true))
+        {
+            await direct.Stack.SendAsync(frame);
+            await direct.Stack.SendAsync(frame);
+            await relay.WaitForAsync(w => w.Count(x => x.Side == 0) >= 2);
+        }
+
+        relay.WrittenBy(0).Should().HaveCount(2);
+        await relay.StopAsync();
+
+        time = new FakeTimeProvider();
+        relay = new KissTestRelay(time, echoAckMode: false);
+        await using (var shim = KissStation.OnShim(CallA, relay.Clients[0], time, new KissPacketModemOptions { AckMode = true }, restartT1: true))
+        {
+            await shim.Stack.SendAsync(frame);
+            await shim.Stack.SendAsync(frame);
+            await shim.Stack.SendAsync(UiFrame(info: 0x22));
+            await relay.WaitForAsync(w => w.Count(x => x.Side == 0) >= 2);
+        }
+
+        relay.WrittenBy(0).Select(w => w.Ax25).Should().HaveCount(2, "the repeat of the first frame was not written; the different frame was");
+        relay.WrittenBy(0)[0].Ax25.Should().Equal(frame);
+        await relay.StopAsync();
+    }
+
+    private static List<string> Show(IReadOnlyList<KissTestRelay.Written> writes)
+        => [.. writes.Select(w => $"{w.At:O} {w.Frame.Command} {Convert.ToHexString(w.Frame.Payload)} dropped={w.Dropped}")];
+
+    private static List<string> ShowAx25(IReadOnlyList<KissTestRelay.Written> writes)
+        => [.. writes.Select(w => $"{w.At:O} {Convert.ToHexString(w.Ax25)} dropped={w.Dropped}")];
+
+    private static byte[] UiFrame(byte info = 0x11)
+    {
+        var bytes = new List<byte>();
+        AddAddress(bytes, "M0BBB", 2, last: false);
+        AddAddress(bytes, "M0AAA", 1, last: true);
+        bytes.Add(0x03);
+        bytes.Add(0xF0);
+        bytes.Add(info);
+        return [.. bytes];
+    }
+
+    private static void AddAddress(List<byte> bytes, string call, int ssid, bool last)
+    {
+        foreach (char c in call.PadRight(6))
+        {
+            bytes.Add((byte)(c << 1));
+        }
+
+        bytes.Add((byte)(0x60 | (ssid << 1) | (last ? 1 : 0)));
+    }
+
+    private sealed record Run(IReadOnlyList<KissTestRelay.Written> A, IReadOnlyList<KissTestRelay.Written> B);
+
+    private static async Task<Run> RunScriptAsync(Func<Stream[], FakeTimeProvider, (KissStation A, KissStation B)> build, bool echo = true, bool lose = true)
+    {
+        var time = new FakeTimeProvider();
+        var relay = new KissTestRelay(time, echo);
+        int lost = 0;
+        relay.Drop = (side, frame) =>
+        {
+            byte[] ax25 = frame.Command == KissCommand.AckMode ? frame.Payload[2..] : frame.Payload;
+            return lose && side == 0 && ax25.Length > 14 && (ax25[14] & 0x01) == 0 && Interlocked.Exchange(ref lost, 1) == 0;
+        };
+        (KissStation a, KissStation b) = build(relay.Clients, time);
+        await using (a)
+        await using (b)
+        {
+            var accepted = new TaskCompletionSource<Ax25Session>(TaskCreationOptions.RunContinuationsAsynchronously);
+            b.Listener.SessionAccepted += (_, e) => accepted.TrySetResult(e.Session);
+            await a.Listener.StartAsync();
+            await b.Listener.StartAsync();
+
+            using var cts = new CancellationTokenSource(Backstop);
+            Ax25Session sessionA = await a.Listener.ConnectAsync(CallB, CallA, extended: false, preConnectXidNegotiatesSrej: false, cts.Token);
+            Ax25Session sessionB = await accepted.Task.WaitAsync(cts.Token);
+
+            var gotB = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var gotA = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var closedA = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            sessionB.DataLinkSignalEmitted += (_, sig) =>
+            {
+                if (sig is DataLinkDataIndication)
+                {
+                    gotB.TrySetResult();
+                }
+            };
+            sessionA.DataLinkSignalEmitted += (_, sig) =>
+            {
+                if (sig is DataLinkDataIndication)
+                {
+                    gotA.TrySetResult();
+                }
+
+                if (sig is DataLinkDisconnectConfirm or DataLinkDisconnectIndication)
+                {
+                    closedA.TrySetResult();
+                }
+            };
+
+            sessionA.PostEvent(new DlDataRequest(new byte[] { 1, 2, 3, 4, 5 }));
+            if (lose)
+            {
+                await relay.WaitForAsync(w => w.Any(x => x.Dropped));
+
+                // T1 runs out: the lost I frame is sent again at that time.
+                time.Advance(TimeSpan.FromSeconds(3));
+            }
+
+            await gotB.Task.WaitAsync(cts.Token);
+            sessionB.PostEvent(new DlDataRequest(new byte[] { 9, 8, 7 }));
+            await gotA.Task.WaitAsync(cts.Token);
+
+            // Without echoes the script stops once data has gone both ways: the disconnect adds nothing to the comparison.
+            if (echo)
+            {
+                sessionA.PostEvent(new DlDisconnectRequest());
+                await closedA.Task.WaitAsync(cts.Token);
+            }
+        }
+
+        await relay.StopAsync();
+        return new Run(relay.WrittenBy(0), relay.WrittenBy(1));
+    }
+}
