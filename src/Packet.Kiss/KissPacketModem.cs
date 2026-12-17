@@ -28,6 +28,7 @@ public sealed class KissPacketModem : IPacketModem, IAsyncDisposable
     private readonly CancellationTokenSource stop = new();
     private readonly Task writer;
     private readonly HashSet<Pending> waiting = [];
+    private readonly HashSet<Task> outcomeTasks = [];
     private Task? pump;
     private string? callsign;
     private int nextBurst;
@@ -83,7 +84,11 @@ public sealed class KissPacketModem : IPacketModem, IAsyncDisposable
     public double NowSeconds => time.GetElapsedTime(startTimestamp).TotalSeconds;
 
     /// <inheritdoc />
-    /// <remarks>The receive pump starts with the first subscriber, so no frame arrives before a handler is there to see it.</remarks>
+    /// <remarks>
+    /// Without ACKMODE the receive pump starts with the first subscriber, so no frame arrives before a handler is there to see it. Under ACKMODE it starts at construction, because the drivers take
+    /// the TNC's echoes off the receive path; a frame that arrives before anyone has subscribed is discarded. Under ACKMODE <see cref="Transmitted"/> and <see cref="Dropped"/> are raised on pool threads and
+    /// may come in a different order from the echoes.
+    /// </remarks>
     public event Action<ReceivedEvent>? Received
     {
         add
@@ -310,15 +315,20 @@ public sealed class KissPacketModem : IPacketModem, IAsyncDisposable
         if (options.AckMode)
         {
             Pending[] unresolved;
+            Task[] running;
             lock (gate)
             {
                 unresolved = [.. waiting];
+                running = [.. outcomeTasks];
             }
 
             foreach (Pending item in unresolved)
             {
                 Resolve(item, DropReason.LinkClosed);
             }
+
+            // An outcome that was already being raised on another thread ends before the writer does, so nothing follows a dispose.
+            await Task.WhenAll(running).ConfigureAwait(false);
         }
     }
 
@@ -343,7 +353,11 @@ public sealed class KissPacketModem : IPacketModem, IAsyncDisposable
             echo = Task.FromException(ex);
         }
 
-        _ = AwaitOutcomeAsync(item, echo, timeout, timerCts);
+        Task outcome = AwaitOutcomeAsync(item, echo, timeout, timerCts);
+        lock (gate)
+        {
+            outcomeTasks.Add(outcome);
+        }
     }
 
     private async Task AwaitOutcomeAsync(Pending item, Task echo, Task timeout, CancellationTokenSource timerCts)

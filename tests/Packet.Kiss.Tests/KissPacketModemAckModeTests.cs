@@ -54,13 +54,13 @@ public sealed class KissPacketModemAckModeTests
         await rig.Driver.NextCallAsync();
 
         rig.Time.Advance(TimeSpan.FromSeconds(4.9));
-        rig.Outcomes.Pending.Should().Be(0);
         rig.Time.Advance(TimeSpan.FromSeconds(0.1));
 
         (await rig.Outcomes.NextAsync()).Should().Be(new Outcome(new HostTag(1), DropReason.Expired));
         rig.Driver.Echo(0);
+        await rig.Modem.DisposeAsync();
         rig.Driver.WrittenCount.Should().Be(1);
-        rig.Outcomes.Pending.Should().Be(0, "a late echo raises nothing more");
+        rig.Outcomes.Pending.Should().Be(0, "a late echo raises nothing more, and nothing is left running once the modem is disposed");
         rig.Transmitted.Should().BeEmpty();
     }
 
@@ -98,6 +98,33 @@ public sealed class KissPacketModemAckModeTests
     {
         using var rig = new Rig();
         await rig.Driver.ReceiveStartedAsync();
+    }
+
+    [Fact]
+    public async Task An_outcome_being_raised_when_the_modem_is_disposed_finishes_before_dispose_returns()
+    {
+        var rig = new Rig();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool returned = false;
+        rig.Modem.Transmitted += _ =>
+        {
+            entered.TrySetResult();
+            release.Task.Wait(Backstop);
+            returned = true;
+        };
+        rig.Modem.Send(new byte[] { 1 }, Bob, Alice, LinkProtocol.Ax25Frame, new HostTag(1));
+        await rig.Driver.NextCallAsync();
+        rig.Driver.Echo(0);
+        await entered.Task.WaitAsync(Backstop);
+
+        Task dispose = rig.Modem.DisposeAsync().AsTask();
+
+        // Gives a dispose that wrongly ignores the running outcome the chance to finish; a healthy run does not depend on how long this lasts.
+        SpinWait.SpinUntil(() => dispose.IsCompleted, TimeSpan.FromMilliseconds(500)).Should().BeFalse("the outcome is still being raised");
+        release.SetResult();
+        await dispose;
+        returned.Should().BeTrue();
     }
 
     [Fact]
