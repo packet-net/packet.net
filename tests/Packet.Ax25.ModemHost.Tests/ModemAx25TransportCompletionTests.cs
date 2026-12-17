@@ -48,12 +48,41 @@ public class ModemAx25TransportCompletionTests
         transport.Describe().Should().Contain("outstanding=2");
 
         modem.RaiseTransmitted(Report(2));
+
+        await repeat.WaitAsync(Guard);
+        first.IsCompleted.Should().BeFalse("the report was for the second send only");
+        transport.Describe().Should().Contain("outstanding=1");
+
         modem.RaiseTransmitted(Report(1));
 
         await first.WaitAsync(Guard);
-        await repeat.WaitAsync(Guard);
         transport.Describe().Should().Contain("outstanding=0");
         transport.Idle.Should().BeFalse("the stack has not started its pump");
+    }
+
+    [Fact]
+    public async Task Without_exact_transmitted_a_drop_ends_only_the_send_it_names()
+    {
+        var modem = new FakePacketModem { Capabilities = ModemCapabilities.AdaptiveModem with { ExactTransmitted = false } };
+        using var port = ModemFramePort.Attach(modem);
+        await using var transport = new ModemAx25Transport(port, modem, new FakeTimeProvider(Start));
+        var refusals = new List<string>();
+        transport.Refused += refusals.Add;
+        byte[] frame = Frame(0);
+
+        Task<TxCompletion> first = transport.SendAwaitingCompletionAsync(frame);
+        Task<TxCompletion> repeat = transport.SendAwaitingCompletionAsync(frame);
+        modem.RaiseDropped(new DroppedEvent(new HostTag(2), DropReason.Expired));
+
+        Exception fault = await repeat.Awaiting(t => t.WaitAsync(Guard)).Should().ThrowAsync<InvalidOperationException>().ContinueWith(t => t.Result.Which);
+        fault.Message.Should().Be("frame expired in the queue");
+        first.IsCompleted.Should().BeFalse("the drop was for the second send only");
+        refusals.Should().Equal(["frame expired in the queue"]);
+        transport.Describe().Should().Contain("outstanding=1");
+
+        modem.RaiseTransmitted(Report(1));
+        await first.WaitAsync(Guard);
+        transport.Describe().Should().Contain("outstanding=0");
     }
 
     [Fact]

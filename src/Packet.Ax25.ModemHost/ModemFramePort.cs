@@ -29,6 +29,8 @@ namespace Packet.Ax25.ModemHost;
 public sealed class ModemFramePort : IDisposable
 {
     private readonly IPacketModem _modem;
+    private readonly bool _adaptive;
+    private readonly bool _expeditedFirstSlot;
     private readonly Lock _gate = new();
     private readonly Dictionary<long, TaskCompletionSource<TransmittedEvent?>> _outstanding = [];
     private readonly Dictionary<long, LinkAddress> _ordinaryTo = [];
@@ -44,6 +46,9 @@ public sealed class ModemFramePort : IDisposable
     private ModemFramePort(IPacketModem modem)
     {
         _modem = modem;
+        ModemCapabilities stated = modem.Capabilities;
+        _adaptive = stated.Adaptive;
+        _expeditedFirstSlot = stated.ExpeditedFirstSlot;
         _onReceived = OnReceived;
         _onTransmitted = OnTransmitted;
         _onDropped = OnDropped;
@@ -142,14 +147,31 @@ public sealed class ModemFramePort : IDisposable
     {
         ArgumentNullException.ThrowIfNull(frame);
 
-        if (Plan(frame) is not { } plan)
+        (LinkAddress To, LinkAddress From, SendPriority Priority) plan;
+        if (Plan(frame) is { } read)
+        {
+            plan = read;
+        }
+        else if (_adaptive)
         {
             return Task.FromException<TransmittedEvent?>(new InvalidOperationException("frame addresses unreadable, not sent"));
+        }
+        else
+        {
+            // A modem with one fixed rate loses nothing by sending a frame it cannot read to everyone, as itself.
+            string? callsign = Callsign;
+            if (callsign is null)
+            {
+                return Task.FromException<TransmittedEvent?>(new ModemNoIdentityException("no callsign set, not sent"));
+            }
+
+            plan = (LinkAddress.Everyone, LinkAddress.FromAscii(callsign), SendPriority.Ordinary);
         }
 
         var done = new TaskCompletionSource<TransmittedEvent?>(TaskCreationOptions.RunContinuationsAsynchronously);
         long tag = Interlocked.Increment(ref _nextTag);
-        SendPriority priority = plan.Priority;
+        // Without a first slot on air, jumping the modem's queue buys little and could reorder a link's frames: every frame goes ordinary, in the order given.
+        SendPriority priority = _expeditedFirstSlot ? plan.Priority : SendPriority.Ordinary;
 
         // Registered before the call: the modem may report the datagram's fate as soon as it has released its lock.
         lock (_gate)
