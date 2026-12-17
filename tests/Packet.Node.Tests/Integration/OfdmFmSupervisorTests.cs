@@ -348,8 +348,18 @@ public sealed class OfdmFmSupervisorTests
     /// completion, CSMA parameters and a carrier-sense source - so the test can prove the
     /// ofdm-fm branch never uses any of them. It counts every KISS setter call.
     /// </summary>
-    private sealed class ManagedModem(IAx25Transport inner) : ITxCompletionTransport, ICsmaChannelParams, ICarrierSense
+    private sealed class ManagedModem(IAx25Transport inner) : ITxCompletionTransport, ILinkAdvisor, ICsmaChannelParams, ICarrierSense
     {
+        public bool Busy => false;
+
+        public event Action? BusyChanged { add { } remove { } }
+
+        public event Action<LinkBurstFinished>? BurstFinished { add { } remove { } }
+
+        public event Action<LinkAdvice>? AdviceChanged { add { } remove { } }
+
+        public LinkAdvice? AdviceFor(string peer) => null;
+
         private int kissWrites;
         private int disposeCount;
 
