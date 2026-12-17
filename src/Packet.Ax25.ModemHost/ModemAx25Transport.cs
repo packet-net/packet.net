@@ -29,7 +29,7 @@ namespace Packet.Ax25.ModemHost;
 /// <see cref="DecodeLimit"/> on the transport's clock; the latest of those is the bound. When it passes, every bracket still held is dropped, <see cref="Busy"/> falls, one warning is raised, and a late close from the host
 /// for a dropped bracket is ignored. The stack's own acknowledgement timer then does what the burst's close would have done.</para>
 /// </remarks>
-public sealed class ModemAx25Transport : ITxCompletionTransport, ILinkAdvisor
+public sealed partial class ModemAx25Transport : ITxCompletionTransport, ILinkAdvisor
 {
     /// <summary>
     /// How long past a burst's stated end the stack is given to have decoded it and been through its frames before its bracket is dropped. Several times the worst Pi 4 receive measured (3.2 s, a failing burst, library 0.6.2).
@@ -44,6 +44,10 @@ public sealed class ModemAx25Transport : ITxCompletionTransport, ILinkAdvisor
     private readonly bool _followsChannelBusy;
     private readonly bool _followsBrackets;
     private readonly bool _adaptive;
+    private readonly IModemLifetime? _lifetime;
+    private readonly Action _onClosed;
+    private bool _closed;
+    private IAx25Transport? _view;
     private readonly Lock _gate = new();
     private readonly Lock _timerGate = new();
     private readonly Queue<Ax25InboundFrame> _queue = [];
@@ -91,6 +95,8 @@ public sealed class ModemAx25Transport : ITxCompletionTransport, ILinkAdvisor
         _followsChannelBusy = stated.ChannelBusy;
         _followsBrackets = stated.ReceivingBracket;
         _adaptive = stated.Adaptive;
+        _lifetime = modem as IModemLifetime;
+        _onClosed = OnClosed;
         _onFrame = OnFrame;
         _onHostReceived = OnHostReceived;
         _onTransmitted = _ => Count(ref _reportedByModem);
@@ -117,6 +123,12 @@ public sealed class ModemAx25Transport : ITxCompletionTransport, ILinkAdvisor
         modem.LinkState += _onLinkState;
 
         // An event the modem says it never raises is not subscribed to.
+        if (_lifetime is { } lifetime)
+        {
+            lifetime.Closed += _onClosed;
+            _closed = lifetime.IsClosed;
+        }
+
         if (_followsChannelBusy)
         {
             modem.ChannelBusy += _onChannelBusy;
@@ -140,6 +152,36 @@ public sealed class ModemAx25Transport : ITxCompletionTransport, ILinkAdvisor
     /// the stack runs on its own timers.
     /// </summary>
     public bool OffersAdvice => _followsBrackets || _followsChannelBusy || _adaptive;
+
+    /// <summary>True once a modem that can say so (<see cref="IModemLifetime"/>) has closed. A modem without it never does.</summary>
+    public bool IsClosed
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _closed;
+            }
+        }
+    }
+
+    /// <summary>
+    /// What to hand the AX.25 stack: this transport when it offers both completion and advice, otherwise a view that forwards only what is offered. The stack probes the object it is given with <c>is</c>
+    /// for each facet, so a modem that states neither is not given a completion it cannot honour or advice it cannot give.
+    /// </summary>
+    public IAx25Transport ForStack()
+    {
+        lock (_gate)
+        {
+            return _view ??= (OffersCompletion, OffersAdvice) switch
+            {
+                (true, true) => this,
+                (true, false) => new CompletionView(this),
+                (false, true) => new AdviceView(this),
+                _ => new PlainView(this),
+            };
+        }
+    }
 
     /// <inheritdoc />
     public bool Busy
@@ -253,6 +295,11 @@ public sealed class ModemAx25Transport : ITxCompletionTransport, ILinkAdvisor
     /// <inheritdoc />
     public Task SendAsync(ReadOnlyMemory<byte> ax25, CancellationToken cancellationToken = default)
     {
+        if (IsClosed)
+        {
+            return Task.FromException(new InvalidOperationException("modem closed"));
+        }
+
         Submit(ax25.ToArray(), wait: null);
         return Task.CompletedTask;
     }
@@ -260,6 +307,11 @@ public sealed class ModemAx25Transport : ITxCompletionTransport, ILinkAdvisor
     /// <inheritdoc />
     public Task<TxCompletion> SendAwaitingCompletionAsync(ReadOnlyMemory<byte> ax25, TimeSpan? timeout = null, CancellationToken cancellationToken = default)
     {
+        if (IsClosed)
+        {
+            return Task.FromException<TxCompletion>(new InvalidOperationException("modem closed"));
+        }
+
         // A task from a source whose continuations run where it is completed: the stack's re-arm of its acknowledgement timer then runs before this class counts the completion.
         var wait = new Waiter(_time.GetUtcNow());
         Submit(ax25.ToArray(), wait);
@@ -274,6 +326,7 @@ public sealed class ModemAx25Transport : ITxCompletionTransport, ILinkAdvisor
             Ax25InboundFrame frame = default;
             PendingClose close = default;
             bool closing = false;
+            bool ended = false;
             TaskCompletionSource? wait = null;
             lock (_gate)
             {
@@ -295,11 +348,23 @@ public sealed class ModemAx25Transport : ITxCompletionTransport, ILinkAdvisor
                     frame = _queue.Dequeue();
                     _parked = false;
                 }
+                else if (_closed)
+                {
+                    ended = true;
+                    _parked = true;
+                }
                 else
                 {
                     wait = _waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                     _parked = true;
                 }
+            }
+
+            if (ended)
+            {
+                // The modem has closed and every frame it handed up has been through the stack: the stream ends, and the node's reconnect can begin.
+                Signal();
+                yield break;
             }
 
             if (closing)
@@ -363,6 +428,11 @@ public sealed class ModemAx25Transport : ITxCompletionTransport, ILinkAdvisor
         _modem.Received -= _onHostReceived;
         _modem.Transmitted -= _onTransmitted;
         _modem.Dropped -= _onDropped;
+        if (_lifetime is { } closing)
+        {
+            closing.Closed -= _onClosed;
+        }
+
         if (_followsChannelBusy)
         {
             _modem.ChannelBusy -= _onChannelBusy;
@@ -409,6 +479,20 @@ public sealed class ModemAx25Transport : ITxCompletionTransport, ILinkAdvisor
         {
             // The consumer's own fault: the facet has nothing to say about it.
         }
+    }
+
+    private void OnClosed()
+    {
+        TaskCompletionSource? waiter;
+        lock (_gate)
+        {
+            _closed = true;
+            waiter = _waiter;
+            _waiter = null;
+        }
+
+        waiter?.TrySetResult();
+        Signal();
     }
 
     private void OnChannelBusy(ChannelBusyEvent e)
