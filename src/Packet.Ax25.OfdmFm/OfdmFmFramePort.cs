@@ -14,6 +14,9 @@ public sealed class OfdmFmFramePort : IDisposable
 
     private OfdmFmFramePort(ModemFramePort port) => _port = port;
 
+    /// <summary>The port the work is done by, for the transport shell.</summary>
+    internal ModemFramePort Inner => _port;
+
     /// <summary>
     /// Makes a port over <paramref name="modem"/>. The caller disposes the port before the modem.
     /// </summary>
