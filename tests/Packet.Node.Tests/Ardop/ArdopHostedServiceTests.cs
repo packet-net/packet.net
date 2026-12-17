@@ -12,6 +12,8 @@ namespace Packet.Node.Tests.Ardop;
 /// connection, then tears down), and the <see cref="ArdopConfigValidator"/> shape rules.
 /// </summary>
 [Trait("Category", "Node")]
+// Opens through SoundModemChannelHost.OpenAsync, which reads the static device seams other tests set.
+[Collection(Packet.Node.Tests.Transports.OfdmFmPortTransportTests.DeviceStaticsCollection)]
 public sealed class ArdopHostedServiceTests
 {
     private static readonly ArdopConfigValidator Validator = new();
