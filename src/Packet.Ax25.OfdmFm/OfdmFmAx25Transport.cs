@@ -86,8 +86,18 @@ public sealed class OfdmFmAx25Transport : ITxCompletionTransport, ILinkAdvisor
         _transport.SendAsync(ax25, cancellationToken);
 
     /// <inheritdoc />
-    public Task<TxCompletion> SendAwaitingCompletionAsync(ReadOnlyMemory<byte> ax25, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
-        _transport.SendAwaitingCompletionAsync(ax25, timeout, cancellationToken);
+    public Task<TxCompletion> SendAwaitingCompletionAsync(ReadOnlyMemory<byte> ax25, TimeSpan? timeout = null, CancellationToken cancellationToken = default)
+    {
+        Task<TxCompletion> sent = _transport.SendAwaitingCompletionAsync(ax25, timeout, cancellationToken);
+
+        // A refusal for want of a callsign is on the task when the call returns, and before 0.58 it was an OfdmFmNoIdentityException. Any other task is passed on as it is, so its continuations run where it is completed.
+        if (sent.IsFaulted && sent.Exception!.InnerException is ModemNoIdentityException refusal)
+        {
+            return Task.FromException<TxCompletion>(new OfdmFmNoIdentityException(refusal.Message));
+        }
+
+        return sent;
+    }
 
     /// <inheritdoc />
     public IAsyncEnumerable<Ax25InboundFrame> ReceiveAsync(CancellationToken cancellationToken = default) =>
