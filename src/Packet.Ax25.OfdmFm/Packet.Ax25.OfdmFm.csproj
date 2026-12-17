@@ -4,7 +4,7 @@
     <PackageId>Packet.Ax25.OfdmFm</PackageId>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <Title>Packet.Ax25.OfdmFm: AX.25 helpers for OFDM-FM modem hosts</Title>
-    <Description>AX.25 helpers shared by OFDM-FM modem hosts: the link tuning and the AX.25 transport. The header questions and the frame port are forwarded from Packet.Ax25.ModemHost. Source: github.com/packet-net/packet.net.</Description>
+    <Description>The OFDM-FM link tuning for modem hosts: the AX.25 window and acknowledgement timer set from a modem measured link state. The frame port and AX.25 transport are forwarding shells over Packet.Ax25.ModemHost. Source: github.com/packet-net/packet.net.</Description>
     <PackageTags>ax25;amateur-radio;packet-radio;ofdm-fm;packet-host</PackageTags>
   </PropertyGroup>
 

@@ -47,9 +47,15 @@ public sealed class OfdmFmLinkTuning : IDisposable
     /// <param name="modem">The modem whose link state and transmissions this follows.</param>
     /// <remarks>Make it outside a modem event: the constructor takes the modem's link list once, so a tuning made after the modem has learned a peer tunes the first session to it without waiting for a
     /// fresh link state. After the constructor, no handler and no public member calls the modem.</remarks>
+    /// <exception cref="ArgumentException">The modem does not state <c>Adaptive</c>, <c>ReplyWait</c> and <c>ExactTransmitted</c>: its link state is not a measured path, its reply waits are not filled, or its transmitted report is not exact, and a tuning built on them would be wrong. <see cref="TryCreate"/> asks first.</exception>
     public OfdmFmLinkTuning(IPacketModem modem)
     {
         ArgumentNullException.ThrowIfNull(modem);
+        if (!Suits(modem))
+        {
+            throw new ArgumentException("the modem does not state Adaptive, ReplyWait and ExactTransmitted", nameof(modem));
+        }
+
         _modem = modem;
         modem.LinkState += OnLinkState;
         modem.Transmitted += OnTransmitted;
@@ -58,11 +64,26 @@ public sealed class OfdmFmLinkTuning : IDisposable
         // TryAdd, so a link state raised while this runs is not overwritten by the older copy.
         foreach (LinkStateEvent state in modem.Snapshot())
         {
-            if (HasKey(state.Address))
+            if (HasKey(state.Address) && state.Knowledge != LinkKnowledge.Configured)
             {
                 _latest.TryAdd(state.Address.Key, state);
             }
         }
+    }
+
+    /// <summary>
+    /// A tuning for <paramref name="modem"/>, or null when it does not state <c>Adaptive</c>, <c>ReplyWait</c> and <c>ExactTransmitted</c>. The same conditions as the constructor, which throws instead.
+    /// </summary>
+    public static OfdmFmLinkTuning? TryCreate(IPacketModem modem)
+    {
+        ArgumentNullException.ThrowIfNull(modem);
+        return Suits(modem) ? new OfdmFmLinkTuning(modem) : null;
+    }
+
+    private static bool Suits(IPacketModem modem)
+    {
+        ModemCapabilities stated = modem.Capabilities;
+        return stated.Adaptive && stated.ReplyWait && stated.ExactTransmitted;
     }
 
     /// <summary>Raised when the tuning a link is using changes, with the link's local and remote <c>CALL-SSID</c> text and the window and timer now set. It is raised where the change was made, so a
@@ -262,7 +283,8 @@ public sealed class OfdmFmLinkTuning : IDisposable
     private void OnLinkState(LinkStateEvent state)
     {
         // Raised inside the modem's lock: no call back into the modem, only the event's own figures.
-        if (!HasKey(state.Address))
+        // A configured link state is one fixed answer, not a measured path: it is never stored or applied.
+        if (!HasKey(state.Address) || state.Knowledge == LinkKnowledge.Configured)
         {
             return;
         }
