@@ -31,16 +31,29 @@ namespace Packet.Node.Tests.Transports;
 /// is offered. The DSP is real, so this is one exchange, not a seed sweep; the sweeps belong
 /// beside the modem in pdn-soundmodem (plan-962 A3).
 /// </remarks>
+[Collection(DeviceStaticsCollection)]
 public class OfdmFmPortTransportTests
 {
+    /// <summary>The tests that set the static device-open seams of the channel host and the
+    /// transport share this collection, so one never reads the other's fake.</summary>
+    internal const string DeviceStaticsCollection = "device-open statics";
+
     private const int Rate = 48_000;
 
-    /// <summary>The channel host's read size: 100 ms at 48 kHz.</summary>
+    /// <summary>The unit the tests count in: 100 ms at 48 kHz. A feed of one block is five of the
+    /// channel host's own reads.</summary>
     private const int Block = Rate / 10;
 
     private static readonly TimeSpan BlockTime = TimeSpan.FromMilliseconds(100);
 
-    private static readonly float[] Silence = new float[Block];
+    /// <summary>The channel host's read size for an ofdm-fm port: 20 ms at 48 kHz.</summary>
+    private const int ReadBlock = Rate / 50;
+
+    private static readonly TimeSpan ReadTime = TimeSpan.FromMilliseconds(20);
+
+    private const int ReadsPerBlock = Block / ReadBlock;
+
+    private static readonly float[] Silence = new float[ReadBlock];
 
     [Fact]
     public async Task The_Tuning_Subscribes_To_Transmitted_Before_The_Frame_Port()
@@ -796,21 +809,27 @@ public class OfdmFmPortTransportTests
 
     private static async Task FeedOneBlockAsync(FakeTimeProvider clock, OfdmFmPortTransport port, Pipe input)
     {
-        Task processed = port.NextBlockProcessed();
-        input.Feed(Silence);
-        clock.Advance(BlockTime);
-        await processed.WaitAsync(TestWait.DefaultBudget);
+        for (int i = 0; i < ReadsPerBlock; i++)
+        {
+            Task processed = port.NextBlockProcessed();
+            input.Feed(Silence);
+            clock.Advance(ReadTime);
+            await processed.WaitAsync(TestWait.DefaultBudget);
+        }
     }
 
     private static async Task FeedLevelAsync(
         FakeTimeProvider clock, OfdmFmPortTransport port, Pipe input, float level)
     {
-        Task processed = port.NextBlockProcessed();
-        var block = new float[Block];
-        Array.Fill(block, level);
-        input.Feed(block);
-        clock.Advance(BlockTime);
-        await processed.WaitAsync(TestWait.DefaultBudget);
+        var read = new float[ReadBlock];
+        Array.Fill(read, level);
+        for (int i = 0; i < ReadsPerBlock; i++)
+        {
+            Task processed = port.NextBlockProcessed();
+            input.Feed(read);
+            clock.Advance(ReadTime);
+            await processed.WaitAsync(TestWait.DefaultBudget);
+        }
     }
 
     /// <summary>Nothing keyed and nothing queued on either station.</summary>
@@ -881,13 +900,16 @@ public class OfdmFmPortTransportTests
         OfdmFmPortTransport b,
         Pipe bAudio)
     {
-        Task aProcessed = a.NextBlockProcessed();
-        Task bProcessed = b.NextBlockProcessed();
-        aAudio.Feed(Silence);
-        bAudio.Feed(Silence);
-        clock.Advance(BlockTime);
-        await Task.WhenAll(aProcessed, bProcessed)
-            .WaitAsync(TestWait.DefaultBudget);
+        for (int i = 0; i < ReadsPerBlock; i++)
+        {
+            Task aProcessed = a.NextBlockProcessed();
+            Task bProcessed = b.NextBlockProcessed();
+            aAudio.Feed(Silence);
+            bAudio.Feed(Silence);
+            clock.Advance(ReadTime);
+            await Task.WhenAll(aProcessed, bProcessed)
+                .WaitAsync(TestWait.DefaultBudget);
+        }
     }
 
     /// <summary>
@@ -918,7 +940,7 @@ public class OfdmFmPortTransportTests
 
     /// <summary>
     /// A mono 48 kHz audio pipe: the sound card's capture stream, which the transport's receive
-    /// pump reads in blocks of <see cref="Block"/> and into which the other station's output
+    /// pump reads in blocks of <see cref="ReadBlock"/> and into which the other station's output
     /// writes samples. Deliberately unbounded: a write that waited for room would block the
     /// transmitter until the receiving station's own thread had drained the queue, so a starved
     /// receive pump could hold up a burst or the test's own feeder. The air is a wire here, not a

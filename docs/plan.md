@@ -1458,6 +1458,14 @@ Most recent first. Format:
 What changed, why, where to look for details.
 ```
 
+### 2026-12-17 - An ofdm-fm port reads receive audio in 20 ms blocks (#1047, part 1)
+
+The channel host's receive pump took 100 ms blocks from the device and handed each to the channel, so a burst header read near the start of a block was delivered only when the pump finished that block. Each short OFDM-FM turn-round lost up to a block to that on the Tait bench (0.42 to 0.52 s per turn; offline replay with 20 ms blocks saved 0.1 to 0.3 s per short turn). The host now takes a receive block size, `SoundModemChannelHost.Prepare` and `PrepareAsync` default to the old 100 ms, and `OfdmFmPortTransport` asks for 20 ms on both its open paths. No setting; no traffic is held.
+- Scope is the ofdm-fm port only. ARDOP and paging open the host without a size and stay on 100 ms. The AFSK soundmodem port (`SoundModemFrameTransport`) has its own pump and is untouched.
+- The ALSA capture opens with a 30 ms period, so a read of 20 ms is served as the card wakes the pump: blocks reach the modem at about the period, not every 20 ms exactly, and the most a header result waits is about 30 ms instead of 100 ms. A true 20 ms period needs a period argument on `AlsaAudioInput` in pdn-soundmodem, which is not part of this change.
+- Cost: five times the pump iterations (50 a second, was 10). Each is one read call, the float conversion, the channel's per-block fixed work and one small allocation for the block-processed signal; the per-sample work is unchanged. Estimated well under 1 percent of one Pi 4 core extra.
+- Tests: the transport tests feed one logical 100 ms block as five 20 ms reads, waiting on each, and step the fake clock 20 ms at a time. New: the host reads 100 ms blocks by default, an ofdm-fm port opened on a device and one built on audio endpoints read 20 ms blocks. The two test classes that set the static device-open seams now share one collection.
+
 ### 2026-12-16 - The node uses Packet.Ax25.OfdmFm and pdn-soundmodem 0.118.0 (epic #1032, slices 15 and 16)
 
 The node's ofdm-fm port now builds the frame port, AX.25 transport and link tuning from `Packet.Ax25.OfdmFm` over the station host (an `IPacketModem`), in the same order as before: host, tuning, port, transport. The node no longer puts a port on the `SoundModemChannel`. NET/ROM's circuit timer calls `M0LTE.OfdmFm.Hosting.LinkTuner.Timer` with `OfdmFmLinkTuning.FrameBytes`, and `OfdmFmLinkSettings.Paclen` is `OfdmFmLinkTuning.Paclen`. `OfdmFmLinkMonitor` (with the deferred retune of #1009) and the stack's link-advisor handling are unchanged, as is every log line.

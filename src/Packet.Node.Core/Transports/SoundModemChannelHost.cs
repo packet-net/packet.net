@@ -15,7 +15,18 @@ namespace Packet.Node.Core.Transports;
 /// </summary>
 internal sealed class SoundModemChannelHost : IAsyncDisposable
 {
+    /// <summary>How much audio the receive pump reads and hands to the channel at a time, for a
+    /// consumer that does not ask for another size: 100 ms, which ARDOP and paging have always run
+    /// on.</summary>
+    internal const int DefaultReceiveBlockMilliseconds = 100;
+
+    /// <summary>The receive block an OFDM-FM port asks for: 20 ms. A burst's header is read, and
+    /// its result delivered, inside the call that finishes the block holding it, so a block holds
+    /// the result back by up to its own length. Short turn-rounds are what that costs.</summary>
+    internal const int ShortReceiveBlockMilliseconds = 20;
+
     private readonly IAudioInput _input;
+    private readonly int _receiveBlockMilliseconds;
     private readonly IAudioOutput _output;
     private readonly IPttControl _ptt;
     private readonly IAsyncDisposable? _deviceOwner;
@@ -37,8 +48,10 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
 
     private SoundModemChannelHost(
         int dspRate, IAudioInput input, IAudioOutput output, IPttControl ptt, IAsyncDisposable? deviceOwner,
-        TimeProvider? time)
+        TimeProvider? time, int receiveBlockMilliseconds)
     {
+        ArgumentOutOfRangeException.ThrowIfLessThan(receiveBlockMilliseconds, 1);
+
         if (input.SampleRate % dspRate != 0)
         {
             throw new ArgumentException(
@@ -55,6 +68,7 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
         _output = output;
         _ptt = ptt;
         _deviceOwner = deviceOwner;
+        _receiveBlockMilliseconds = receiveBlockMilliseconds;
         Channel = new SoundModemChannel(dspRate, time);
     }
 
@@ -64,8 +78,9 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
     /// before the pumps run leaves no thread behind. The transport owns the endpoints from here.
     /// </summary>
     internal static SoundModemChannelHost Prepare(
-        int dspRate, IAudioInput input, IAudioOutput output, IPttControl ptt, TimeProvider? time = null)
-        => new(dspRate, input, output, ptt, deviceOwner: null, time);
+        int dspRate, IAudioInput input, IAudioOutput output, IPttControl ptt, TimeProvider? time = null,
+        int receiveBlockMilliseconds = DefaultReceiveBlockMilliseconds)
+        => new(dspRate, input, output, ptt, deviceOwner: null, time, receiveBlockMilliseconds);
 
     /// <summary>Starts the RX pump and the channel's transmitter. Once only.</summary>
     internal void Start()
@@ -92,7 +107,9 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
         int flexPacketBuffer,
         CancellationToken cancellationToken,
         TimeProvider? time = null)
-        => OpenCoreAsync(device, dspRate, captureRate, pttSpec, flex, flexPacketBuffer, start: true, time: time, cancellationToken: cancellationToken);
+        => OpenCoreAsync(
+            device, dspRate, captureRate, pttSpec, flex, flexPacketBuffer, start: true, time: time,
+            DefaultReceiveBlockMilliseconds, cancellationToken: cancellationToken);
 
     /// <summary>
     /// Opens the device backend and builds the host WITHOUT starting its pumps. A consumer that
@@ -107,8 +124,11 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
         SoundModemFlexConfig? flex,
         int flexPacketBuffer,
         CancellationToken cancellationToken,
-        TimeProvider? time = null)
-        => OpenCoreAsync(device, dspRate, captureRate, pttSpec, flex, flexPacketBuffer, start: false, time: time, cancellationToken: cancellationToken);
+        TimeProvider? time = null,
+        int receiveBlockMilliseconds = DefaultReceiveBlockMilliseconds)
+        => OpenCoreAsync(
+            device, dspRate, captureRate, pttSpec, flex, flexPacketBuffer, start: false, time: time,
+            receiveBlockMilliseconds, cancellationToken: cancellationToken);
 
     private static async Task<SoundModemChannelHost> OpenCoreAsync(
         string device,
@@ -119,13 +139,14 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
         int flexPacketBuffer,
         bool start,
         TimeProvider? time,
+        int receiveBlockMilliseconds,
         CancellationToken cancellationToken)
     {
         if (DeviceEndpoints is { } endpoints)
         {
             (IAudioInput fakeInput, IAudioOutput fakeOutput, IPttControl fakePtt) =
                 endpoints(device, dspRate, captureRate);
-            return Started(dspRate, fakeInput, fakeOutput, fakePtt, deviceOwner: null, time, start);
+            return Started(dspRate, fakeInput, fakeOutput, fakePtt, deviceOwner: null, time, receiveBlockMilliseconds, start);
         }
 
         if (SoundModemFlexDevice.IsFlex(device))
@@ -137,7 +158,7 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
                     .OpenAsync(device, dspRate, flex, flexPacketBuffer, cancellationToken)
                     .ConfigureAwait(false);
                 // The FlexRuntime owns Input/Output/Ptt and keys the radio itself.
-                return Started(dspRate, runtime.Input, runtime.Output, runtime.Ptt, deviceOwner: runtime, time, start);
+                return Started(dspRate, runtime.Input, runtime.Output, runtime.Ptt, deviceOwner: runtime, time, receiveBlockMilliseconds, start);
             }
             catch
             {
@@ -162,7 +183,7 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
                 ? new AlsaAudioOutput(device, dspRate)
                 : new UpsamplingAudioOutput(new AlsaAudioOutput(device, captureRate), dspRate);
             ptt = SoundModemPtt.Create(pttSpec);
-            return Started(dspRate, input, output, ptt, deviceOwner: null, time, start);
+            return Started(dspRate, input, output, ptt, deviceOwner: null, time, receiveBlockMilliseconds, start);
         }
         catch
         {
@@ -176,9 +197,9 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
     /// <summary>Builds over a device that is open, and starts it when the caller asked. A start-up failure disposes the endpoints here.</summary>
     private static SoundModemChannelHost Started(
         int dspRate, IAudioInput input, IAudioOutput output, IPttControl ptt, IAsyncDisposable? deviceOwner,
-        TimeProvider? time, bool start)
+        TimeProvider? time, int receiveBlockMilliseconds, bool start)
     {
-        var host = new SoundModemChannelHost(dspRate, input, output, ptt, deviceOwner, time);
+        var host = new SoundModemChannelHost(dspRate, input, output, ptt, deviceOwner, time, receiveBlockMilliseconds);
         if (!start)
         {
             return host;
@@ -201,7 +222,7 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
         int dspRate = Channel.SampleRate;
         int factor = _input.SampleRate / dspRate;
         Decimator? decimator = factor > 1 ? new Decimator(_input.SampleRate, factor) : null;
-        var block = new float[_input.SampleRate / 10]; // 100 ms blocks
+        var block = new float[Math.Max(1, (int)((long)_input.SampleRate * _receiveBlockMilliseconds / 1000))];
         var dsp = new float[decimator?.MaxOutput(block.Length) ?? block.Length];
         try
         {
