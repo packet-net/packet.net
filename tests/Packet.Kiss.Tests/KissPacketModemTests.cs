@@ -380,7 +380,7 @@ public sealed class KissPacketModemTests
     public void Options_are_checked()
     {
         var driver = new FakeDriver();
-        ((Action)(() => new KissPacketModem(driver, new KissPacketModemOptions { AckMode = true }, TimeProvider.System))).Should().Throw<NotSupportedException>();
+        ((Action)(() => new KissPacketModem(driver, new KissPacketModemOptions { AckMode = true }, TimeProvider.System))).Should().Throw<ArgumentException>();
         ((Action)(() => new KissPacketModem(driver, new KissPacketModemOptions { RateBitsPerSecond = 0 }, TimeProvider.System))).Should().Throw<ArgumentOutOfRangeException>();
         ((Action)(() => new KissPacketModem(driver, new KissPacketModemOptions { DatagramRoom = 0 }, TimeProvider.System))).Should().Throw<ArgumentOutOfRangeException>();
     }

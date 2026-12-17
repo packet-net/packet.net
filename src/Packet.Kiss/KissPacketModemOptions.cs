@@ -3,7 +3,7 @@ namespace Packet.Kiss;
 /// <summary>Settings for a <see cref="KissPacketModem"/>.</summary>
 public sealed record KissPacketModemOptions
 {
-    /// <summary>Send in ACKMODE so a TNC's echo marks the end of each transmission. Not supported yet: it must be false.</summary>
+    /// <summary>Send in ACKMODE so a TNC's echo marks the end of each transmission. The driver must be an <c>ITxCompletionTransport</c>. This is one choice for the whole modem and makes <c>ExactTransmitted</c> true.</summary>
     public bool AckMode { get; init; }
 
     /// <summary>How long an ACKMODE write waits for its echo before the datagram is dropped as expired.</summary>
