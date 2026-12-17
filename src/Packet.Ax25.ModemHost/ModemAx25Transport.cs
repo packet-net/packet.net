@@ -99,10 +99,20 @@ public sealed class ModemAx25Transport : ITxCompletionTransport, ILinkAdvisor
         modem.Received += _onHostReceived;
         modem.Transmitted += _onTransmitted;
         modem.Dropped += _onDropped;
-        modem.ChannelBusy += _onChannelBusy;
-        modem.Receiving += _onReceiving;
-        modem.BurstFinished += _onBurstFinished;
         modem.LinkState += _onLinkState;
+
+        // An event the modem says it never raises is not subscribed to.
+        ModemCapabilities capabilities = modem.Capabilities;
+        if (capabilities.ChannelBusy)
+        {
+            modem.ChannelBusy += _onChannelBusy;
+        }
+
+        if (capabilities.ReceivingBracket)
+        {
+            modem.Receiving += _onReceiving;
+            modem.BurstFinished += _onBurstFinished;
+        }
     }
 
     /// <inheritdoc />

@@ -38,6 +38,9 @@ public sealed class FakePacketModem : IPacketModem
 
     private readonly List<ModemCall> calls = [];
     private readonly List<Action<TransmittedEvent>> transmittedSubscribers = [];
+    private readonly List<Action<ChannelBusyEvent>> channelBusySubscribers = [];
+    private readonly List<Action<BurstFinishedEvent>> burstFinishedSubscribers = [];
+    private readonly List<Action<ReceivingEvent>> receivingSubscribers = [];
 
     public ModemCapabilities Capabilities { get; set; } = ModemCapabilities.AdaptiveModem;
 
@@ -70,11 +73,62 @@ public sealed class FakePacketModem : IPacketModem
     /// <summary>The handlers subscribed to <see cref="Transmitted"/>, in subscription order.</summary>
     public IReadOnlyList<Action<TransmittedEvent>> TransmittedSubscribers => transmittedSubscribers;
 
+    /// <summary>How many handlers are subscribed to <see cref="Receiving"/>.</summary>
+    public int ReceivingSubscriberCount => receivingSubscribers.Count;
+
+    /// <summary>How many handlers are subscribed to <see cref="BurstFinished"/>.</summary>
+    public int BurstFinishedSubscriberCount => burstFinishedSubscribers.Count;
+
+    /// <summary>How many handlers are subscribed to <see cref="ChannelBusy"/>.</summary>
+    public int ChannelBusySubscriberCount => channelBusySubscribers.Count;
+
     public event Action<ReceivedEvent>? Received;
 
-    public event Action<ReceivingEvent>? Receiving;
+    public event Action<ReceivingEvent>? Receiving
+    {
+        add
+        {
+            if (value is not null)
+            {
+                receivingSubscribers.Add(value);
+            }
+        }
 
-    public event Action<BurstFinishedEvent>? BurstFinished;
+        remove
+        {
+            if (value is not null)
+            {
+                int index = receivingSubscribers.LastIndexOf(value);
+                if (index >= 0)
+                {
+                    receivingSubscribers.RemoveAt(index);
+                }
+            }
+        }
+    }
+
+    public event Action<BurstFinishedEvent>? BurstFinished
+    {
+        add
+        {
+            if (value is not null)
+            {
+                burstFinishedSubscribers.Add(value);
+            }
+        }
+
+        remove
+        {
+            if (value is not null)
+            {
+                int index = burstFinishedSubscribers.LastIndexOf(value);
+                if (index >= 0)
+                {
+                    burstFinishedSubscribers.RemoveAt(index);
+                }
+            }
+        }
+    }
 
     public event Action<TransmittedEvent>? Transmitted
     {
@@ -103,7 +157,28 @@ public sealed class FakePacketModem : IPacketModem
 
     public event Action<LinkStateEvent>? LinkState;
 
-    public event Action<ChannelBusyEvent>? ChannelBusy;
+    public event Action<ChannelBusyEvent>? ChannelBusy
+    {
+        add
+        {
+            if (value is not null)
+            {
+                channelBusySubscribers.Add(value);
+            }
+        }
+
+        remove
+        {
+            if (value is not null)
+            {
+                int index = channelBusySubscribers.LastIndexOf(value);
+                if (index >= 0)
+                {
+                    channelBusySubscribers.RemoveAt(index);
+                }
+            }
+        }
+    }
 
     public event Action<PathReportEvent>? PathReport;
 
@@ -159,9 +234,21 @@ public sealed class FakePacketModem : IPacketModem
 
     public void RaiseReceived(ReceivedEvent e) => Received?.Invoke(e);
 
-    public void RaiseReceiving(ReceivingEvent e) => Receiving?.Invoke(e);
+    public void RaiseReceiving(ReceivingEvent e)
+    {
+        foreach (Action<ReceivingEvent> subscriber in receivingSubscribers.ToArray())
+        {
+            subscriber(e);
+        }
+    }
 
-    public void RaiseBurstFinished(BurstFinishedEvent e) => BurstFinished?.Invoke(e);
+    public void RaiseBurstFinished(BurstFinishedEvent e)
+    {
+        foreach (Action<BurstFinishedEvent> subscriber in burstFinishedSubscribers.ToArray())
+        {
+            subscriber(e);
+        }
+    }
 
     public void RaiseTransmitted(TransmittedEvent e)
     {
@@ -175,7 +262,13 @@ public sealed class FakePacketModem : IPacketModem
 
     public void RaiseLinkState(LinkStateEvent e) => LinkState?.Invoke(e);
 
-    public void RaiseChannelBusy(ChannelBusyEvent e) => ChannelBusy?.Invoke(e);
+    public void RaiseChannelBusy(ChannelBusyEvent e)
+    {
+        foreach (Action<ChannelBusyEvent> subscriber in channelBusySubscribers.ToArray())
+        {
+            subscriber(e);
+        }
+    }
 
     public void RaisePathReport(PathReportEvent e) => PathReport?.Invoke(e);
 
