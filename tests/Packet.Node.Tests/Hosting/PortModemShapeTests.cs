@@ -30,7 +30,12 @@ public sealed class PortModemShapeTests
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
-    private sealed class Advising : Completing, ILinkAdvisor
+    private class Sensing : Completing, ICarrierSense
+    {
+        public bool? ChannelBusy => false;
+    }
+
+    private sealed class Advising : Sensing, ILinkAdvisor
     {
         public bool Busy => false;
 
@@ -43,7 +48,7 @@ public sealed class PortModemShapeTests
         public LinkAdvice? AdviceFor(string peer) => null;
     }
 
-    private static async Task<(PortSupervisor Supervisor, IAx25Transport Given)> StartAsync(IAx25Transport given)
+    private static async Task<PortSupervisor> StartAsync(IAx25Transport given)
     {
         var config = new TestConfigProvider(new NodeConfig
         {
@@ -62,13 +67,13 @@ public sealed class PortModemShapeTests
         var transports = new FakeTransportFactory().Provide(Endpoint, given);
         var supervisor = new PortSupervisor(config, transports, new FakeTimeProvider(), NullLoggerFactory.Instance);
         await supervisor.StartAsync();
-        return (supervisor, given);
+        return supervisor;
     }
 
     [Fact]
     public async Task A_modem_that_does_not_advise_is_paced()
     {
-        (PortSupervisor supervisor, IAx25Transport given) = await StartAsync(new Completing());
+        PortSupervisor supervisor = await StartAsync(new Sensing());
         await using (supervisor)
         {
             supervisor.GetPort("a")!.Transport.Should().BeOfType<PacingKissModem>("the ACKMODE pacing wrapper goes round a modem that does not advise");
@@ -78,10 +83,11 @@ public sealed class PortModemShapeTests
     [Fact]
     public async Task A_modem_that_advises_is_not_paced_or_gated()
     {
-        (PortSupervisor supervisor, IAx25Transport given) = await StartAsync(new Advising());
+        PortSupervisor supervisor = await StartAsync(new Advising());
         await using (supervisor)
         {
             supervisor.GetPort("a")!.Transport.Should().NotBeOfType<PacingKissModem>("a modem that advises keeps its own pacing, so no pacing wrapper goes round it");
+            supervisor.GetPort("a")!.CarrierSense.Should().BeNull("a modem that advises senses the channel itself, so the stack has no gate");
         }
     }
 }

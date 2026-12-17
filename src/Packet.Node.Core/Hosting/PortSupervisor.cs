@@ -1269,8 +1269,7 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
         // over-air bit rate, which the RSSI-tagging wrapper (below) turns into
         // per-frame airtime / pre-data-carrier estimates.
         // A modem that advises (brackets, channel busy, link advice) paces and senses the channel itself: read before any wrapper hides it.
-        // A kind whose modem owns its link settings is taken to pace itself as well, as it always has been: the existing ofdm-fm tests double the modem without the advisor facet.
-        bool advising = transport is ILinkAdvisor || ownsLinkSettings;
+        bool advising = transport is ILinkAdvisor;
         var ninoTnc = transport as NinoTncSerialPort;
 
         // Networked ports self-heal across a far-end bounce: wrap the connected transport so a
