@@ -7,6 +7,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Packet.Kiss\Packet.Kiss.csproj" />
+    <ProjectReference Include="..\..\src\Packet.Ax25.ModemHost\Packet.Ax25.ModemHost.csproj" />
   </ItemGroup>
 
 </Project>

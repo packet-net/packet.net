@@ -16,7 +16,7 @@ namespace Packet.Kiss;
 /// <see cref="LinkKnowledge.Configured"/> link state at its first send, raised from the writer just before that address's first write. Events are raised outside any lock a host call takes.
 /// The shim does not own the driver and does not dispose it.
 /// </remarks>
-public sealed class KissPacketModem : IPacketModem, IAsyncDisposable
+public sealed class KissPacketModem : IPacketModem, IModemLifetime, IAsyncDisposable
 {
     private readonly IAx25Transport kiss;
     private readonly KissPacketModemOptions options;
@@ -34,7 +34,11 @@ public sealed class KissPacketModem : IPacketModem, IAsyncDisposable
     private int nextBurst;
     private readonly object receiveLock = new();
     private bool receiving = true;
-    private bool disposed;
+    private readonly object emitGate = new();
+    private bool closed;
+    private bool closedRaised;
+    private Task? closeTask;
+    private Action? closedHandlers;
     private Action<ReceivedEvent>? received;
 
     /// <summary>Makes a modem over a KISS driver. The driver stays the caller's to dispose.</summary>
@@ -90,6 +94,39 @@ public sealed class KissPacketModem : IPacketModem, IAsyncDisposable
     }
 
     /// <inheritdoc />
+    public bool IsClosed
+    {
+        get
+        {
+            lock (gate)
+            {
+                return closed;
+            }
+        }
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Raised once, after every datagram still waiting has been dropped with <see cref="DropReason.LinkClosed"/>; nothing follows it. The receive pump starts with the first subscriber.</remarks>
+    public event Action? Closed
+    {
+        add
+        {
+            lock (gate)
+            {
+                closedHandlers += value;
+                EnsurePump();
+            }
+        }
+        remove
+        {
+            lock (gate)
+            {
+                closedHandlers -= value;
+            }
+        }
+    }
+
+    /// <inheritdoc />
     public ModemCapabilities Capabilities { get; }
 
     /// <inheritdoc />
@@ -108,10 +145,7 @@ public sealed class KissPacketModem : IPacketModem, IAsyncDisposable
             lock (gate)
             {
                 received += value;
-                if (pump is null && !disposed)
-                {
-                    pump = Task.Run(PumpAsync);
-                }
+                EnsurePump();
             }
         }
         remove
@@ -196,7 +230,11 @@ public sealed class KissPacketModem : IPacketModem, IAsyncDisposable
         LinkStateEvent? first = null;
         lock (gate)
         {
-            ObjectDisposedException.ThrowIf(disposed, this);
+            if (closed)
+            {
+                throw new InvalidOperationException("modem closed");
+            }
+
             if (callsign is null)
             {
                 return SendResult.NoIdentity;
@@ -243,8 +281,36 @@ public sealed class KissPacketModem : IPacketModem, IAsyncDisposable
         }
     }
 
-    /// <summary>Stops the shim. Datagrams still waiting end in a <see cref="DropReason.LinkClosed"/> drop. The driver is left open.</summary>
+    /// <summary>Closes the shim. Datagrams still waiting end in a <see cref="DropReason.LinkClosed"/> drop, then <see cref="Closed"/> is raised once. The driver is left open.</summary>
     public async ValueTask DisposeAsync()
+    {
+        await CloseAsync(fromPump: false).ConfigureAwait(false);
+        Task? pumpTask;
+        lock (gate)
+        {
+            pumpTask = pump;
+        }
+
+        if (pumpTask is not null)
+        {
+            await pumpTask.ConfigureAwait(false);
+        }
+
+        stop.Dispose();
+    }
+
+    private void EnsurePump()
+    {
+        // Called with the gate held.
+        if (pump is null && !closed)
+        {
+            pump = Task.Run(PumpAsync);
+        }
+    }
+
+    // Closing is one task for every cause (the receive stream ending or faulting, or the host disposing): shut the receive door, stop the driver calls,
+    // end the receive pump, let the writer drop everything that waits, and only then raise Closed.
+    private Task CloseAsync(bool fromPump)
     {
         // First of all: from here no frame is raised, so a frame cannot follow the drops that the cancel below starts.
         lock (receiveLock)
@@ -252,30 +318,57 @@ public sealed class KissPacketModem : IPacketModem, IAsyncDisposable
             receiving = false;
         }
 
+        lock (gate)
+        {
+            if (closeTask is null)
+            {
+                closed = true;
+                queue.Writer.TryComplete();
+                closeTask = Task.Run(() => RunCloseAsync(fromPump));
+            }
+
+            return closeTask;
+        }
+    }
+
+    private async Task RunCloseAsync(bool fromPump)
+    {
+        await stop.CancelAsync().ConfigureAwait(false);
         Task? pumpTask;
         lock (gate)
         {
-            if (disposed)
-            {
-                return;
-            }
-
-            disposed = true;
             pumpTask = pump;
         }
 
-        queue.Writer.TryComplete();
-        await stop.CancelAsync().ConfigureAwait(false);
-
-        // The receive pump ends first, so nothing is received after the drops.
-        if (pumpTask is not null)
+        if (!fromPump && pumpTask is not null)
         {
             await pumpTask.ConfigureAwait(false);
         }
 
         await writer.ConfigureAwait(false);
+        Action? handlers;
+        lock (gate)
+        {
+            handlers = closedHandlers;
+        }
 
-        stop.Dispose();
+        lock (emitGate)
+        {
+            closedRaised = true;
+            handlers?.Invoke();
+        }
+    }
+
+    // Every event goes through here, so nothing follows Closed.
+    private void Emit(Action raise)
+    {
+        lock (emitGate)
+        {
+            if (!closedRaised)
+            {
+                raise();
+            }
+        }
     }
 
     private async Task WriteLoopAsync()
@@ -286,7 +379,7 @@ public sealed class KissPacketModem : IPacketModem, IAsyncDisposable
             {
                 if (item.FirstLinkState is { } configured)
                 {
-                    LinkState?.Invoke(configured);
+                    Emit(() => LinkState?.Invoke(configured));
                 }
 
                 if (options.AckMode)
@@ -303,7 +396,7 @@ public sealed class KissPacketModem : IPacketModem, IAsyncDisposable
                 {
                     // A failed write is the datagram's end; the link ending is reported by a later slice.
                     // During dispose a driver may turn the cancellation into any exception, so stop on that, not on the type.
-                    Dropped?.Invoke(new DroppedEvent(item.Tag, DropReason.LinkClosed));
+                    Emit(() => Dropped?.Invoke(new DroppedEvent(item.Tag, DropReason.LinkClosed)));
                     if (stop.IsCancellationRequested)
                     {
                         break;
@@ -321,7 +414,7 @@ public sealed class KissPacketModem : IPacketModem, IAsyncDisposable
 
         while (queue.Reader.TryRead(out Pending? left))
         {
-            Dropped?.Invoke(new DroppedEvent(left.Tag, DropReason.LinkClosed));
+            Emit(() => Dropped?.Invoke(new DroppedEvent(left.Tag, DropReason.LinkClosed)));
         }
 
         if (options.AckMode)
@@ -420,31 +513,35 @@ public sealed class KissPacketModem : IPacketModem, IAsyncDisposable
         Resolve(item, drop);
     }
 
-    // Exactly one outcome per datagram: the first caller wins.
+    // Exactly one outcome per datagram: the first caller wins. Removal and raising are one step under the emit lock,
+    // so a close that finds nothing left to drop has also seen every outcome raised.
     private void Resolve(Pending item, DropReason? drop)
     {
-        lock (gate)
+        lock (emitGate)
         {
-            if (!waiting.Remove(item))
+            lock (gate)
             {
-                return;
+                if (!waiting.Remove(item))
+                {
+                    return;
+                }
             }
-        }
 
-        if (drop is null)
-        {
-            RaiseTransmitted(item);
-        }
-        else
-        {
-            Dropped?.Invoke(new DroppedEvent(item.Tag, drop.Value));
+            if (drop is null)
+            {
+                RaiseTransmitted(item);
+            }
+            else
+            {
+                Emit(() => Dropped?.Invoke(new DroppedEvent(item.Tag, drop.Value)));
+            }
         }
     }
 
     private void RaiseTransmitted(Pending item)
     {
         int burst = Interlocked.Increment(ref nextBurst) - 1 & 0x0F;
-        Transmitted?.Invoke(new TransmittedEvent(
+        var raised = new TransmittedEvent(
             item.Tag,
             item.To,
             burst,
@@ -453,7 +550,8 @@ public sealed class KissPacketModem : IPacketModem, IAsyncDisposable
             item.Datagram.Length * 8.0 / options.RateBitsPerSecond,
             NowSeconds,
             0,
-            0));
+            0);
+        Emit(() => Transmitted?.Invoke(raised));
     }
 
     private async Task PumpAsync()
@@ -465,7 +563,7 @@ public sealed class KissPacketModem : IPacketModem, IAsyncDisposable
                 Action<ReceivedEvent>? handlers;
                 lock (gate)
                 {
-                    handlers = disposed ? null : received;
+                    handlers = closed ? null : received;
                 }
 
                 // Raised under a lock of its own (no host call takes it), with the flag checked under it, so dispose can close the door.
@@ -473,21 +571,28 @@ public sealed class KissPacketModem : IPacketModem, IAsyncDisposable
                 {
                     if (receiving)
                     {
-                        handlers?.Invoke(new ReceivedEvent(
-                            frame.Ax25,
-                            From: null,
-                            Protocol: LinkProtocol.Ax25Frame,
-                            Addressing: Addressing.Unknown,
-                            For: null,
-                            QualityDb: null));
+                        if (handlers is not null)
+                        {
+                            var raised = new ReceivedEvent(
+                                frame.Ax25,
+                                From: null,
+                                Protocol: LinkProtocol.Ax25Frame,
+                                Addressing: Addressing.Unknown,
+                                For: null,
+                                QualityDb: null);
+                            Emit(() => handlers(raised));
+                        }
                     }
                 }
             }
         }
         catch (Exception)
         {
-            // The receive stream ending or faulting is reported by a later slice.
+            // A faulted receive stream ends the link, like one that simply ends.
         }
+
+        // The receive stream ended or faulted, or this modem was closed: the link is over.
+        _ = CloseAsync(fromPump: true);
     }
 
     private LinkStateEvent ConfiguredLinkState(LinkAddress address) => new(
