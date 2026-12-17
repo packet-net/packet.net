@@ -9,13 +9,13 @@ namespace Packet.Ax25.ModemHost;
 /// <summary>
 /// The AX.25 stack's view of a modem's frame port: <see cref="IAx25Transport"/> to send and receive whole frames, <see cref="ITxCompletionTransport"/> so that the stack starts its acknowledgement timer from
 /// <c>Transmitted</c> (a frame can wait a long time for a busy channel) and not from the moment it handed the frame over, and <see cref="ILinkAdvisor"/> so that the stack holds its timers while the channel is busy
-/// or a burst is still being decoded, and acknowledges when a burst has finished; each only as far as the modem states it (see the capabilities remark). No carrier sense is offered: the station does its own.
+/// or a burst is still being decoded, and acknowledges when a burst has finished, and advises on each peer's link; each only as far as the modem states it (see the capabilities remark). No carrier sense is offered: the station does its own.
 /// </summary>
 /// <remarks>
 /// <para><b>Capabilities.</b> The modem's own statement (<see cref="IPacketModem.Capabilities"/>, read once when this is made) decides what is followed. <see cref="Busy"/>, the bracket and <see cref="BurstFinished"/> below apply only
 /// when it states <c>ReceivingBracket</c>, and the channel's busy only when it states <c>ChannelBusy</c>; an event the modem says it never raises is not subscribed to. The one outstanding copy applies only when it states
-/// <c>ExactTransmitted</c> (<see cref="OffersCompletion"/>), and a completion carries a reply wait only when it states <c>ReplyWait</c>.</para>
-/// <para><b>One outstanding copy.</b> The stack can retransmit a frame while its first copy is still queued in the modem. A frame whose bytes equal one still outstanding is not sent again: its task completes
+/// <c>ExactTransmitted</c> (<see cref="OffersCompletion"/>), and a completion carries a reply wait only when it states <c>ReplyWait</c>. A link state becomes advice only when it states <c>Adaptive</c>, and never when its knowledge is <c>Configured</c>.</para>
+/// <para><b>One outstanding copy (with ExactTransmitted).</b> The stack can retransmit a frame while its first copy is still queued in the modem. A frame whose bytes equal one still outstanding is not sent again: its task completes
 /// when the original's does, with the same outcome, and no second datagram is queued.</para>
 /// <para><b>At rest.</b> A bench has to know when the stack has no work in hand, so that it moves the clock and feeds audio only then. <see cref="AtRest"/> says so from what this class sees of the three places the stack hands
 /// work across a thread: frames in (queued here inside the modem's Received handler, then taken by the stack's pump), and completions out (the modem's report, then a continuation here, which completes the task the stack awaits
@@ -43,6 +43,7 @@ public sealed class ModemAx25Transport : ITxCompletionTransport, ILinkAdvisor
     private readonly bool _replyWait;
     private readonly bool _followsChannelBusy;
     private readonly bool _followsBrackets;
+    private readonly bool _adaptive;
     private readonly Lock _gate = new();
     private readonly Lock _timerGate = new();
     private readonly Queue<Ax25InboundFrame> _queue = [];
@@ -89,6 +90,7 @@ public sealed class ModemAx25Transport : ITxCompletionTransport, ILinkAdvisor
         _replyWait = stated.ReplyWait;
         _followsChannelBusy = stated.ChannelBusy;
         _followsBrackets = stated.ReceivingBracket;
+        _adaptive = stated.Adaptive;
         _onFrame = OnFrame;
         _onHostReceived = OnHostReceived;
         _onTransmitted = _ => Count(ref _reportedByModem);
@@ -102,7 +104,7 @@ public sealed class ModemAx25Transport : ITxCompletionTransport, ILinkAdvisor
         // One copy of what the host already knows, taken here and not from a handler, so that advice is there for a peer the station learned before this was made.
         foreach (LinkStateEvent state in modem.Snapshot())
         {
-            if (Advise(state) is { } known)
+            if (Advise(state) is { } known && _adaptive)
             {
                 _advice.TryAdd(LinkAddress.FromAscii(known.Peer).Key, known);
             }
@@ -132,6 +134,12 @@ public sealed class ModemAx25Transport : ITxCompletionTransport, ILinkAdvisor
     /// reports on write, and the stack is better served by its own timers.
     /// </summary>
     public bool OffersCompletion => _exactTransmitted;
+
+    /// <summary>
+    /// True when the stack has something to be advised by: the modem brackets received bursts, or states its channel busy, or is adaptive (its link states describe a real path). False: no advice is offered and
+    /// the stack runs on its own timers.
+    /// </summary>
+    public bool OffersAdvice => _followsBrackets || _followsChannelBusy || _adaptive;
 
     /// <inheritdoc />
     public bool Busy
@@ -516,7 +524,7 @@ public sealed class ModemAx25Transport : ITxCompletionTransport, ILinkAdvisor
 
     private void OnLinkState(LinkStateEvent state)
     {
-        if (Advise(state) is not { } advice)
+        if (!_adaptive || Advise(state) is not { } advice)
         {
             return;
         }
@@ -538,7 +546,8 @@ public sealed class ModemAx25Transport : ITxCompletionTransport, ILinkAdvisor
     /// <summary>The facet's advice for what the station says about a link, or null for an address that names no peer (everyone, or a key with no call).</summary>
     private static LinkAdvice? Advise(LinkStateEvent state)
     {
-        if (state.Address.IsEveryone || state.Address.IsKeyOnly || state.Address.IsEmpty)
+        // A configured link state is one fixed answer per address, not something the modem learned: it is not advice.
+        if (state.Knowledge == LinkKnowledge.Configured || state.Address.IsEveryone || state.Address.IsKeyOnly || state.Address.IsEmpty)
         {
             return null;
         }
