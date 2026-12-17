@@ -324,22 +324,23 @@ public sealed class KissPacketModemTests
         using var rig = new Rig();
         rig.Modem.SetIdentity("M0LTE-1");
         var sequence = new List<string>();
+        rig.Driver.Log = s => { lock (sequence) { sequence.Add(s); } };
         rig.Modem.LinkState += e => { lock (sequence) { sequence.Add($"LinkState:{e.Address}"); } };
         rig.Modem.Transmitted += e => { lock (sequence) { sequence.Add($"Transmitted:{e.Tag.Value}"); } };
+        rig.Driver.HoldWrites = true;
 
-        for (int i = 1; i <= 3; i++)
-        {
-            rig.Modem.Send(new byte[] { (byte)i }, i == 3 ? Carol : Bob, Alice, LinkProtocol.Ax25Frame, new HostTag(i));
-        }
-
-        for (int i = 0; i < 3; i++)
-        {
-            await rig.Outcomes.NextAsync();
-        }
+        rig.Modem.Send(new byte[] { 1 }, Carol, Alice, LinkProtocol.Ax25Frame, new HostTag(1));
+        await rig.Driver.WaitForWriteStartedAsync();
+        rig.Modem.Send(new byte[] { 2 }, Bob, Alice, LinkProtocol.Ax25Frame, new HostTag(2));
+        rig.Driver.ReleaseNextWrite();
+        await rig.Outcomes.NextAsync();
+        await rig.Driver.WaitForWriteStartedAsync();
+        rig.Driver.ReleaseNextWrite();
+        await rig.Outcomes.NextAsync();
 
         lock (sequence)
         {
-            sequence.Should().Equal($"LinkState:{Bob}", "Transmitted:1", "Transmitted:2", $"LinkState:{Carol}", "Transmitted:3");
+            sequence.Should().Equal($"LinkState:{Carol}", "Write:1", "Transmitted:1", $"LinkState:{Bob}", "Write:2", "Transmitted:2");
         }
     }
 
@@ -347,24 +348,29 @@ public sealed class KissPacketModemTests
     public async Task Nothing_is_received_after_the_drops_when_the_modem_is_disposed()
     {
         var rig = new Rig();
+        rig.Driver.ReceiveGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         rig.Modem.SetIdentity("M0LTE-1");
         var sequence = new List<string>();
         rig.Modem.Received += _ => { lock (sequence) { sequence.Add("Received"); } };
-        rig.Modem.Dropped += e => { lock (sequence) { sequence.Add($"Dropped:{e.Tag.Value}"); } };
+        rig.Modem.Dropped += e =>
+        {
+            lock (sequence)
+            {
+                sequence.Add($"Dropped:{e.Tag.Value}");
+            }
+
+            // The driver is slow to notice it is being torn down: only now does it yield a frame.
+            rig.Driver.ReceiveGate!.TrySetResult();
+        };
         rig.Driver.HoldWrites = true;
-        rig.Driver.ReceiveGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         rig.Modem.Send(new byte[] { 1 }, Bob, Alice, LinkProtocol.Ax25Frame, new HostTag(1));
         await rig.Driver.WaitForWriteStartedAsync();
 
-        Task dispose = rig.Modem.DisposeAsync().AsTask();
-        rig.Driver.ReceiveGate.SetResult();
-        await dispose;
+        await rig.Modem.DisposeAsync();
 
         lock (sequence)
         {
-            int firstDrop = sequence.FindIndex(x => x.StartsWith("Dropped", StringComparison.Ordinal));
-            firstDrop.Should().BeGreaterThanOrEqualTo(0);
-            sequence.Skip(firstDrop).Should().NotContain("Received");
+            sequence.Should().Equal("Dropped:1");
         }
 
         rig.Dispose();
@@ -540,6 +546,8 @@ public sealed class KissPacketModemTests
 
         public bool CancelAsIoError { get; set; }
 
+        public Action<string>? Log { get; set; }
+
         public TaskCompletionSource? ReceiveGate { get; set; }
 
         public IReadOnlyList<byte[]> Written
@@ -589,6 +597,8 @@ public sealed class KissPacketModemTests
             {
                 written.Add(ax25.ToArray());
             }
+
+            Log?.Invoke($"Write:{ax25.Span[0]}");
 
             if (!HoldWrites)
             {

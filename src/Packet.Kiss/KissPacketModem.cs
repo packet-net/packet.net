@@ -30,6 +30,8 @@ public sealed class KissPacketModem : IPacketModem, IAsyncDisposable
     private Task? pump;
     private string? callsign;
     private int nextBurst;
+    private readonly object receiveLock = new();
+    private bool receiving = true;
     private bool disposed;
     private Action<ReceivedEvent>? received;
 
@@ -221,6 +223,12 @@ public sealed class KissPacketModem : IPacketModem, IAsyncDisposable
     /// <summary>Stops the shim. Datagrams still waiting end in a <see cref="DropReason.LinkClosed"/> drop. The driver is left open.</summary>
     public async ValueTask DisposeAsync()
     {
+        // First of all: from here no frame is raised, so a frame cannot follow the drops that the cancel below starts.
+        lock (receiveLock)
+        {
+            receiving = false;
+        }
+
         Task? pumpTask;
         lock (gate)
         {
@@ -316,13 +324,20 @@ public sealed class KissPacketModem : IPacketModem, IAsyncDisposable
                     handlers = received;
                 }
 
-                handlers?.Invoke(new ReceivedEvent(
-                    frame.Ax25,
-                    From: null,
-                    Protocol: LinkProtocol.Ax25Frame,
-                    Addressing: Addressing.Unknown,
-                    For: null,
-                    QualityDb: null));
+                // Raised under a lock of its own (no host call takes it), with the flag checked under it, so dispose can close the door.
+                lock (receiveLock)
+                {
+                    if (receiving)
+                    {
+                        handlers?.Invoke(new ReceivedEvent(
+                            frame.Ax25,
+                            From: null,
+                            Protocol: LinkProtocol.Ax25Frame,
+                            Addressing: Addressing.Unknown,
+                            For: null,
+                            QualityDb: null));
+                    }
+                }
             }
         }
         catch (Exception)
