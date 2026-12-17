@@ -228,7 +228,7 @@ public sealed class NinoTncSerialPort : IAx25Transport, ITxCompletionTransport, 
     {
         await foreach (var kiss in ReadFramesAsync(cancellationToken).ConfigureAwait(false))
         {
-            if (kiss.Command != KissCommand.Data)
+            if (kiss.Command != KissCommand.Data || IsFirmwareOwn(kiss))
             {
                 continue;
             }
@@ -236,6 +236,12 @@ public sealed class NinoTncSerialPort : IAx25Transport, ITxCompletionTransport, 
             yield return new Ax25InboundFrame(kiss.Payload, kiss.Port, clock.GetUtcNow());
         }
     }
+
+    // The TNC sends its own reports and replies as KISS Data too: the periodic status report, a TX-Test diagnostic, and the answers
+    // to GETVER, GETALL and GETRSSI (on the 0xE0 reply byte). They are the driver's, raised through its events, and are not AX.25 frames.
+    private static bool IsFirmwareOwn(KissFrame kiss) =>
+        NinoTncCommands.IsReply(kiss) ||
+        NinoTncFrameClassifier.Classify(kiss) is NinoTncStatusFrameReceivedEvent or NinoTncTxTestFrameReceivedEvent or NinoTncRssiReadingReceivedEvent;
 
     /// <summary>
     /// Send a plain KISS data frame (command 0x00). Returns once the bytes
