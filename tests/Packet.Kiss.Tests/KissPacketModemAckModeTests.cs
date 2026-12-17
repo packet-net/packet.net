@@ -128,6 +128,21 @@ public sealed class KissPacketModemAckModeTests
     }
 
     [Fact]
+    public async Task Finished_outcomes_are_not_kept()
+    {
+        using var rig = new Rig();
+        for (int i = 0; i < 3; i++)
+        {
+            rig.Modem.Send(new byte[] { (byte)i }, Bob, Alice, LinkProtocol.Ax25Frame, new HostTag(i));
+            await rig.Driver.NextCallAsync();
+            rig.Driver.Echo(i);
+            await rig.Outcomes.NextAsync();
+        }
+
+        await Packet.Tests.Shared.TestWait.ForAsync(() => rig.Modem.OutcomesInFlight == 0, "the finished outcomes to be released");
+    }
+
+    [Fact]
     public async Task Disposing_drops_what_waits_for_an_echo_with_link_closed()
     {
         var rig = new Rig();

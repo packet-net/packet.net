@@ -77,6 +77,18 @@ public sealed class KissPacketModem : IPacketModem, IAsyncDisposable
         }
     }
 
+    // Outcome tasks still running, for the tests that check finished ones are not kept.
+    internal int OutcomesInFlight
+    {
+        get
+        {
+            lock (gate)
+            {
+                return outcomeTasks.Count;
+            }
+        }
+    }
+
     /// <inheritdoc />
     public ModemCapabilities Capabilities { get; }
 
@@ -358,6 +370,17 @@ public sealed class KissPacketModem : IPacketModem, IAsyncDisposable
         {
             outcomeTasks.Add(outcome);
         }
+
+        // Finished outcomes are not kept: each holds its datagram's bytes.
+        _ = outcome.ContinueWith(
+            t =>
+            {
+                lock (gate)
+                {
+                    outcomeTasks.Remove(t);
+                }
+            },
+            TaskContinuationOptions.ExecuteSynchronously);
     }
 
     private async Task AwaitOutcomeAsync(Pending item, Task echo, Task timeout, CancellationTokenSource timerCts)
