@@ -110,7 +110,9 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
         ILogger? logger = null,
         OfdmFmRawCaptureConfig? rawCapture = null)
         : this(
-            SoundModemChannelHost.Prepare(SampleRate, input, output, ptt, timeProvider),
+            SoundModemChannelHost.Prepare(
+                SampleRate, input, output, ptt, timeProvider,
+                SoundModemChannelHost.ShortReceiveBlockMilliseconds),
             timeProvider,
             options,
             random,
@@ -247,7 +249,8 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
                     flex: null,
                     flexPacketBuffer: 0,
                     token,
-                    timeProvider),
+                    timeProvider,
+                    SoundModemChannelHost.ShortReceiveBlockMilliseconds),
             cancellationToken);
     }
 
