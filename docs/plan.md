@@ -1458,6 +1458,13 @@ Most recent first. Format:
 What changed, why, where to look for details.
 ```
 
+### 2026-12-17 - Packet.Ax25.ModemHost: the AX.25 transport goes modem-neutral (epic #1052, slices 2 to 7)
+
+The AX.25 pieces that talk to a modem only through `IPacketModem` move out of `Packet.Ax25.OfdmFm` into a new package, `Packet.Ax25.ModemHost` (references Packet.Ax25 and Packet.ModemHost only), so that every KISS kind as well as OFDM-FM can sit behind the host interface. `Ax25Hops` (#1075), the frame port as `ModemFramePort` (#1076) and the transport as `ModemAx25Transport` (#1077) moved verbatim; the old `Packet.Ax25.OfdmFm` names stay as forwarding shells with the 0.57.0 surface, pinned by a signature test, until pdn-soundmodem moves (slice 22 removes them). The transport and port then follow what the modem states in `ModemCapabilities` instead of assuming an adaptive modem (#1078 brackets and channel busy, #1079 completion, outstanding copy and reply wait, #1080 advice, expedited sends and unreadable frames).
+- An OFDM-FM station states every capability, so its behaviour is unchanged; the existing package tests run unedited through the shells.
+- A plain modem: no busy hold, T1 from the write, every frame ordinary, no advice from a configured link state, and a frame whose header does not read goes to everyone instead of being refused.
+- Design and ordered slices: the epic's design comment on #1052. Packet.ModemHost 0.1.2 (`IModemLifetime`, a modem can say its link has closed) is published for the slices that follow.
+
 ### 2026-12-17 - An ofdm-fm port reads receive audio in 20 ms blocks (#1047, part 1)
 
 The channel host's receive pump took 100 ms blocks from the device and handed each to the channel, so a burst header read near the start of a block was delivered only when the pump finished that block. Each short OFDM-FM turn-round lost up to a block to that on the Tait bench (0.42 to 0.52 s per turn; offline replay with 20 ms blocks saved 0.1 to 0.3 s per short turn). The host now takes a receive block size, `SoundModemChannelHost.Prepare` and `PrepareAsync` default to the old 100 ms, and `OfdmFmPortTransport` asks for 20 ms on both its open paths. No setting; no traffic is held.
