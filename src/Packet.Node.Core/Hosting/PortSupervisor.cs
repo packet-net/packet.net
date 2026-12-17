@@ -1222,10 +1222,10 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
         // = spec defaults. Opt-in tuning at the node-host layer (see ChannelProfiles).
         var (_, effectiveKiss) = ChannelProfiles.Resolve(port);
 
-        // An ofdm-fm port's stack options are the modem's, not the operator's. The kind forces
-        // its listener options (OfdmFmLinkSettings) and skips the KISS-param apply, the pacing
-        // wrapper and the carrier-sense gate that a KISS-speaking transport takes.
-        bool modemOwned = port.Transport is OfdmFmTransportConfig;
+        // A port whose modem owns its link settings (ofdm-fm) has stack options that are the modem's, not the operator's: the kind
+        // forces its listener options (OfdmFmLinkSettings) and skips the KISS-param apply. Whether the modem paces and senses the
+        // channel itself is read off the transport below (an ILinkAdvisor), not off the kind.
+        bool ownsLinkSettings = ModemTraits.OwnsLinkSettings(port.Transport);
 
         // Resolves a head-end-bound radio / nino-tnc-tcp transport (split-station topology) to its
         // raw TCP pipe via the head-end's inventory. Built from the LIVE head-end fleet so a
@@ -1268,6 +1268,9 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
         // Captured before any decorator hides it: a NinoTNC modem knows its own
         // over-air bit rate, which the RSSI-tagging wrapper (below) turns into
         // per-frame airtime / pre-data-carrier estimates.
+        // A modem that advises (brackets, channel busy, link advice) paces and senses the channel itself: read before any wrapper hides it.
+        // A kind whose modem owns its link settings is taken to pace itself as well, as it always has been: the existing ofdm-fm tests double the modem without the advisor facet.
+        bool advising = transport is ILinkAdvisor || ownsLinkSettings;
         var ninoTnc = transport as NinoTncSerialPort;
 
         // Networked ports self-heal across a far-end bounce: wrap the connected transport so a
@@ -1308,7 +1311,7 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
         // fire-and-forget. The wrapper owns the transport it wraps, so RunningPort.DisposeAsync
         // (which disposes Transport) tears the whole chain down. (See PacingKissModem +
         // KissParams.AckMode.)
-        if (!modemOwned && effectiveKiss?.AckMode == true && transport is ITxCompletionTransport txCapable)
+        if (!advising && effectiveKiss?.AckMode == true && transport is ITxCompletionTransport txCapable)
         {
             transport = new PacingKissModem(
                 txCapable,
@@ -1514,7 +1517,7 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
         // A transport that IS its own carrier-sense source (the in-process soundmodem's
         // native DCD; a future Nino KISS DCD extension) plugs into the same gate - probe
         // the modem chain, not the decorators, which don't forward optional facets.
-        ICarrierSense? carrierSense = modemOwned
+        ICarrierSense? carrierSense = advising
             ? null
             : radio is not null && radio.Capabilities.HasFlag(RadioCapabilities.CarrierSense)
                 ? new RadioCarrierSense(radio)
@@ -1535,7 +1538,7 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
         Ax25SessionParameters parameters = SessionParametersFor(port);
         var options = BuildListenerOptions(
             parameters, myCall,
-            restartT1OnTxComplete: modemOwned || effectiveKiss?.T1FromTxComplete == true,
+            restartT1OnTxComplete: advising || effectiveKiss?.T1FromTxComplete == true,
             carrierSense: carrierSense,
             portName: endpointText,
             configureSession: ofdmLinks is null ? null : ofdmLinks.ConfigureSession);
@@ -1565,7 +1568,7 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
             // transport - the tagging wrapper doesn't forward ICsmaChannelParams.
             // An ofdm-fm port's modem has no CSMA knobs to drive: its channel access is
             // the station's own, so no KISS parameter is ever sent to it.
-            if (!modemOwned)
+            if (!ownsLinkSettings)
             {
                 await ApplyKissParamsToModemAsync(modemTransport, effectiveKiss, ct).ConfigureAwait(false);
             }
@@ -1898,7 +1901,7 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
     // has nothing to say.
     private void LogIgnoredSettings(PortConfig port, bool started = false)
     {
-        if (port.Transport is not OfdmFmTransportConfig)
+        if (!ModemTraits.OwnsLinkSettings(port.Transport))
         {
             return;
         }
@@ -1947,7 +1950,7 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
 
         // An ofdm-fm port has no KISS parameters: the modem owns channel access, and the
         // kind's ax25:/kiss: blocks are ignored (plan-962 A4/A6). Nothing to send.
-        if (port.Transport is OfdmFmTransportConfig)
+        if (ModemTraits.OwnsLinkSettings(port.Transport))
         {
             RebaselineConfig(port);
             LogIgnoredSettings(port);   // a kiss: edit may have added one
@@ -2018,7 +2021,7 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
         // An ofdm-fm port has no declared link policy: LinkPolicyOf yields null for it whatever
         // the config says, and the fixed set already is the reseed above. A link: edit may have
         // added an ignored setting, so name any new one and say nothing else.
-        if (port.Transport is OfdmFmTransportConfig)
+        if (ModemTraits.OwnsLinkSettings(port.Transport))
         {
             LogIgnoredSettings(port);
             return;
@@ -2108,7 +2111,7 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
     {
         PortConfig? port = config.Current.Ports.FirstOrDefault(
             p => string.Equals(p.Id, portId, StringComparison.Ordinal));
-        return port?.Transport is OfdmFmTransportConfig ? OfdmFmLinkSettings.Policy : port?.Link;
+        return port is not null && ModemTraits.OwnsLinkSettings(port.Transport) ? OfdmFmLinkSettings.Policy : port?.Link;
     }
 
     private static Ax25ListenerOptions BuildListenerOptions(
@@ -2149,7 +2152,7 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
     // are ignored, so a reseed must not put configured values back (plan-962 A4).
     private static Ax25SessionParameters SessionParametersFor(PortConfig port)
     {
-        if (port.Transport is OfdmFmTransportConfig)
+        if (ModemTraits.OwnsLinkSettings(port.Transport))
         {
             return OfdmFmLinkSettings.Sessions();
         }
