@@ -9,9 +9,12 @@ namespace Packet.Ax25.ModemHost;
 /// <summary>
 /// The AX.25 stack's view of a modem's frame port: <see cref="IAx25Transport"/> to send and receive whole frames, <see cref="ITxCompletionTransport"/> so that the stack starts its acknowledgement timer from
 /// <c>Transmitted</c> (a frame can wait a long time for a busy channel) and not from the moment it handed the frame over, and <see cref="ILinkAdvisor"/> so that the stack holds its timers while the channel is busy
-/// or a burst is still being decoded, and acknowledges when a burst has finished. No carrier sense is offered: the station does its own.
+/// or a burst is still being decoded, and acknowledges when a burst has finished; each only as far as the modem states it (see the capabilities remark). No carrier sense is offered: the station does its own.
 /// </summary>
 /// <remarks>
+/// <para><b>Capabilities.</b> The modem's own statement (<see cref="IPacketModem.Capabilities"/>, read once when this is made) decides what is followed. <see cref="Busy"/>, the bracket and <see cref="BurstFinished"/> below apply only
+/// when it states <c>ReceivingBracket</c>, and the channel's busy only when it states <c>ChannelBusy</c>; an event the modem says it never raises is not subscribed to. The one outstanding copy applies only when it states
+/// <c>ExactTransmitted</c> (<see cref="OffersCompletion"/>), and a completion carries a reply wait only when it states <c>ReplyWait</c>.</para>
 /// <para><b>One outstanding copy.</b> The stack can retransmit a frame while its first copy is still queued in the modem. A frame whose bytes equal one still outstanding is not sent again: its task completes
 /// when the original's does, with the same outcome, and no second datagram is queued.</para>
 /// <para><b>At rest.</b> A bench has to know when the stack has no work in hand, so that it moves the clock and feeds audio only then. <see cref="AtRest"/> says so from what this class sees of the three places the stack hands
@@ -36,6 +39,10 @@ public sealed class ModemAx25Transport : ITxCompletionTransport, ILinkAdvisor
     private readonly ModemFramePort _port;
     private readonly IPacketModem _modem;
     private readonly TimeProvider _time;
+    private readonly bool _exactTransmitted;
+    private readonly bool _replyWait;
+    private readonly bool _followsChannelBusy;
+    private readonly bool _followsBrackets;
     private readonly Lock _gate = new();
     private readonly Lock _timerGate = new();
     private readonly Queue<Ax25InboundFrame> _queue = [];
@@ -55,6 +62,7 @@ public sealed class ModemAx25Transport : ITxCompletionTransport, ILinkAdvisor
     private int _brackets;
     private readonly List<(long Seq, LinkAddress From)> _open = [];
     private long _nextSeq;
+    private long _unrepeatable;
     private long _droppedThrough = -1;
     private DateTimeOffset? _deadline;
     private bool _busyRaised;
@@ -76,6 +84,11 @@ public sealed class ModemAx25Transport : ITxCompletionTransport, ILinkAdvisor
         _port = port;
         _modem = modem;
         _time = time;
+        ModemCapabilities stated = modem.Capabilities;
+        _exactTransmitted = stated.ExactTransmitted;
+        _replyWait = stated.ReplyWait;
+        _followsChannelBusy = stated.ChannelBusy;
+        _followsBrackets = stated.ReceivingBracket;
         _onFrame = OnFrame;
         _onHostReceived = OnHostReceived;
         _onTransmitted = _ => Count(ref _reportedByModem);
@@ -102,18 +115,23 @@ public sealed class ModemAx25Transport : ITxCompletionTransport, ILinkAdvisor
         modem.LinkState += _onLinkState;
 
         // An event the modem says it never raises is not subscribed to.
-        ModemCapabilities capabilities = modem.Capabilities;
-        if (capabilities.ChannelBusy)
+        if (_followsChannelBusy)
         {
             modem.ChannelBusy += _onChannelBusy;
         }
 
-        if (capabilities.ReceivingBracket)
+        if (_followsBrackets)
         {
             modem.Receiving += _onReceiving;
             modem.BurstFinished += _onBurstFinished;
         }
     }
+
+    /// <summary>
+    /// True when the modem reports a frame transmitted when it has left the transmitter, so that a completion is a real end of transmission to start the stack's acknowledgement timer from. False: the modem
+    /// reports on write, and the stack is better served by its own timers.
+    /// </summary>
+    public bool OffersCompletion => _exactTransmitted;
 
     /// <inheritdoc />
     public bool Busy
@@ -337,9 +355,17 @@ public sealed class ModemAx25Transport : ITxCompletionTransport, ILinkAdvisor
         _modem.Received -= _onHostReceived;
         _modem.Transmitted -= _onTransmitted;
         _modem.Dropped -= _onDropped;
-        _modem.ChannelBusy -= _onChannelBusy;
-        _modem.Receiving -= _onReceiving;
-        _modem.BurstFinished -= _onBurstFinished;
+        if (_followsChannelBusy)
+        {
+            _modem.ChannelBusy -= _onChannelBusy;
+        }
+
+        if (_followsBrackets)
+        {
+            _modem.Receiving -= _onReceiving;
+            _modem.BurstFinished -= _onBurstFinished;
+        }
+
         _modem.LinkState -= _onLinkState;
         _bound.Dispose();
         waiter?.TrySetException(new OperationCanceledException());
@@ -586,7 +612,8 @@ public sealed class ModemAx25Transport : ITxCompletionTransport, ILinkAdvisor
 
     private void Submit(byte[] frame, Waiter? wait)
     {
-        string key = Convert.ToBase64String(frame);
+        // One outstanding copy of a byte-equal frame is kept only when the modem's Transmitted is exact; otherwise every send is its own, under a key no other frame shares.
+        string key = _exactTransmitted ? Convert.ToBase64String(frame) : $"#{Interlocked.Increment(ref _unrepeatable)}";
         lock (_gate)
         {
             if (_outstanding.TryGetValue(key, out Outstanding? original))
@@ -629,7 +656,7 @@ public sealed class ModemAx25Transport : ITxCompletionTransport, ILinkAdvisor
 
                 DateTimeOffset now = _time.GetUtcNow();
                 Exception? failure = finished.Exception?.GetBaseException();
-                TimeSpan? replyWaitUpper = failure is null && finished.Result is { } report ? TimeSpan.FromSeconds(report.ReplyWaitUpperSeconds) : null;
+                TimeSpan? replyWaitUpper = _replyWait && failure is null && finished.Result is { } report ? TimeSpan.FromSeconds(report.ReplyWaitUpperSeconds) : null;
                 foreach (Waiter waiter in waiters)
                 {
                     if (failure is null)

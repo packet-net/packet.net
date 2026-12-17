@@ -1,6 +1,7 @@
 using AwesomeAssertions;
 using Microsoft.Extensions.Time.Testing;
 using Packet.Ax25.OfdmFm.Tests.Support;
+using Packet.Ax25.Transport;
 using Packet.ModemHost;
 
 namespace Packet.Ax25.ModemHost.Tests;
@@ -10,6 +11,20 @@ public class ModemAx25TransportCapabilityTests
 {
     private static readonly DateTimeOffset Start = new(2026, 12, 17, 12, 0, 0, TimeSpan.Zero);
     private static readonly LinkAddress Caller = LinkAddress.FromAscii("G4ABC-1");
+
+    private static async Task AtRestAsync(ModemAx25Transport transport)
+    {
+        while (!transport.AtRest)
+        {
+            Task changed = transport.Changed();
+            if (transport.AtRest)
+            {
+                return;
+            }
+
+            await changed.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+    }
 
     [Fact]
     public async Task A_modem_without_brackets_is_never_busy_and_raises_no_burst_finished()
@@ -24,6 +39,14 @@ public class ModemAx25TransportCapabilityTests
 
         modem.RaiseReceiving(new ReceivingEvent(Caller, 100.0));
         modem.RaiseBurstFinished(new BurstFinishedEvent(Caller, true));
+
+        // BurstFinished is raised only from inside the receive loop: run it until the stack has nothing in hand, then look.
+        using var stop = new CancellationTokenSource();
+        await using IAsyncEnumerator<Ax25InboundFrame> frames = transport.ReceiveAsync(stop.Token).GetAsyncEnumerator();
+        ValueTask<bool> pending = frames.MoveNextAsync();
+        await AtRestAsync(transport);
+        stop.Cancel();
+        (await pending.AsTask().WaitAsync(TimeSpan.FromSeconds(5))).Should().BeFalse();
 
         modem.ReceivingSubscriberCount.Should().Be(0, "the modem says it brackets no burst");
         modem.BurstFinishedSubscriberCount.Should().Be(0);
