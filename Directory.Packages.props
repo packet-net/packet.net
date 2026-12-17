@@ -53,7 +53,7 @@
     <PackageVersion Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.11" />
     <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.11" />
 
-    <!-- Modem host interface (packet-net/modem-host), used by Packet.Ax25.OfdmFm. -->
+    <!-- Modem host interface (packet-net/modem-host), used by Packet.Ax25.ModemHost and Packet.Ax25.OfdmFm. -->
     <PackageVersion Include="Packet.ModemHost" Version="0.1.1" />
     <!-- OFDM-FM library (M0LTE/M0LTE.OfdmFm), used by Packet.Ax25.OfdmFm for the Hosting.LinkTuner;
          one version for every project, matching what pdn-soundmodem brings in. -->

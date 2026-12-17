@@ -8,4 +8,8 @@
     <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Compile Include="..\Shared\ModemHost\FakePacketModem.cs" Link="Support\FakePacketModem.cs" />
+  </ItemGroup>
+
 </Project>
