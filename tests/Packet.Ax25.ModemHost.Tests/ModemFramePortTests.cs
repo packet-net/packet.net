@@ -87,6 +87,7 @@ public class ModemFramePortTests
         { DropReason.Expired, "frame expired in the queue" },
         { DropReason.NoLongerFits, "frame no longer fits one burst at the link's present format" },
         { DropReason.LinkClosed, "frame dropped: modem closed" },
+        { (DropReason)99, "frame dropped (99)" },
     };
 
     [Theory]
