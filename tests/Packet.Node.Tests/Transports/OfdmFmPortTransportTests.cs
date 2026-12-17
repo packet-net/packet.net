@@ -75,15 +75,38 @@ public class OfdmFmPortTransportTests
         field.Should().NotBeNull("the host's Transmitted event is a field-like event");
         var handlers = ((Delegate)field.GetValue(a.Station)!).GetInvocationList();
         int tuning = Array.FindIndex(handlers, d => ReferenceEquals(d.Target, a.Tuning));
-        // The frame port is a forwarding shell over Packet.Ax25.ModemHost's ModemFramePort, and it is the inner port that subscribes to the host.
-        object innerPort = typeof(Packet.Ax25.OfdmFm.OfdmFmFramePort)
-            .GetField("_port", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-            .GetValue(a.FramePort)!;
-        int port = Array.FindIndex(handlers, d => ReferenceEquals(d.Target, innerPort));
+        // The node's port holds the modem-neutral frame port itself, so it is the handler's target.
+        int port = Array.FindIndex(handlers, d => ReferenceEquals(d.Target, a.FramePort));
 
         tuning.Should().BeGreaterThanOrEqualTo(0, "the tuning listens for transmitted bursts");
         port.Should().BeGreaterThanOrEqualTo(0, "the frame port listens for transmitted bursts");
         tuning.Should().BeLessThan(port, "the tuning must hear a burst before the port reports it");
+    }
+
+    [Fact]
+    public async Task The_Station_States_Every_Capability_The_Transport_Reads()
+    {
+        // The modem-neutral transport, frame port and tuning branch on these; if the station ever stopped stating one,
+        // the ofdm-fm port would silently move onto the plain-modem path.
+        var clock = new FakeTimeProvider();
+        using var aAudio = new Pipe();
+        using var bAudio = new Pipe();
+        using var aAir = new Air(bAudio);
+
+        await using var a = new OfdmFmPortTransport(
+            aAudio, aAir, aAir, clock, Options(clock), random: new Random(11));
+
+        Packet.ModemHost.ModemCapabilities stated = a.Station.Capabilities;
+        (string Name, bool Value)[] read =
+        [
+            (nameof(stated.Adaptive), stated.Adaptive),
+            (nameof(stated.ReplyWait), stated.ReplyWait),
+            (nameof(stated.ExactTransmitted), stated.ExactTransmitted),
+            (nameof(stated.ChannelBusy), stated.ChannelBusy),
+            (nameof(stated.ReceivingBracket), stated.ReceivingBracket),
+            (nameof(stated.ExpeditedFirstSlot), stated.ExpeditedFirstSlot),
+        ];
+        read.Where(c => !c.Value).Select(c => c.Name).Should().BeEmpty("the station states every capability the transport reads");
     }
 
     [Fact]

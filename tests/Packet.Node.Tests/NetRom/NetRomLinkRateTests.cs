@@ -57,6 +57,11 @@ public sealed class NetRomLinkRateTests
 
         public LinkRate? RateFor(string callsign)
             => rates.TryGetValue(callsign, out LinkRate rate) ? rate : null;
+
+        public TimeSpan? LinkTimerFor(string callsign)
+            => RateFor(callsign) is { ReplyWaitUpperSeconds: > 0, RateBackBitsPerSecond: > 0 } rate
+                ? M0LTE.OfdmFm.Hosting.LinkTuner.Timer(rate.ReplyWaitUpperSeconds.Value, rate.RateBackBitsPerSecond, OfdmFmLinkTuning.FrameBytes)
+                : null;
     }
 
     private sealed record PortRig(
