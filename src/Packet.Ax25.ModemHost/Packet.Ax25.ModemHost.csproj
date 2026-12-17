@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <PackageId>Packet.Ax25.ModemHost</PackageId>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <Title>Packet.Ax25.ModemHost: AX.25 over the modem host interface</Title>
+    <Description>AX.25 pieces that talk to a modem only through Packet.ModemHost, with no modem library behind them: header questions for packet host adapters, with the frame port and transport to follow. Source: github.com/packet-net/packet.net.</Description>
+    <PackageTags>ax25;amateur-radio;packet-radio;packet-host</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Packet.Ax25\Packet.Ax25.csproj" />
+    <PackageReference Include="Packet.ModemHost" />
+  </ItemGroup>
+
+</Project>

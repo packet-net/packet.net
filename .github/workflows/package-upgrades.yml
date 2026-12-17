@@ -52,7 +52,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/bump-packages.py Packet.NET.slnx --exclude-prefix Packet.Ax25.Sdl | tee "$RUNNER_TEMP/upgrades.txt"
-          for project in Packet.Agw.Tests Packet.Ax25.Properties Packet.Ax25.Tests Packet.Ax25.Radio.Tests Packet.Ax25.Radio.Tait.Tests Packet.Axudp.Tests Packet.Core.Tests Packet.Kiss.NinoTnc.Tests Packet.Kiss.Serial.Tests Packet.Kiss.Tests Packet.Mcp.Tests Packet.NetRom.Tests Packet.Node.Tests Packet.Rhp2.Tests Packet.Tune.Core.Tests Packet.Ax25.OfdmFm.Tests; do
+          for project in Packet.Agw.Tests Packet.Ax25.Properties Packet.Ax25.Tests Packet.Ax25.Radio.Tests Packet.Ax25.Radio.Tait.Tests Packet.Axudp.Tests Packet.Core.Tests Packet.Kiss.NinoTnc.Tests Packet.Kiss.Serial.Tests Packet.Kiss.Tests Packet.Mcp.Tests Packet.NetRom.Tests Packet.Node.Tests Packet.Rhp2.Tests Packet.Tune.Core.Tests Packet.Ax25.OfdmFm.Tests Packet.Ax25.ModemHost.Tests; do
             flock -s /tmp/pdn-ci-heavy.lock \
             dotnet test tests/$project/$project.csproj \
               --configuration Release \
@@ -69,7 +69,7 @@ jobs:
           git reset --hard
           git clean -fdx -e .dotnet
           python3 scripts/bump-packages.py Packet.NET.slnx --vulnerable-only --exclude-prefix Packet.Ax25.Sdl | tee "$RUNNER_TEMP/upgrades.txt"
-          for project in Packet.Agw.Tests Packet.Ax25.Properties Packet.Ax25.Tests Packet.Ax25.Radio.Tests Packet.Ax25.Radio.Tait.Tests Packet.Axudp.Tests Packet.Core.Tests Packet.Kiss.NinoTnc.Tests Packet.Kiss.Serial.Tests Packet.Kiss.Tests Packet.Mcp.Tests Packet.NetRom.Tests Packet.Node.Tests Packet.Rhp2.Tests Packet.Tune.Core.Tests Packet.Ax25.OfdmFm.Tests; do
+          for project in Packet.Agw.Tests Packet.Ax25.Properties Packet.Ax25.Tests Packet.Ax25.Radio.Tests Packet.Ax25.Radio.Tait.Tests Packet.Axudp.Tests Packet.Core.Tests Packet.Kiss.NinoTnc.Tests Packet.Kiss.Serial.Tests Packet.Kiss.Tests Packet.Mcp.Tests Packet.NetRom.Tests Packet.Node.Tests Packet.Rhp2.Tests Packet.Tune.Core.Tests Packet.Ax25.OfdmFm.Tests Packet.Ax25.ModemHost.Tests; do
             flock -s /tmp/pdn-ci-heavy.lock \
             dotnet test tests/$project/$project.csproj \
               --configuration Release \
@@ -141,7 +141,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/bump-packages.py Packet.NET.slnx --only-prefix Packet.Ax25.Sdl | tee "$RUNNER_TEMP/upgrades.txt"
-          for project in Packet.Ax25.Tests Packet.Ax25.Properties Packet.Agw.Tests Packet.Ax25.Radio.Tests Packet.Ax25.Radio.Tait.Tests Packet.Axudp.Tests Packet.Core.Tests Packet.Kiss.NinoTnc.Tests Packet.Kiss.Serial.Tests Packet.Kiss.Tests Packet.Mcp.Tests Packet.NetRom.Tests Packet.Node.Tests Packet.Rhp2.Tests Packet.Tune.Core.Tests Packet.Ax25.OfdmFm.Tests; do
+          for project in Packet.Ax25.Tests Packet.Ax25.Properties Packet.Agw.Tests Packet.Ax25.Radio.Tests Packet.Ax25.Radio.Tait.Tests Packet.Axudp.Tests Packet.Core.Tests Packet.Kiss.NinoTnc.Tests Packet.Kiss.Serial.Tests Packet.Kiss.Tests Packet.Mcp.Tests Packet.NetRom.Tests Packet.Node.Tests Packet.Rhp2.Tests Packet.Tune.Core.Tests Packet.Ax25.OfdmFm.Tests Packet.Ax25.ModemHost.Tests; do
             echo "::group::$project"
             flock -s /tmp/pdn-ci-heavy.lock \
             dotnet test tests/$project/$project.csproj \
