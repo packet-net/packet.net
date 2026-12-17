@@ -12,7 +12,7 @@ namespace Packet.Kiss;
 /// <remarks>
 /// The capabilities are <see cref="ModemCapabilities.PlainModem"/>. <c>Send</c> ignores both addresses, <c>reportWanted</c> and the
 /// priority (frames go out in call order, which keeps the bytes to the TNC identical to a driver used directly).
-/// <see cref="Transmitted"/> is raised when the write completes, so it is approximate. Each address gets one
+/// <see cref="Transmitted"/> is raised when the write completes, so it is approximate; with ACKMODE it follows the TNC's echo and a missed echo is a drop. Each address gets one
 /// <see cref="LinkKnowledge.Configured"/> link state at its first send, raised from the writer just before that address's first write. Events are raised outside any lock a host call takes.
 /// The shim does not own the driver and does not dispose it.
 /// </remarks>
@@ -27,6 +27,8 @@ public sealed class KissPacketModem : IPacketModem, IAsyncDisposable
     private readonly Channel<Pending> queue = Channel.CreateUnbounded<Pending>(new UnboundedChannelOptions { SingleReader = true });
     private readonly CancellationTokenSource stop = new();
     private readonly Task writer;
+    private readonly HashSet<Pending> waiting = [];
+    private readonly HashSet<Task> outcomeTasks = [];
     private Task? pump;
     private string? callsign;
     private int nextBurst;
@@ -36,15 +38,15 @@ public sealed class KissPacketModem : IPacketModem, IAsyncDisposable
     private Action<ReceivedEvent>? received;
 
     /// <summary>Makes a modem over a KISS driver. The driver stays the caller's to dispose.</summary>
-    /// <exception cref="NotSupportedException"><see cref="KissPacketModemOptions.AckMode"/> is set: ACKMODE is not supported yet.</exception>
+    /// <exception cref="ArgumentException"><see cref="KissPacketModemOptions.AckMode"/> is set and the driver is not an <see cref="ITxCompletionTransport"/>.</exception>
     public KissPacketModem(IAx25Transport kiss, KissPacketModemOptions options, TimeProvider time)
     {
         ArgumentNullException.ThrowIfNull(kiss);
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(time);
-        if (options.AckMode)
+        if (options.AckMode && kiss is not ITxCompletionTransport)
         {
-            throw new NotSupportedException("ACKMODE is not supported yet.");
+            throw new ArgumentException("ACKMODE needs a KISS driver that is an ITxCompletionTransport.", nameof(kiss));
         }
 
         if (!double.IsFinite(options.RateBitsPerSecond) || options.RateBitsPerSecond <= 0)
@@ -66,8 +68,25 @@ public sealed class KissPacketModem : IPacketModem, IAsyncDisposable
         this.options = options;
         this.time = time;
         startTimestamp = time.GetTimestamp();
-        Capabilities = ModemCapabilities.PlainModem;
+        Capabilities = ModemCapabilities.PlainModem with { ExactTransmitted = options.AckMode };
         writer = Task.Run(WriteLoopAsync);
+        if (options.AckMode)
+        {
+            // The drivers take ACKMODE echoes off the receive path, so it must run whether or not anyone subscribes to Received.
+            pump = Task.Run(PumpAsync);
+        }
+    }
+
+    // Outcome tasks still running, for the tests that check finished ones are not kept.
+    internal int OutcomesInFlight
+    {
+        get
+        {
+            lock (gate)
+            {
+                return outcomeTasks.Count;
+            }
+        }
     }
 
     /// <inheritdoc />
@@ -77,7 +96,11 @@ public sealed class KissPacketModem : IPacketModem, IAsyncDisposable
     public double NowSeconds => time.GetElapsedTime(startTimestamp).TotalSeconds;
 
     /// <inheritdoc />
-    /// <remarks>The receive pump starts with the first subscriber, so no frame arrives before a handler is there to see it.</remarks>
+    /// <remarks>
+    /// Without ACKMODE the receive pump starts with the first subscriber, so no frame arrives before a handler is there to see it. Under ACKMODE it starts at construction, because the drivers take
+    /// the TNC's echoes off the receive path; a frame that arrives before anyone has subscribed is discarded. Under ACKMODE <see cref="Transmitted"/> and <see cref="Dropped"/> are raised on pool threads and
+    /// may come in a different order from the echoes.
+    /// </remarks>
     public event Action<ReceivedEvent>? Received
     {
         add
@@ -266,6 +289,12 @@ public sealed class KissPacketModem : IPacketModem, IAsyncDisposable
                     LinkState?.Invoke(configured);
                 }
 
+                if (options.AckMode)
+                {
+                    StartAckModeWrite(item);
+                    continue;
+                }
+
                 try
                 {
                     await kiss.SendAsync(item.Datagram, stop.Token).ConfigureAwait(false);
@@ -294,12 +323,127 @@ public sealed class KissPacketModem : IPacketModem, IAsyncDisposable
         {
             Dropped?.Invoke(new DroppedEvent(left.Tag, DropReason.LinkClosed));
         }
+
+        if (options.AckMode)
+        {
+            Pending[] unresolved;
+            Task[] running;
+            lock (gate)
+            {
+                unresolved = [.. waiting];
+                running = [.. outcomeTasks];
+            }
+
+            foreach (Pending item in unresolved)
+            {
+                Resolve(item, DropReason.LinkClosed);
+            }
+
+            // An outcome that was already being raised on another thread ends before the writer does, so nothing follows a dispose.
+            await Task.WhenAll(running).ConfigureAwait(false);
+        }
+    }
+
+    // ACKMODE: the driver call is started in call order and not awaited here, so the next write does not wait for this echo.
+    // The timeout timer is created before the call, on the injected clock, so it exists by the time the driver sees the frame.
+    private void StartAckModeWrite(Pending item)
+    {
+        lock (gate)
+        {
+            waiting.Add(item);
+        }
+
+        var timerCts = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+        Task timeout = Task.Delay(options.AckTimeout, time, timerCts.Token);
+        Task echo;
+        try
+        {
+            echo = ((ITxCompletionTransport)kiss).SendAwaitingCompletionAsync(item.Datagram, options.AckTimeout, stop.Token);
+        }
+        catch (Exception ex)
+        {
+            echo = Task.FromException(ex);
+        }
+
+        Task outcome = AwaitOutcomeAsync(item, echo, timeout, timerCts);
+        lock (gate)
+        {
+            outcomeTasks.Add(outcome);
+        }
+
+        // Finished outcomes are not kept: each holds its datagram's bytes.
+        _ = outcome.ContinueWith(
+            t =>
+            {
+                lock (gate)
+                {
+                    outcomeTasks.Remove(t);
+                }
+            },
+            TaskContinuationOptions.ExecuteSynchronously);
+    }
+
+    private async Task AwaitOutcomeAsync(Pending item, Task echo, Task timeout, CancellationTokenSource timerCts)
+    {
+        DropReason? drop;
+        try
+        {
+            Task first = await Task.WhenAny(echo, timeout).ConfigureAwait(false);
+            if (first == echo)
+            {
+                try
+                {
+                    await echo.ConfigureAwait(false);
+                    drop = null;
+                }
+                catch (TimeoutException)
+                {
+                    drop = DropReason.Expired;
+                }
+                catch (Exception)
+                {
+                    drop = DropReason.LinkClosed;
+                }
+            }
+            else
+            {
+                drop = stop.IsCancellationRequested ? DropReason.LinkClosed : DropReason.Expired;
+                _ = echo.ContinueWith(static t => _ = t.Exception, TaskScheduler.Default);
+            }
+        }
+        finally
+        {
+            await timerCts.CancelAsync().ConfigureAwait(false);
+            timerCts.Dispose();
+        }
+
+        Resolve(item, drop);
+    }
+
+    // Exactly one outcome per datagram: the first caller wins.
+    private void Resolve(Pending item, DropReason? drop)
+    {
+        lock (gate)
+        {
+            if (!waiting.Remove(item))
+            {
+                return;
+            }
+        }
+
+        if (drop is null)
+        {
+            RaiseTransmitted(item);
+        }
+        else
+        {
+            Dropped?.Invoke(new DroppedEvent(item.Tag, drop.Value));
+        }
     }
 
     private void RaiseTransmitted(Pending item)
     {
-        int burst = nextBurst;
-        nextBurst = (nextBurst + 1) & 0x0F;
+        int burst = Interlocked.Increment(ref nextBurst) - 1 & 0x0F;
         Transmitted?.Invoke(new TransmittedEvent(
             item.Tag,
             item.To,
@@ -321,7 +465,7 @@ public sealed class KissPacketModem : IPacketModem, IAsyncDisposable
                 Action<ReceivedEvent>? handlers;
                 lock (gate)
                 {
-                    handlers = received;
+                    handlers = disposed ? null : received;
                 }
 
                 // Raised under a lock of its own (no host call takes it), with the flag checked under it, so dispose can close the door.
@@ -379,5 +523,14 @@ public sealed class KissPacketModem : IPacketModem, IAsyncDisposable
         return true;
     }
 
-    private sealed record Pending(byte[] Datagram, LinkAddress To, HostTag Tag, LinkStateEvent? FirstLinkState);
+    private sealed class Pending(byte[] datagram, LinkAddress to, HostTag tag, LinkStateEvent? firstLinkState)
+    {
+        public byte[] Datagram { get; } = datagram;
+
+        public LinkAddress To { get; } = to;
+
+        public HostTag Tag { get; } = tag;
+
+        public LinkStateEvent? FirstLinkState { get; } = firstLinkState;
+    }
 }
