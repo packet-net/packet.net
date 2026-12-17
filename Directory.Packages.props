@@ -57,7 +57,7 @@
     <PackageVersion Include="Packet.ModemHost" Version="0.1.1" />
     <!-- OFDM-FM library (M0LTE/M0LTE.OfdmFm), used by Packet.Ax25.OfdmFm for the Hosting.LinkTuner;
          one version for every project, matching what pdn-soundmodem brings in. -->
-    <PackageVersion Include="M0LTE.OfdmFm" Version="0.8.0" />
+    <PackageVersion Include="M0LTE.OfdmFm" Version="0.8.2" />
     <!-- Soundmodem (GPL-3.0-or-later sibling repo packet-net/pdn-soundmodem; AGPL node
          combines with it under GPLv3 §13 / AGPLv3 §13) -->
     <PackageVersion Include="pdn-soundmodem" Version="0.118.0" />
