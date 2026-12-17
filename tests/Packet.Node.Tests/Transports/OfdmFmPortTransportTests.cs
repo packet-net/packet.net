@@ -87,6 +87,32 @@ public class OfdmFmPortTransportTests
     }
 
     [Fact]
+    public async Task The_Station_States_Every_Capability_The_Transport_Reads()
+    {
+        // The modem-neutral transport, frame port and tuning branch on these; if the station ever stopped stating one,
+        // the ofdm-fm port would silently move onto the plain-modem path.
+        var clock = new FakeTimeProvider();
+        using var aAudio = new Pipe();
+        using var bAudio = new Pipe();
+        using var aAir = new Air(bAudio);
+
+        await using var a = new OfdmFmPortTransport(
+            aAudio, aAir, aAir, clock, Options(clock), random: new Random(11));
+
+        Packet.ModemHost.ModemCapabilities stated = a.Station.Capabilities;
+        (string Name, bool Value)[] read =
+        [
+            (nameof(stated.Adaptive), stated.Adaptive),
+            (nameof(stated.ReplyWait), stated.ReplyWait),
+            (nameof(stated.ExactTransmitted), stated.ExactTransmitted),
+            (nameof(stated.ChannelBusy), stated.ChannelBusy),
+            (nameof(stated.ReceivingBracket), stated.ReceivingBracket),
+            (nameof(stated.ExpeditedFirstSlot), stated.ExpeditedFirstSlot),
+        ];
+        read.Where(c => !c.Value).Select(c => c.Name).Should().BeEmpty("the station states every capability the transport reads");
+    }
+
+    [Fact]
     public async Task Two_Cross_Connected_Ports_Exchange_A_Frame_Each_Way()
     {
         var clock = new FakeTimeProvider();

@@ -433,7 +433,7 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
         ArgumentNullException.ThrowIfNull(callsign);
         if (RateFor(callsign) is { ReplyWaitUpperSeconds: > 0, RateBackBitsPerSecond: > 0 } rate)
         {
-            return LinkTuner.Timer(rate.ReplyWaitUpperSeconds.Value, rate.RateBackBitsPerSecond, OfdmFmLinkTuning.FrameBytes);
+            return M0LTE.OfdmFm.Hosting.LinkTuner.Timer(rate.ReplyWaitUpperSeconds.Value, rate.RateBackBitsPerSecond, OfdmFmLinkTuning.FrameBytes);
         }
 
         return null;
