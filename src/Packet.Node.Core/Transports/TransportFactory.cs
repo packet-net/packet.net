@@ -40,16 +40,25 @@ public sealed class TransportFactory : ITransportFactory
     public static TransportFactory Instance { get; } = new();
 
     private readonly ILoggerFactory? loggerFactory;
+    private readonly Func<string, int, TimeProvider?, KissSerialModem> openSerialKiss;
 
     /// <summary>Create a factory whose transports log to nothing.</summary>
     public TransportFactory()
+        : this(null)
     {
     }
 
     /// <summary>Create a factory whose transports that log (multipoint AXUDP) use <paramref name="loggerFactory"/>.</summary>
     public TransportFactory(ILoggerFactory? loggerFactory)
+        : this(loggerFactory, static (device, baud, time) => KissSerialModem.Open(device, baud, time))
+    {
+    }
+
+    // Test seam (InternalsVisibleTo Packet.Node.Tests): the serial-kiss arm over the driver's fake serial line.
+    internal TransportFactory(ILoggerFactory? loggerFactory, Func<string, int, TimeProvider?, KissSerialModem> openSerialKiss)
     {
         this.loggerFactory = loggerFactory;
+        this.openSerialKiss = openSerialKiss ?? throw new ArgumentNullException(nameof(openSerialKiss));
     }
 
     /// <inheritdoc/>
@@ -84,8 +93,20 @@ public sealed class TransportFactory : ITransportFactory
         switch (transport)
         {
             case SerialKissTransport s:
-                // Native IAx25Transport (no ACKMODE - no ITxCompletionTransport).
-                return KissSerialModem.Open(s.Device, s.Baud, timeProvider);
+                {
+                    // Plain serial KISS has no ACKMODE: KissSerialModem is not an ITxCompletionTransport, so the
+                    // port is always built plain whatever the port's kiss: block says (no pacing wrapper, T1 from
+                    // the write). The driver goes behind the modem host interface and needs the node callsign to
+                    // send, so the context carries it.
+                    var time = timeProvider ?? TimeProvider.System;
+                    KissSerialModem serial = openSerialKiss(s.Device, s.Baud, time);
+                    return await KissModemPort.OpenAsync(
+                        serial,
+                        context?.Callsign,
+                        ackMode: false,
+                        t1FromTxComplete: false,
+                        time).ConfigureAwait(false);
+                }
 
             case NinoTncTransport n:
                 {
