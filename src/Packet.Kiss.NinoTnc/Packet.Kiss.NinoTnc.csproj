@@ -8,6 +8,8 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Packet.Kiss.NinoTnc.Tests" />
+    <!-- The node tests drive a NinoTNC port over a fake ISerialPortIo built through NinoTncSerialPort.OpenForTest. -->
+    <InternalsVisibleTo Include="Packet.Node.Tests" />
   </ItemGroup>
 
   <PropertyGroup>

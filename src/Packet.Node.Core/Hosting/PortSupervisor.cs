@@ -1270,7 +1270,9 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
         // per-frame airtime / pre-data-carrier estimates.
         // A modem that advises (brackets, channel busy, link advice) paces and senses the channel itself: read before any wrapper hides it.
         bool advising = transport is ILinkAdvisor;
-        var ninoTnc = transport as NinoTncSerialPort;
+        var ninoTnc = transport is KissModemPort modemPort
+            ? modemPort.Driver as NinoTncSerialPort
+            : transport as NinoTncSerialPort;
 
         // Networked ports self-heal across a far-end bounce: wrap the connected transport so a
         // dropped link reconnects (backoff + KISS-param replay) instead of the port silently dying.
@@ -2169,9 +2171,9 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
             ? call.Base
             : identity.Callsign;
 
-        // A kiss-tcp port is built over the modem host interface and needs the port's resolved ACKMODE choices to pick its shape;
+        // A kiss-tcp or nino-tnc port is built over the modem host interface and needs the port's resolved ACKMODE choices to pick its shape;
         // every other kind ignores them and its context stays as it was.
-        if (port.Transport is KissTcpTransport)
+        if (port.Transport is KissTcpTransport or NinoTncTransport)
         {
             var (_, kiss) = ChannelProfiles.Resolve(port);
             return new TransportOpenContext(callsign, stateDirectory, kiss?.AckMode == true, kiss?.T1FromTxComplete == true);
