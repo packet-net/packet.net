@@ -1206,6 +1206,11 @@ public class OfdmFmPortTransportTests
         public void Key()
         {
             _sinceKey = 0;
+            if (Volatile.Read(ref _garbled) != 0)
+            {
+                Interlocked.Exchange(ref _garble, 0);
+            }
+
             Interlocked.Increment(ref _keys);
             Volatile.Write(ref _keyed, 1);
         }

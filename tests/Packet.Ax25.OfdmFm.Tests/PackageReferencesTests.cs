@@ -8,7 +8,7 @@ public class PackageReferencesTests
     [Fact]
     public void The_Package_References_No_SoundModem_Assembly()
     {
-        string[] referenced = typeof(Ax25Hops).Assembly.GetReferencedAssemblies()
+        string[] referenced = typeof(OfdmFmLinkTuning).Assembly.GetReferencedAssemblies()
             .Select(name => name.Name ?? "")
             .ToArray();
 
