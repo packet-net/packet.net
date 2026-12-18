@@ -76,6 +76,68 @@ public static class Ax25Hops
         Parse(frame)?.FrameType is Ax25FrameType.Rr or Ax25FrameType.Rnr or Ax25FrameType.Rej
             or Ax25FrameType.Srej or Ax25FrameType.Ua or Ax25FrameType.Dm;
 
+    /// <summary>
+    /// A short plain description of a frame for a log line: <c>I N(S)=3</c>, <c>RR N(R)=5</c>, <c>RNR</c> and <c>REJ</c> likewise, otherwise <c>other</c> and the frame type, or just <c>other</c> when it does not parse.
+    /// An I or S frame's control field is one octet under modulo 8 and two under modulo 128 and the octets do not say which, so the link's width is passed in: null means not known, and the line then shows the two octets after
+    /// the addresses in hex instead of a sequence number (<c>RR control 61 00 (modulo unknown)</c>).
+    /// </summary>
+    public static string Describe(ReadOnlySpan<byte> frame, bool? extended)
+    {
+        if (Parse(frame) is not { } first)
+        {
+            return "other";
+        }
+
+        Ax25FrameType type = first.FrameType;
+        string? name = type switch
+        {
+            Ax25FrameType.I => "I",
+            Ax25FrameType.Rr => "RR",
+            Ax25FrameType.Rnr => "RNR",
+            Ax25FrameType.Rej => "REJ",
+            _ => null,
+        };
+        if (name is null)
+        {
+            return $"other {type.ToString().ToUpperInvariant()}";
+        }
+
+        if (extended is not { } wide)
+        {
+            int at = (2 + first.Digipeaters.Count) * Ax25Address.EncodedLength;
+            ReadOnlySpan<byte> octets = frame[at..Math.Min(frame.Length, at + 2)];
+            return $"{name} control {Convert.ToHexString(octets)} (modulo unknown)";
+        }
+
+        if (!Ax25Frame.TryParse(frame, Options, wide, out Ax25Frame? parsed))
+        {
+            return "other";
+        }
+
+        return type == Ax25FrameType.I ? $"I N(S)={parsed.Ns}" : $"{name} N(R)={parsed.Nr}";
+    }
+
+    /// <summary>The kind of a frame that says what width a link's control fields have (SABM, SABME, UA, DM) and the key of the two stations it is between, or null for any other frame.</summary>
+    public static (string Pair, Ax25FrameType Type)? LinkEvidence(ReadOnlySpan<byte> frame)
+    {
+        if (Parse(frame) is not { } parsed || parsed.FrameType is not (Ax25FrameType.Sabm or Ax25FrameType.Sabme or Ax25FrameType.Ua or Ax25FrameType.Dm))
+        {
+            return null;
+        }
+
+        return (PairKey(parsed), parsed.FrameType);
+    }
+
+    /// <summary>The key of the two stations a frame is between, the same whichever way it goes, or null when it does not parse.</summary>
+    public static string? PairKey(ReadOnlySpan<byte> frame) => Parse(frame) is { } parsed ? PairKey(parsed) : null;
+
+    private static string PairKey(Ax25Frame parsed)
+    {
+        string one = Station(parsed.Destination);
+        string two = Station(parsed.Source);
+        return string.CompareOrdinal(one, two) <= 0 ? $"{one}|{two}" : $"{two}|{one}";
+    }
+
     /// <summary>An address as text: upper case <c>CALL-SSID</c>, SSID 0 written bare.</summary>
     private static string Station(Ax25Address address) => address.Callsign.ToString();
 
