@@ -38,6 +38,11 @@ public sealed class ModemFramePort : IDisposable
     private readonly Action<ReceivedEvent> _onReceived;
     private readonly Action<TransmittedEvent> _onTransmitted;
     private readonly Action<DroppedEvent> _onDropped;
+    private readonly bool _remembersSent;
+    private readonly Dictionary<long, string> _sentKinds = [];
+    private readonly Queue<long> _sentOrder = [];
+    private readonly Dictionary<string, bool> _pendingWidth = [];
+    private readonly Dictionary<string, bool> _linkWidth = [];
     private long _nextTag;
     private long _nonAx25;
     private string? _callsign;
@@ -49,6 +54,7 @@ public sealed class ModemFramePort : IDisposable
         ModemCapabilities stated = modem.Capabilities;
         _adaptive = stated.Adaptive;
         _expeditedFirstSlot = stated.ExpeditedFirstSlot;
+        _remembersSent = stated.BurstNotDecoded;
         _onReceived = OnReceived;
         _onTransmitted = OnTransmitted;
         _onDropped = OnDropped;
@@ -142,6 +148,21 @@ public sealed class ModemFramePort : IDisposable
         return (to, LinkAddress.FromAscii(from), Ax25Hops.IsExpedited(frame) ? SendPriority.Expedited : SendPriority.Ordinary);
     }
 
+    /// <summary>How many recently sent frames' kinds are kept for <see cref="SentKind"/>.</summary>
+    public const int SentMemory = 256;
+
+    /// <summary>
+    /// What a recently sent frame was (see <see cref="Ax25Hops.Describe"/>), by the tag it went with, or null when the tag is not known: not one of this port's, too long ago, or the modem does not state <c>BurstNotDecoded</c>
+    /// (nothing is kept then).
+    /// </summary>
+    public string? SentKind(long tag)
+    {
+        lock (_gate)
+        {
+            return _sentKinds.TryGetValue(tag, out string? kind) ? kind : null;
+        }
+    }
+
     /// <summary>Sends a whole AX.25 frame as a datagram of protocol 0x00. The task's result is the modem's report of the transmission (its upper reply wait among it).</summary>
     public Task<TransmittedEvent?> TransmitReporting(byte[] frame)
     {
@@ -182,6 +203,18 @@ public sealed class ModemFramePort : IDisposable
             }
 
             _outstanding.Add(tag, done);
+            if (_remembersSent)
+            {
+                // Kept after the report of the transmission: a burst the far end could not decode is reported later, by tag.
+                string? pair = Ax25Hops.PairKey(frame);
+                LearnWidth(frame);
+                _sentKinds[tag] = Ax25Hops.Describe(frame, pair is not null && _linkWidth.TryGetValue(pair, out bool wide) ? wide : null);
+                _sentOrder.Enqueue(tag);
+                while (_sentOrder.Count > SentMemory)
+                {
+                    _sentKinds.Remove(_sentOrder.Dequeue());
+                }
+            }
 
             // AX.25 relies on frames arriving in the order they were sent. The modem sends an expedited datagram ahead of ordinary ones, so an acknowledgement sent after an I frame that is still queued
             // for the same station would arrive first, with an N(R) that the I frame then appears to take back: the receiver resets the link. An acknowledgement goes first only when nothing ordinary is ahead of it.
@@ -291,6 +324,41 @@ public sealed class ModemFramePort : IDisposable
         _ => $"frame dropped ({e.Reason})",
     }));
 
+    /// <summary>
+    /// Under the gate: what a call, an answer or a refusal seen in either direction says about a link's control-field width. A SABME or SABM names the width it asks for; a UA makes it the link's; a DM
+    /// leaves the link's width unknown until the next call is answered. Only kept for a modem that reports undecoded bursts, which is all that reads it.
+    /// </summary>
+    private void LearnWidth(byte[] frame)
+    {
+        if (Ax25Hops.LinkEvidence(frame) is not var (pair, type))
+        {
+            return;
+        }
+
+        if (_pendingWidth.Count + _linkWidth.Count > 512)
+        {
+            _pendingWidth.Clear();
+            _linkWidth.Clear();
+        }
+
+        switch (type)
+        {
+            case Packet.Ax25.Ax25FrameType.Sabme:
+                _pendingWidth[pair] = true;
+                break;
+            case Packet.Ax25.Ax25FrameType.Sabm:
+                _pendingWidth[pair] = false;
+                break;
+            case Packet.Ax25.Ax25FrameType.Ua when _pendingWidth.Remove(pair, out bool wide):
+                _linkWidth[pair] = wide;
+                break;
+            case Packet.Ax25.Ax25FrameType.Dm:
+                _pendingWidth.Remove(pair);
+                _linkWidth.Remove(pair);
+                break;
+        }
+    }
+
     private void OnReceived(ReceivedEvent e)
     {
         if (e.Protocol != LinkProtocol.Ax25Frame)
@@ -300,7 +368,16 @@ public sealed class ModemFramePort : IDisposable
             return;
         }
 
-        FrameReceived?.Invoke(e.Datagram.ToArray());
+        byte[] frame = e.Datagram.ToArray();
+        if (_remembersSent)
+        {
+            lock (_gate)
+            {
+                LearnWidth(frame);
+            }
+        }
+
+        FrameReceived?.Invoke(frame);
     }
 
     /// <summary>Stops listening to the modem and faults every frame still waiting to go. Safe to call twice.</summary>

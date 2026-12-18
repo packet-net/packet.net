@@ -44,6 +44,7 @@ public sealed partial class ModemAx25Transport : ITxCompletionTransport, ILinkAd
     private readonly bool _followsChannelBusy;
     private readonly bool _followsBrackets;
     private readonly bool _adaptive;
+    private readonly bool _reportsBurstNotDecoded;
     private readonly IModemLifetime? _lifetime;
     private readonly Action _onClosed;
     private bool _closed;
@@ -60,6 +61,9 @@ public sealed partial class ModemAx25Transport : ITxCompletionTransport, ILinkAd
     private readonly Action<ReceivingEvent> _onReceiving;
     private readonly Action<BurstFinishedEvent> _onBurstFinished;
     private readonly Action<LinkStateEvent> _onLinkState;
+    private readonly Action<BurstNotDecodedEvent> _onBurstNotDecoded;
+    private readonly HashSet<long> _reportedTags = [];
+    private readonly Queue<long> _reportedOrder = [];
     private readonly Queue<PendingClose> _closes = [];
     private readonly Dictionary<uint, LinkAdvice> _advice = [];
     private readonly ITimer _bound;
@@ -95,6 +99,7 @@ public sealed partial class ModemAx25Transport : ITxCompletionTransport, ILinkAd
         _followsChannelBusy = stated.ChannelBusy;
         _followsBrackets = stated.ReceivingBracket;
         _adaptive = stated.Adaptive;
+        _reportsBurstNotDecoded = stated.BurstNotDecoded;
         _lifetime = modem as IModemLifetime;
         _onClosed = OnClosed;
         _onFrame = OnFrame;
@@ -105,6 +110,7 @@ public sealed partial class ModemAx25Transport : ITxCompletionTransport, ILinkAd
         _onReceiving = OnReceiving;
         _onBurstFinished = OnBurstFinished;
         _onLinkState = OnLinkState;
+        _onBurstNotDecoded = OnBurstNotDecoded;
         _bound = time.CreateTimer(_ => OnBound(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
 
         // One copy of what the host already knows, taken here and not from a handler, so that advice is there for a peer the station learned before this was made.
@@ -145,6 +151,11 @@ public sealed partial class ModemAx25Transport : ITxCompletionTransport, ILinkAd
         {
             modem.Receiving += _onReceiving;
             modem.BurstFinished += _onBurstFinished;
+        }
+
+        if (_reportsBurstNotDecoded)
+        {
+            modem.BurstNotDecoded += _onBurstNotDecoded;
         }
     }
 
@@ -268,6 +279,13 @@ public sealed partial class ModemAx25Transport : ITxCompletionTransport, ILinkAd
 
     /// <summary>Raised, with a plain reason, each time the modem refuses or drops a frame the stack sent (queue full, too big, address lost). Raised wherever the task fails; the stack's own recovery is left alone.</summary>
     public event Action<string>? Refused;
+
+    /// <summary>
+    /// Raised, with a plain line, when the modem says a burst this station sent was heard and not decoded (only a modem that states <c>BurstNotDecoded</c>): the link, and what the burst carried
+    /// (<c>I N(S)=3</c>, <c>RR N(R)=5</c>, <c>other UA</c>) or <c>unknown tags</c> when the transport no longer knows them; a report for tags already reported ends <c>(repeat report)</c>. Nothing is resent, polled or timed differently.
+    /// Raised on the modem's thread inside its lock: return promptly.
+    /// </summary>
+    public event Action<string>? BurstNotDecodedReported;
 
     /// <summary>For a failing test: the counts <see cref="AtRest"/> reads.</summary>
     public string Describe()
@@ -451,6 +469,11 @@ public sealed partial class ModemAx25Transport : ITxCompletionTransport, ILinkAd
             _modem.BurstFinished -= _onBurstFinished;
         }
 
+        if (_reportsBurstNotDecoded)
+        {
+            _modem.BurstNotDecoded -= _onBurstNotDecoded;
+        }
+
         _modem.LinkState -= _onLinkState;
         _bound.Dispose();
         waiter?.TrySetException(new OperationCanceledException());
@@ -568,6 +591,48 @@ public sealed partial class ModemAx25Transport : ITxCompletionTransport, ILinkAd
 
         waiter?.TrySetResult();
         Signal();
+    }
+
+    private void OnBurstNotDecoded(BurstNotDecodedEvent e)
+    {
+        // Inside the modem's lock: read only this class's and the port's own state, and say the line. The report is a hint with no sequence number; nothing is done about it.
+        var kinds = new List<string>();
+        int unknown = 0;
+        bool repeat = e.Tags.Count > 0;
+        lock (_gate)
+        {
+            foreach (HostTag tag in e.Tags)
+            {
+                if (_port.SentKind(tag.Value) is { } kind)
+                {
+                    kinds.Add(kind);
+                }
+                else
+                {
+                    unknown++;
+                }
+
+                if (_reportedTags.Add(tag.Value))
+                {
+                    repeat = false;
+                    _reportedOrder.Enqueue(tag.Value);
+                    while (_reportedOrder.Count > ModemFramePort.SentMemory)
+                    {
+                        _reportedTags.Remove(_reportedOrder.Dequeue());
+                    }
+                }
+            }
+        }
+
+        string to = e.Address.IsEveryone ? "everyone" : System.Text.Encoding.ASCII.GetString(e.Address.Bytes);
+        string what = (kinds.Count, unknown) switch
+        {
+            (0, 0) => "no tags",
+            (0, _) => "unknown tags",
+            (_, 0) => string.Join(", ", kinds),
+            _ => $"{string.Join(", ", kinds)}, {unknown} unknown",
+        };
+        Raise(() => BurstNotDecodedReported?.Invoke($"burst to {to} not decoded: {what}{(repeat ? " (repeat report)" : string.Empty)}"));
     }
 
     private void OnBound()
