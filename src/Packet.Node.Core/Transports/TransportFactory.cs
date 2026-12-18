@@ -41,6 +41,7 @@ public sealed class TransportFactory : ITransportFactory
 
     private readonly ILoggerFactory? loggerFactory;
     private readonly Func<string, int, TimeProvider?, KissSerialModem> openSerialKiss;
+    private readonly Func<string, int, TimeProvider?, NinoTncSerialPort> openNinoTnc;
 
     /// <summary>Create a factory whose transports log to nothing.</summary>
     public TransportFactory()
@@ -50,15 +51,27 @@ public sealed class TransportFactory : ITransportFactory
 
     /// <summary>Create a factory whose transports that log (multipoint AXUDP) use <paramref name="loggerFactory"/>.</summary>
     public TransportFactory(ILoggerFactory? loggerFactory)
-        : this(loggerFactory, static (device, baud, time) => KissSerialModem.Open(device, baud, time))
+        : this(loggerFactory,
+            static (device, baud, time) => KissSerialModem.Open(device, baud, time),
+            static (device, baud, time) => NinoTncSerialPort.Open(device, baud, time))
     {
     }
 
-    // Test seam (InternalsVisibleTo Packet.Node.Tests): the serial-kiss arm over the driver's fake serial line.
-    internal TransportFactory(ILoggerFactory? loggerFactory, Func<string, int, TimeProvider?, KissSerialModem> openSerialKiss)
+    // Test seams (InternalsVisibleTo Packet.Node.Tests): the serial-kiss and nino-tnc arms over the drivers' fake serial lines.
+    internal TransportFactory(
+        ILoggerFactory? loggerFactory,
+        Func<string, int, TimeProvider?, KissSerialModem> openSerialKiss,
+        Func<string, int, TimeProvider?, NinoTncSerialPort>? openNinoTnc = null)
     {
         this.loggerFactory = loggerFactory;
         this.openSerialKiss = openSerialKiss ?? throw new ArgumentNullException(nameof(openSerialKiss));
+        this.openNinoTnc = openNinoTnc ?? (static (device, baud, time) => NinoTncSerialPort.Open(device, baud, time));
+    }
+
+    // Test seam for a nino-tnc test that does not need to replace the serial driver.
+    internal TransportFactory(ILoggerFactory? loggerFactory, Func<string, int, TimeProvider?, NinoTncSerialPort> openNinoTnc)
+        : this(loggerFactory, static (device, baud, time) => KissSerialModem.Open(device, baud, time), openNinoTnc)
+    {
     }
 
     /// <inheritdoc/>
@@ -105,12 +118,18 @@ public sealed class TransportFactory : ITransportFactory
                         context?.Callsign,
                         ackMode: false,
                         t1FromTxComplete: false,
-                        time).ConfigureAwait(false);
+                        time,
+                        loggerFactory?.CreateLogger<KissModemPort>(),
+                        s.DescribeEndpoint()).ConfigureAwait(false);
                 }
 
             case NinoTncTransport n:
                 {
-                    var tnc = NinoTncSerialPort.Open(n.Device, n.Baud, timeProvider);
+                    // Open the driver, set and verify the mode as before, and only then put the KISS modem
+                    // host interface over it: the mode bytes always go out before any data frame. The shim
+                    // needs the node callsign to send and uses the same ACKMODE rule as kiss-tcp.
+                    var time = timeProvider ?? TimeProvider.System;
+                    NinoTncSerialPort tnc = openNinoTnc(n.Device, n.Baud, time);
                     try
                     {
                         await tnc.SetModeAsync((byte)n.Mode, persistToFlash: false, cancellationToken: cancellationToken).ConfigureAwait(false);
@@ -120,7 +139,14 @@ public sealed class TransportFactory : ITransportFactory
                         await tnc.DisposeAsync().ConfigureAwait(false);
                         throw;
                     }
-                    return tnc;
+                    return await KissModemPort.OpenAsync(
+                        tnc,
+                        context?.Callsign,
+                        context?.AckMode ?? false,
+                        context?.T1FromTxComplete ?? false,
+                        time,
+                        loggerFactory?.CreateLogger<KissModemPort>(),
+                        n.DescribeEndpoint()).ConfigureAwait(false);
                 }
 
             case NinoTncTcpTransport nt:
