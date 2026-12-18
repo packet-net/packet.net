@@ -34,6 +34,7 @@ public sealed class Ax25ListenerRepeatedConnectSabmTests
     private sealed class CrossingWire : IDisposable
     {
         private readonly CancellationTokenSource cts = new();
+        private readonly TaskCompletionSource droppedSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private volatile bool hold = true;
         private int dropped;
 
@@ -54,6 +55,7 @@ public sealed class Ax25ListenerRepeatedConnectSabmTests
                                 && loseFromAOnce(f))
                             {
                                 Interlocked.Exchange(ref dropped, 1);
+                                droppedSignal.TrySetResult();
                                 continue;
                             }
 
@@ -71,7 +73,7 @@ public sealed class Ax25ListenerRepeatedConnectSabmTests
             });
         }
 
-        public bool Dropped => Volatile.Read(ref dropped) != 0;
+        public Task Dropped => droppedSignal.Task;
 
         public void Release() => hold = false;
 
@@ -156,7 +158,8 @@ public sealed class Ax25ListenerRepeatedConnectSabmTests
         var onA = await dialA.WithTimeout(TimeSpan.FromSeconds(10));
         var signalsOnA = new List<DataLinkSignal>();
         onA.DataLinkSignalEmitted += (_, s) => { lock (signalsOnA) { signalsOnA.Add(s); } };
-        wire.Dropped.Should().BeTrue("A's UA answering B's SABM(E) was lost");
+        // A connects on B's UA, which can arrive before the wire has reached A's UA to B.
+        await wire.Dropped.WaitAsync(TimeSpan.FromSeconds(5));
 
         // What DAPPS does on crossed:true: speak at once.
         a.SendData(onA, "exchange\r"u8.ToArray());
