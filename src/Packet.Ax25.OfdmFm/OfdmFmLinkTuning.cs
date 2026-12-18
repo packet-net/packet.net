@@ -25,7 +25,7 @@ public readonly record struct T1ExpiryFacts(int Retry, int Retries, LinkPathStat
 /// <para><b>The rule.</b> <see cref="IPacketModem.LinkState"/> and <see cref="IPacketModem.Transmitted"/> are raised on the modem's threads, the first inside the modem's lock. The handlers here only
 /// copy the event's own figures and never call the modem. <see cref="Applied"/> is raised where the change was made, so a handler of it is inside that lock when a link state caused the change: it must not call
 /// the modem either.</para>
-/// <para><b>Order.</b> Make this before <see cref="OfdmFmFramePort.Attach"/> and before the <c>OfdmFmAx25Transport</c>, so the timer for a burst is set before the port's report of that burst completes
+/// <para><b>Order.</b> Make this before <see cref="Packet.Ax25.ModemHost.ModemFramePort.Attach"/> and before the <see cref="Packet.Ax25.ModemHost.ModemAx25Transport"/>, so the timer for a burst is set before the port's report of that burst completes
 /// the send the stack is awaiting. The stack's acknowledgement timer armed on that completion then reads it.</para>
 /// </remarks>
 public sealed class OfdmFmLinkTuning : IDisposable
