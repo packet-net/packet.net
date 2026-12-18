@@ -121,7 +121,11 @@ public sealed class KissSerialModemPortTests
         line.FeedThrow(new IOException("device unplugged"));
 
         await closed.Task.WaitAsync(Backstop);
-        (await moving.WaitAsync(Backstop)).Should().BeFalse("the port's receive stream ends with the serial line");
+        var receiveFault = async () =>
+        {
+            await moving.WaitAsync(Backstop);
+        };
+        await receiveFault.Should().ThrowAsync<KissLinkClosedException>().WithMessage("KISS link closed");
         port.Transport.IsClosed.Should().BeTrue();
         var act = async () => await transport.SendAsync(UiFrame());
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("modem closed");

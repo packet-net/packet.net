@@ -20,7 +20,7 @@ namespace Packet.Node.Core.Transports;
 /// </summary>
 /// <remarks>
 /// <list type="bullet">
-/// <item><see cref="SerialKissTransport"/> → <c>KissSerialModem.Open</c>.</item>
+/// <item><see cref="SerialKissTransport"/> → <c>KissModemPort</c> over <c>KissSerialModem.Open</c> (plain KISS).</item>
 /// <item><see cref="NinoTncTransport"/> → <c>NinoTncSerialPort.Open</c> +
 /// <c>SetModeAsync</c>.</item>
 /// <item><see cref="KissTcpTransport"/> → <c>KissTcpClient.ConnectAsync</c> - a

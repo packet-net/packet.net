@@ -44,8 +44,9 @@ public interface ITransportFactory
     /// modem identifies itself needs this: an <c>ofdm-fm</c> station is given the node's
     /// transmitter callsign at bring-up and keeps its identification note under
     /// <see cref="TransportOpenContext.StateDirectory"/>; a <c>kiss-tcp</c> port is given the
-    /// callsign its modem sends with and its ACKMODE choices, and is refused without one. Every
-    /// other kind ignores the context, so the default implementation forwards to the overload above.
+    /// callsign its modem sends with and its ACKMODE choices, and is refused without one; a
+    /// <c>serial-kiss</c> port is given the callsign its modem sends with (plain KISS). Other
+    /// kinds ignore the context, so the default implementation forwards to the overload above.
     /// </summary>
     /// <param name="transport">The transport to open.</param>
     /// <param name="context">The node identity and states directory.</param>
