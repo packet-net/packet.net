@@ -23,6 +23,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The scripted NinoTNC from Packet.Kiss.NinoTnc.Tests, driven over loopback pipes by the nino-tnc-tcp node tests. -->
+    <Compile Include="..\Packet.Kiss.NinoTnc.Tests\ScriptedNinoTnc.cs" Link="Transports\ScriptedNinoTnc.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- The modem host vocabulary moved here from M0LTE.OfdmFm (pdn-soundmodem 0.118.0). -->
     <Using Include="Packet.ModemHost" />
   </ItemGroup>

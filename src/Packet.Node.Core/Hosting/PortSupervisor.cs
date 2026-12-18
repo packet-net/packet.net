@@ -1270,9 +1270,7 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
         // per-frame airtime / pre-data-carrier estimates.
         // A modem that advises (brackets, channel busy, link advice) paces and senses the channel itself: read before any wrapper hides it.
         bool advising = transport is ILinkAdvisor;
-        var ninoTnc = transport is KissModemPort modemPort
-            ? modemPort.Driver as NinoTncSerialPort
-            : transport as NinoTncSerialPort;
+        NinoTncSerialPort? initialNinoTnc = NinoTncIn(transport);
 
         // Networked ports self-heal across a far-end bounce: wrap the connected transport so a
         // dropped link reconnects (backoff + KISS-param replay) instead of the port silently dying.
@@ -1287,10 +1285,11 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
         // (read-idle / OS keepalive), which is what ends the stream and triggers this. A LOCAL
         // tait-transparent port keeps today's behaviour: a USB unplug is a physical event.
         ITransportLinkState? linkState = null;
+        ReconnectingKissModem? reconnectingModem = null;
         if (port.Transport is KissTcpTransport or NinoTncTcpTransport
             or TaitTransparentTransportConfig { IsHeadEndBound: true })
         {
-            var reconnectingModem = new ReconnectingKissModem(
+            reconnectingModem = new ReconnectingKissModem(
                 transport,
                 token => transportFactory.CreateAsync(
                     port.Transport, ContextFor(identity, port), timeProvider, BuildHeadEndResolver(), token),
@@ -1298,10 +1297,18 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
                 loggerFactory.CreateLogger<ReconnectingKissModem>(),
                 timeProvider);
             transport = reconnectingModem;
-            // Captured before the pacing/tagging decorators hide it (like ninoTnc above): the
-            // metrics exporter reads IsReconnecting off the RunningPort (#583).
+            // Captured before the pacing/tagging decorators hide it: the metrics exporter reads
+            // IsReconnecting off the RunningPort (#583).
             linkState = reconnectingModem;
         }
+
+        // The node's tools and the RSSI bit-rate provider must see the LIVE driver, not the first one:
+        // ReconnectingKissModem swaps in a new KissModemPort over a new driver on every re-dial.
+        Func<NinoTncSerialPort?>? ninoTncSource = initialNinoTnc is null
+            ? null
+            : reconnectingModem is null
+                ? () => initialNinoTnc
+                : () => NinoTncIn(reconnectingModem.CurrentInner);
 
         // ACKMODE pacing (opt-in, default-off): when this port's kiss.ackMode is set,
         // wrap the transport so the listener's outbound frames are serialised over the
@@ -1462,7 +1469,7 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
                         {
                             // A NinoTNC modem reports its live over-air bit rate; consulted
                             // per frame so a mode change is picked up without a restart.
-                            BitRateHzProvider = ninoTnc is null ? null : () => ninoTnc.CurrentBitRateHz,
+                            BitRateHzProvider = ninoTncSource is null ? null : () => ninoTncSource()?.CurrentBitRateHz,
                         },
                         timeProvider);
                     var tap = InboundRadioTap.Wrap(tagging);
@@ -1654,9 +1661,9 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
             Id = port.Id,
             Transport = transport,
             InnerTransport = ReferenceEquals(transport, modemTransport) ? null : modemTransport,
-            // Captured above before the pacing/tagging decorators hid it, so the capability
-            // doctor can probe the NinoTNC directly on a live port.
-            NinoTnc = ninoTnc,
+            // Read through the reconnect wrapper when present, so the capability doctor, tuning
+            // gateway, hail service and RSSI provider see the live NinoTNC after a re-dial.
+            NinoTncSource = ninoTncSource,
             Radio = radio,
             RadioStatus = radioStatus,
             Rig = rig,
@@ -2162,6 +2169,11 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
         return MapAx25Params(effectiveAx25, port.Compat, port.Link);
     }
 
+    private static NinoTncSerialPort? NinoTncIn(IAx25Transport transport)
+        => transport is KissModemPort port
+            ? port.Driver as NinoTncSerialPort
+            : transport as NinoTncSerialPort;
+
     // The identity an ofdm-fm transport needs before it can identify: the node callsign without
     // its SSID (the transmitter identifier is the licence callsign, not an address), plus the
     // states directory the identification note lives under.
@@ -2171,9 +2183,9 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
             ? call.Base
             : identity.Callsign;
 
-        // A kiss-tcp or nino-tnc port is built over the modem host interface and needs the port's resolved ACKMODE choices to pick its shape;
+        // A kiss-tcp, nino-tnc or nino-tnc-tcp port is built over the modem host interface and needs the port's resolved ACKMODE choices to pick its shape;
         // every other kind ignores them and its context stays as it was.
-        if (port.Transport is KissTcpTransport or NinoTncTransport)
+        if (port.Transport is KissTcpTransport or NinoTncTransport or NinoTncTcpTransport)
         {
             var (_, kiss) = ChannelProfiles.Resolve(port);
             return new TransportOpenContext(callsign, stateDirectory, kiss?.AckMode == true, kiss?.T1FromTxComplete == true);

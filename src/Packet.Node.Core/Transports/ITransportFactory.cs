@@ -46,8 +46,9 @@ public interface ITransportFactory
     /// <see cref="TransportOpenContext.StateDirectory"/>; a <c>kiss-tcp</c> port is given the
     /// callsign its modem sends with and its ACKMODE choices, and is refused without one; a
     /// <c>serial-kiss</c> port is given the callsign its modem sends with (plain KISS); a
-    /// <c>nino-tnc</c> port is given the callsign its modem sends with and its ACKMODE choices.
-    /// Other kinds ignore the context, so the default implementation forwards to the overload above.
+    /// <c>nino-tnc</c> or <c>nino-tnc-tcp</c> port is given the callsign its modem sends with and
+    /// its ACKMODE choices. Other kinds ignore the context, so the default implementation forwards
+    /// to the overload above.
     /// </summary>
     /// <param name="transport">The transport to open.</param>
     /// <param name="context">The node identity and states directory.</param>
@@ -67,12 +68,12 @@ public interface ITransportFactory
 /// What a transport that identifies on air or sends through a modem needs to know before it is
 /// constructed: the node's callsign without its SSID (the transmitter identifier is the licence
 /// callsign, not an address), the writable state directory the identification note lives under,
-/// and, for a kiss-tcp or nino-tnc port, the port's resolved ACKMODE choices.
+/// and, for a kiss-tcp, nino-tnc or nino-tnc-tcp port, the port's resolved ACKMODE choices.
 /// </summary>
 /// <param name="Callsign">The node callsign, base only (for example <c>M0LTE</c>).</param>
 /// <param name="StateDirectory">The node's writable state directory (for example
 /// <c>/var/lib/packetnet</c>).</param>
-/// <param name="AckMode">The port's resolved <c>kiss.ackMode</c>. Read by a <c>kiss-tcp</c> or <c>nino-tnc</c> port.</param>
-/// <param name="T1FromTxComplete">The port's resolved <c>kiss.t1FromTxComplete</c>. Read by a <c>kiss-tcp</c> or <c>nino-tnc</c> port.</param>
+/// <param name="AckMode">The port's resolved <c>kiss.ackMode</c>. Read by a <c>kiss-tcp</c>, <c>nino-tnc</c> or <c>nino-tnc-tcp</c> port.</param>
+/// <param name="T1FromTxComplete">The port's resolved <c>kiss.t1FromTxComplete</c>. Read by a <c>kiss-tcp</c>, <c>nino-tnc</c> or <c>nino-tnc-tcp</c> port.</param>
 public sealed record TransportOpenContext(
     string Callsign, string StateDirectory, bool AckMode = false, bool T1FromTxComplete = false);

@@ -1,0 +1,74 @@
+using Microsoft.Extensions.Time.Testing;
+
+namespace Packet.Node.Tests.Transports;
+
+/// <summary>
+/// A <see cref="FakeTimeProvider"/> wrapper that signals when a timer of a given due time is created, so a test can wait for the
+/// product to register its timer and only then advance the clock. No fixed real-time attempt counts: a slow healthy run waits on
+/// the timer creation itself, with the caller's hang backstop as the only bound.
+/// </summary>
+internal sealed class SignallingTestClock : TimeProvider
+{
+    private readonly FakeTimeProvider inner = new();
+    private readonly object gate = new();
+    private readonly Dictionary<TimeSpan, int> pending = [];
+    private readonly Dictionary<TimeSpan, Queue<TaskCompletionSource>> waiters = [];
+
+    public override DateTimeOffset GetUtcNow() => inner.GetUtcNow();
+
+    public override long GetTimestamp() => inner.GetTimestamp();
+
+    public override long TimestampFrequency => inner.TimestampFrequency;
+
+    public override TimeZoneInfo LocalTimeZone => inner.LocalTimeZone;
+
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+    {
+        ITimer timer = inner.CreateTimer(callback, state, dueTime, period);
+        if (dueTime > TimeSpan.Zero)
+        {
+            Signal(dueTime);
+        }
+
+        return timer;
+    }
+
+    public void Advance(TimeSpan delta) => inner.Advance(delta);
+
+    /// <summary>Completes when a timer with <paramref name="dueTime"/> has been created (or at once if one was created before the call).</summary>
+    public Task WaitForTimerAsync(TimeSpan dueTime)
+    {
+        lock (gate)
+        {
+            if (pending.TryGetValue(dueTime, out int count) && count > 0)
+            {
+                pending[dueTime] = count - 1;
+                return Task.CompletedTask;
+            }
+
+            if (!waiters.TryGetValue(dueTime, out Queue<TaskCompletionSource>? queue))
+            {
+                queue = new Queue<TaskCompletionSource>();
+                waiters[dueTime] = queue;
+            }
+
+            var waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            queue.Enqueue(waiter);
+            return waiter.Task;
+        }
+    }
+
+    private void Signal(TimeSpan dueTime)
+    {
+        lock (gate)
+        {
+            if (waiters.TryGetValue(dueTime, out Queue<TaskCompletionSource>? queue) && queue.Count > 0)
+            {
+                queue.Dequeue().TrySetResult();
+                return;
+            }
+
+            pending[dueTime] = (pending.TryGetValue(dueTime, out int count) ? count : 0) + 1;
+        }
+    }
+}
