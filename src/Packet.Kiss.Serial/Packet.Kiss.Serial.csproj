@@ -13,6 +13,8 @@
     <!-- The NinoTNC tests drive NinoTncSerialPort over a fake ISerialPortIo built through
          KissSerialModem.OpenForTest, so they need this assembly's test seam too. -->
     <InternalsVisibleTo Include="Packet.Kiss.NinoTnc.Tests" />
+    <!-- The node tests drive a serial-kiss port over a fake ISerialPortIo built through KissSerialModem.OpenForTest. -->
+    <InternalsVisibleTo Include="Packet.Node.Tests" />
   </ItemGroup>
 
   <PropertyGroup>
