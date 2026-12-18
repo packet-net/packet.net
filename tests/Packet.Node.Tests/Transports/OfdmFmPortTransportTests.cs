@@ -239,11 +239,11 @@ public class OfdmFmPortTransportTests
 
         public OfdmFmPortTransport B { get; }
 
-        public Pair(Microsoft.Extensions.Logging.ILogger? bLogger = null)
+        public Pair(Microsoft.Extensions.Logging.ILogger? bLogger = null, Microsoft.Extensions.Logging.ILogger? aLogger = null)
         {
             AAir = new Air(BAudio);
             BAir = new Air(AAudio);
-            A = new OfdmFmPortTransport(AAudio, AAir, AAir, Clock, Options(Clock), random: new Random(11));
+            A = new OfdmFmPortTransport(AAudio, AAir, AAir, Clock, Options(Clock), random: new Random(11), logger: aLogger);
             B = new OfdmFmPortTransport(BAudio, BAir, BAir, Clock, Options(Clock), random: new Random(12), logger: bLogger);
             foreach (OfdmFmPortTransport port in new[] { A, B })
             {
@@ -416,6 +416,48 @@ public class OfdmFmPortTransportTests
         pair.B.Busy.Should().BeFalse("the bound let the stack's timers go");
         logs.Lines.Count(l => l.Contains("not finished", StringComparison.Ordinal)).Should().Be(1);
         changes.Should().Be(2, "busy came on once and went off once");
+    }
+
+    [Fact]
+    public async Task The_stations_per_burst_trace_reaches_the_log_at_debug()
+    {
+        var logs = new CapturingLoggerFactory();
+        await using var pair = new Pair(logs.CreateLogger("ofdm"));
+
+        await pair.A.SendAsync(Frame(to: "G4ABC-2", from: "M0LTE-1", text: "traced"));
+        await pair.PumpAsync(() => logs.Messages.Any(m => m.Text.Contains(": trace ", StringComparison.Ordinal)));
+
+        var traced = logs.Messages.Where(m => m.Text.Contains(": trace ", StringComparison.Ordinal)).ToList();
+        traced.Should().NotBeEmpty("the station says what it heard, per burst");
+        traced.Should().OnlyContain(m => m.Level == Microsoft.Extensions.Logging.LogLevel.Debug, "normal operation stays quiet");
+        traced.Should().OnlyContain(m => m.Text.StartsWith("ofdm-fm:test: trace ", StringComparison.Ordinal));
+        traced.Should().OnlyContain(m => m.Text.All(c => c < 128), "plain ASCII in the journal");
+    }
+
+    [Fact]
+    public async Task A_burst_the_far_end_could_not_decode_is_logged_with_what_it_carried()
+    {
+        var logs = new CapturingLoggerFactory();
+        await using var pair = new Pair(aLogger: logs.CreateLogger("ofdm"));
+
+        // One exchange each way first, so that each station knows the other: a burst to a station not yet heard goes to everyone, and nothing is reported about those.
+        Task<TxCompletion> hello = pair.A.SendAwaitingCompletionAsync(Frame(to: "G4ABC-2", from: "M0LTE-1", text: "hello"));
+        await pair.PumpAsync(() => hello.IsCompleted);
+        int settle = 0;
+        await pair.PumpAsync(() => ++settle > 150);
+        Task<TxCompletion> back = pair.B.SendAwaitingCompletionAsync(Frame(to: "M0LTE-1", from: "G4ABC-2", text: "hi back"));
+        await pair.PumpAsync(() => back.IsCompleted);
+        settle = 0;
+        await pair.PumpAsync(() => ++settle > 150);
+
+        // The next burst from A keeps its start and has the rest of its audio replaced by noise: B reads the header, fails the payload and says so, and A raises BurstNotDecoded for real.
+        pair.AAir.GarbleNextBurst(keepSamples: 11_000);
+        await pair.A.SendAsync(Ax25Frame.Sabm(Callsign.Parse("G4ABC-2"), Callsign.Parse("M0LTE-1")).ToBytes());
+        await pair.PumpAsync(() => logs.Messages.Any(m => m.Text.Contains(": burst to ", StringComparison.Ordinal)), 1500);
+
+        pair.AAir.Garbled.Should().BeTrue();
+        logs.Messages.Should().ContainSingle(m => m.Text == "ofdm-fm:test: burst to G4ABC-2 not decoded: other SABM")
+            .Which.Level.Should().Be(Microsoft.Extensions.Logging.LogLevel.Information);
     }
 
     [Fact]
@@ -1082,6 +1124,11 @@ public class OfdmFmPortTransportTests
         private readonly ManualResetEventSlim _held = new(false);
         private readonly ManualResetEventSlim _release = new(false);
         private int _hold;
+        private int _garble;
+        private int _garbled;
+        private int _keep;
+        private int _sinceKey;
+        private uint _noise = 12345;
         private int _keyed;
         private int _keys;
         private int _unkeys;
@@ -1109,6 +1156,17 @@ public class OfdmFmPortTransportTests
 
         public void ReleaseHeld() => _release.Set();
 
+        /// <summary>Lets the first <paramref name="keepSamples"/> of the next burst through and replaces the rest with noise of the same level, so the far end reads the header and fails the payload.</summary>
+        public void GarbleNextBurst(int keepSamples)
+        {
+            Volatile.Write(ref _garbled, 0);
+            Volatile.Write(ref _keep, keepSamples);
+            Interlocked.Exchange(ref _garble, 1);
+        }
+
+        /// <summary>True once a burst has had its tail replaced.</summary>
+        public bool Garbled => Volatile.Read(ref _garbled) != 0;
+
         public void Write(ReadOnlySpan<float> samples)
         {
             if (Interlocked.Exchange(ref _hold, 0) == 1)
@@ -1120,6 +1178,24 @@ public class OfdmFmPortTransportTests
                 }
             }
 
+            if (Volatile.Read(ref _garble) == 1)
+            {
+                float[] copy = samples.ToArray();
+                float peak = copy.Length == 0 ? 0f : copy.Max(Math.Abs);
+                for (int i = 0; i < copy.Length; i++)
+                {
+                    if (_sinceKey++ >= _keep)
+                    {
+                        _noise = (_noise * 1664525u) + 1013904223u;
+                        copy[i] = (((_noise >> 8) / (float)(1 << 24)) * 2f - 1f) * Math.Max(peak, 0.1f);
+                        Volatile.Write(ref _garbled, 1);
+                    }
+                }
+
+                peer.Feed(copy);
+                return;
+            }
+
             peer.Feed(samples);
         }
 
@@ -1129,6 +1205,7 @@ public class OfdmFmPortTransportTests
 
         public void Key()
         {
+            _sinceKey = 0;
             Interlocked.Increment(ref _keys);
             Volatile.Write(ref _keyed, 1);
         }

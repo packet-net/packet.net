@@ -39,6 +39,7 @@ public sealed class FakePacketModem : IPacketModem
     private readonly List<ModemCall> calls = [];
     private readonly List<Action<TransmittedEvent>> transmittedSubscribers = [];
     private readonly List<Action<ChannelBusyEvent>> channelBusySubscribers = [];
+    private readonly List<Action<BurstNotDecodedEvent>> burstNotDecodedSubscribers = [];
     private readonly List<Action<BurstFinishedEvent>> burstFinishedSubscribers = [];
     private readonly List<Action<ReceivingEvent>> receivingSubscribers = [];
 
@@ -78,6 +79,9 @@ public sealed class FakePacketModem : IPacketModem
 
     /// <summary>How many handlers are subscribed to <see cref="BurstFinished"/>.</summary>
     public int BurstFinishedSubscriberCount => burstFinishedSubscribers.Count;
+
+    /// <summary>How many handlers are subscribed to <see cref="BurstNotDecoded"/>.</summary>
+    public int BurstNotDecodedSubscriberCount => burstNotDecodedSubscribers.Count;
 
     /// <summary>How many handlers are subscribed to <see cref="ChannelBusy"/>.</summary>
     public int ChannelBusySubscriberCount => channelBusySubscribers.Count;
@@ -182,7 +186,28 @@ public sealed class FakePacketModem : IPacketModem
 
     public event Action<PathReportEvent>? PathReport;
 
-    public event Action<BurstNotDecodedEvent>? BurstNotDecoded;
+    public event Action<BurstNotDecodedEvent>? BurstNotDecoded
+    {
+        add
+        {
+            if (value is not null)
+            {
+                burstNotDecodedSubscribers.Add(value);
+            }
+        }
+
+        remove
+        {
+            if (value is not null)
+            {
+                int index = burstNotDecodedSubscribers.LastIndexOf(value);
+                if (index >= 0)
+                {
+                    burstNotDecodedSubscribers.RemoveAt(index);
+                }
+            }
+        }
+    }
 
     public event Action<CongestionEvent>? Congestion;
 
@@ -272,7 +297,13 @@ public sealed class FakePacketModem : IPacketModem
 
     public void RaisePathReport(PathReportEvent e) => PathReport?.Invoke(e);
 
-    public void RaiseBurstNotDecoded(BurstNotDecodedEvent e) => BurstNotDecoded?.Invoke(e);
+    public void RaiseBurstNotDecoded(BurstNotDecodedEvent e)
+    {
+        foreach (Action<BurstNotDecodedEvent> handler in burstNotDecodedSubscribers.ToArray())
+        {
+            handler(e);
+        }
+    }
 
     public void RaiseCongestion(CongestionEvent e) => Congestion?.Invoke(e);
 

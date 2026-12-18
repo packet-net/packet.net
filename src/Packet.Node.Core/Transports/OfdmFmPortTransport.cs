@@ -206,6 +206,8 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
         _host.LinkState += OnLinkStateForRates;
         _frames.Refused += OnRefused;
         _frames.Warning += OnBoundReleased;
+        _frames.BurstNotDecodedReported += OnBurstNotDecoded;
+        _host.Trace += OnTrace;
     }
 
     /// <summary>
@@ -400,6 +402,25 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
         }
     }
 
+    // Raised inside the station's lock on its receive thread: the line is already built by the library, so hand it to the logger and return.
+    private void OnBurstNotDecoded(string line)
+    {
+        if (_logger is not null)
+        {
+            LogBurstNotDecoded(_logger, _endpoint, line);
+        }
+    }
+
+    // The station's own per-burst trace (flow level: a line or two per burst, with the format and rate). Debug, like the stack's per-frame lines, so normal operation is quiet; the library builds
+    // no line the logger would drop only if nobody subscribes, so the check here is the cheap part.
+    private void OnTrace(TraceEvent line)
+    {
+        if (_logger is { } logger && logger.IsEnabled(LogLevel.Debug))
+        {
+            LogTrace(logger, _endpoint, line);
+        }
+    }
+
     private void Say(string message)
     {
         if (_logger is not null)
@@ -515,6 +536,8 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
         _host.LinkState -= OnLinkStateForRates;
         _frames.Refused -= OnRefused;
         _frames.Warning -= OnBoundReleased;
+        _frames.BurstNotDecodedReported -= OnBurstNotDecoded;
+        _host.Trace -= OnTrace;
         await _frames.DisposeAsync().ConfigureAwait(false);
         _port.Dispose();
         _tuning.Dispose();
@@ -528,6 +551,12 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "{Endpoint}: {Message}")]
     private static partial void LogBound(ILogger logger, string endpoint, string message);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "{Endpoint}: {Line}")]
+    private static partial void LogBurstNotDecoded(ILogger logger, string endpoint, string line);
+
+    [LoggerMessage(Level = LogLevel.Debug, Message = "{Endpoint}: trace {Line}")]
+    private static partial void LogTrace(ILogger logger, string endpoint, TraceEvent line);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "{Endpoint}: raw capture: {Path}, {ChunkMinutes} min chunks at 48000 Hz, budget {BudgetGb:F1} GB (oldest pruned)")]
     private static partial void LogRawCapture(ILogger logger, string endpoint, string path, int chunkMinutes, double budgetGb);
