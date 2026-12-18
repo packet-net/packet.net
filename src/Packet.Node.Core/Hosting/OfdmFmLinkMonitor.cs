@@ -3,6 +3,7 @@ using System.Globalization;
 using Microsoft.Extensions.Logging;
 using M0LTE.OfdmFm;
 using Packet.Ax25.OfdmFm;
+using Packet.Ax25.Sdl;
 using Packet.Ax25.Session;
 using Packet.Node.Core.Api;
 using Packet.SoundModem.Modems.OfdmFmStation;
@@ -82,7 +83,7 @@ internal sealed partial class OfdmFmLinkMonitor : IDisposable
         ArgumentNullException.ThrowIfNull(session);
         Attach(session);
         session.DataLinkSignalEmitted += (_, signal) => OnSignal(session, signal);
-        session.TransitionFired += (_, _) => OnTransition(session);
+        session.TransitionFired += (_, transition) => OnTransition(session, transition);
     }
 
     /// <summary>
@@ -167,7 +168,7 @@ internal sealed partial class OfdmFmLinkMonitor : IDisposable
         }
     }
 
-    private void OnTransition(Ax25Session session)
+    private void OnTransition(Ax25Session session, TransitionSpec transition)
     {
         if (session.CurrentTrigger is T1Expiry && _logger.IsEnabled(LogLevel.Information))
         {
@@ -188,7 +189,7 @@ internal sealed partial class OfdmFmLinkMonitor : IDisposable
             // signal to catch: the state is the one ending every path has, T1 expiry included.
             Forget(session);
         }
-        else if (IsDialStep(session) && _tuning.LinkStateFor(session.Context.Remote.ToString()) is not null)
+        else if (IsDialStep(session, transition) && _tuning.LinkStateFor(session.Context.Remote.ToString()) is not null)
         {
             // A dial on a session the listener kept cached: Forget detached it at the last
             // disconnect, so the connect-confirm retune comes too late for the SABM(E) and its
@@ -207,11 +208,13 @@ internal sealed partial class OfdmFmLinkMonitor : IDisposable
         }
     }
 
-    // Entering a connecting state on a dial or a fall-back to the other modulus. A T1 expiry
-    // stays in the state and has set its own back-off T1V, which a retune must not overwrite.
-    private static bool IsDialStep(Ax25Session session) =>
+    // Moving into a connecting state on a dial, or falling back to the other modulus (the
+    // transition changes state). A transition that stays in the state (a T1 expiry, a repeated
+    // request, a DM with F=0) leaves the back-off T1V the retry set, which a retune must not overwrite.
+    private static bool IsDialStep(Ax25Session session, TransitionSpec transition) =>
         session.CurrentState is "AwaitingConnection" or "AwaitingV22Connection"
-        && session.CurrentTrigger is DlConnectRequest or DmReceived;
+        && session.CurrentTrigger is DlConnectRequest or DmReceived
+        && !string.Equals(transition.From, transition.Next, StringComparison.Ordinal);
 
     private void OnApplied(string local, string remote, FmTuning tuning)
     {

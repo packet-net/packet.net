@@ -481,6 +481,41 @@ public sealed class OfdmFmLinkMonitorTests
     }
 
     [Fact]
+    public async Task A_DM_with_F_clear_mid_retry_keeps_the_backed_off_T1()
+    {
+        var clock = new FakeTimeProvider();
+        await using var rig = new Rig(clock);
+        await rig.StartAsync();
+        LinkStateEvent known = State(burstRoom: 4000, outRate: 1200, backRate: 900, replyWait: 2.0);
+        RaiseLinkState(rig.Tuning, known);
+        TimeSpan derived = M0LTE.OfdmFm.Hosting.LinkTuner.Compute(known, OfdmFmLinkTuning.FrameBytes).T1V;
+
+        using var stop = new CancellationTokenSource();
+        Task<Ax25Session> dial = rig.DialAsync(Peer, stop.Token);
+        await Wait.ForAsync(() => rig.NodeWire.Sent >= 1, "the SABME has gone");
+        Ax25Session session = rig.SessionFor(Node)!;
+        await Wait.ForAsync(() => session.Context.T1V == derived, "the dial is tuned");
+
+        // The peer's DM with F set sends the dial back to the SABM; that is a state change and is tuned.
+        int transitions = rig.TransitionsOf(session);
+        await rig.PeerWire.SendAsync(Ax25Frame.Dm(Node, Peer, finalBit: true).ToBytes());
+        await Wait.ForAsync(() => rig.NodeWire.Sent >= 2 && rig.TransitionsOf(session) > transitions, "the dial falls back to SABM");
+        session.CurrentState.Should().Be("AwaitingConnection");
+        session.Context.T1V.Should().Be(derived);
+
+        // A retry has backed T1 off. A DM with F clear stays in the state and must leave it alone.
+        TimeSpan backedOff = derived + TimeSpan.FromSeconds(1);
+        session.Context.T1V = backedOff;
+        transitions = rig.TransitionsOf(session);
+        await rig.PeerWire.SendAsync(Ax25Frame.Dm(Node, Peer, finalBit: false).ToBytes());
+        await Wait.ForAsync(() => rig.TransitionsOf(session) > transitions, "the DM has been handled");
+        session.Context.T1V.Should().Be(backedOff, "a same-state DM does not retune over the retry's back-off");
+
+        stop.Cancel();
+        await Task.WhenAny(dial);
+    }
+
+    [Fact]
     public async Task A_first_dial_to_a_peer_with_no_figures_keeps_the_first_contact_T1()
     {
         var clock = new FakeTimeProvider();
@@ -495,12 +530,11 @@ public sealed class OfdmFmLinkMonitorTests
         await Wait.ForAsync(() => rig.SessionFor(Node) is { } built && rig.TransitionsOf(built) >= 1, "the dial's transition has finished");
         rig.NodeWire.ReleaseCompletions();
 
-        // The first-contact timer runs at least its full length (a derived one would be far shorter)
-        // and the retry follows once it is out.
-        clock.Advance(firstContact - TimeSpan.FromMilliseconds(100));
+        // The first-contact timer runs its full length, to the millisecond.
+        clock.Advance(firstContact - TimeSpan.FromMilliseconds(1));
         rig.NodeWire.Sent.Should().Be(1, "T1 has not run out yet");
-        clock.Advance(TimeSpan.FromSeconds(5));
-        await Wait.ForAsync(() => rig.NodeWire.Sent > 1, "the SABM(E) is retried once the first-contact time has passed");
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        await Wait.ForAsync(() => rig.NodeWire.Sent > 1, "the SABM(E) is retried when the first-contact time has passed");
 
         stop.Cancel();
         await Task.WhenAny(dial);
