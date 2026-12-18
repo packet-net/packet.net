@@ -3,6 +3,7 @@ using System.Globalization;
 using Microsoft.Extensions.Logging;
 using M0LTE.OfdmFm;
 using Packet.Ax25.OfdmFm;
+using Packet.Ax25.Sdl;
 using Packet.Ax25.Session;
 using Packet.Node.Core.Api;
 using Packet.SoundModem.Modems.OfdmFmStation;
@@ -82,7 +83,7 @@ internal sealed partial class OfdmFmLinkMonitor : IDisposable
         ArgumentNullException.ThrowIfNull(session);
         Attach(session);
         session.DataLinkSignalEmitted += (_, signal) => OnSignal(session, signal);
-        session.TransitionFired += (_, _) => OnTransition(session);
+        session.TransitionFired += (_, transition) => OnTransition(session, transition);
     }
 
     /// <summary>
@@ -167,7 +168,7 @@ internal sealed partial class OfdmFmLinkMonitor : IDisposable
         }
     }
 
-    private void OnTransition(Ax25Session session)
+    private void OnTransition(Ax25Session session, TransitionSpec transition)
     {
         if (session.CurrentTrigger is T1Expiry && _logger.IsEnabled(LogLevel.Information))
         {
@@ -188,6 +189,17 @@ internal sealed partial class OfdmFmLinkMonitor : IDisposable
             // signal to catch: the state is the one ending every path has, T1 expiry included.
             Forget(session);
         }
+        else if (IsDialStep(session, transition) && _tuning.LinkStateFor(session.Context.Remote.ToString()) is not null)
+        {
+            // A dial on a session the listener kept cached: Forget detached it at the last
+            // disconnect, so the connect-confirm retune comes too late for the SABM(E) and its
+            // first T1. TransitionFired is raised once the whole transition has run, so the
+            // establishment's own SRT := Initial Default; T1V := 2 * SRT is already done and
+            // this overrides it. A peer the modem has no figures for keeps the seeded first-contact
+            // timer, so nothing is written for it here. The frame's TX-complete T1 re-arm reads the figure after that.
+            Attach(session);
+            _tuning.Retune(session);
+        }
         else if (retune)
         {
             // The chain is done: apply the latest link state or burst the tuner holds, including
@@ -195,6 +207,14 @@ internal sealed partial class OfdmFmLinkMonitor : IDisposable
             _tuning.Retune(session);
         }
     }
+
+    // Moving into a connecting state on a dial, or falling back to the other modulus (the
+    // transition changes state). A transition that stays in the state (a T1 expiry, a repeated
+    // request, a DM with F=0) leaves the back-off T1V the retry set, which a retune must not overwrite.
+    private static bool IsDialStep(Ax25Session session, TransitionSpec transition) =>
+        session.CurrentState is "AwaitingConnection" or "AwaitingV22Connection"
+        && session.CurrentTrigger is DlConnectRequest or DmReceived
+        && !string.Equals(transition.From, transition.Next, StringComparison.Ordinal);
 
     private void OnApplied(string local, string remote, FmTuning tuning)
     {
