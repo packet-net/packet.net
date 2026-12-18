@@ -135,16 +135,34 @@ public sealed class TransportFactory : ITransportFactory
                 }
 
             case KissTcpTransport k:
-                // Native IAx25Transport. Tuned TCP keepalive turns a half-open drop
-                // (peer rebooted with no FIN) into an end-of-stream so the port self-heals
-                // via ReconnectingKissModem instead of hanging (#464); the read-idle
-                // budget is only the fallback where keepalive can't be armed, so a quiet
-                // channel is never redialled for silence (#935).
-                return await KissTcpClient.ConnectAsync(
-                    k.Host, k.Port,
-                    readIdleTimeout: KissTcpClient.DefaultReadIdleTimeout,
-                    timeProvider: timeProvider,
-                    cancellationToken: cancellationToken).ConfigureAwait(false);
+                {
+                    // Tuned TCP keepalive turns a half-open drop (peer rebooted with no FIN) into an
+                    // end-of-stream so the port self-heals via ReconnectingKissModem instead of
+                    // hanging (#464); the read-idle budget is only the fallback where keepalive can't
+                    // be armed, so a quiet channel is never redialled for silence (#935). The driver
+                    // goes behind the modem host interface; the modem needs the node callsign to send,
+                    // so every dial, the re-dials included, is given the context.
+                    if (context is not { Callsign.Length: > 0 })
+                    {
+                        throw new InvalidOperationException(
+                            "a kiss-tcp port is built with the node callsign (the modem does not send without one): use the overload that takes a TransportOpenContext.");
+                    }
+
+                    var time = timeProvider ?? TimeProvider.System;
+                    var client = await KissTcpClient.ConnectAsync(
+                        k.Host, k.Port,
+                        readIdleTimeout: KissTcpClient.DefaultReadIdleTimeout,
+                        timeProvider: timeProvider,
+                        cancellationToken: cancellationToken).ConfigureAwait(false);
+                    return await KissModemPort.OpenAsync(
+                        client,
+                        context.Callsign,
+                        context.AckMode,
+                        context.T1FromTxComplete,
+                        time,
+                        loggerFactory?.CreateLogger<KissModemPort>(),
+                        k.DescribeEndpoint()).ConfigureAwait(false);
+                }
 
             case AxudpTransport a:
                 {

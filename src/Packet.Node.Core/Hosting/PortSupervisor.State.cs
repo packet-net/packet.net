@@ -639,7 +639,7 @@ public sealed partial class PortSupervisor : IPortHealthView
                     try
                     {
                         opened = await transportFactory
-                            .CreateAsync(port.Transport, ContextFor(current.Identity), timeProvider, BuildHeadEndResolver(), attemptCts.Token)
+                            .CreateAsync(port.Transport, ContextFor(current.Identity, port), timeProvider, BuildHeadEndResolver(), attemptCts.Token)
                             .ConfigureAwait(false);
                     }
                     catch (Exception ex) when (!ct.IsCancellationRequested)
@@ -666,14 +666,15 @@ public sealed partial class PortSupervisor : IPortHealthView
                         LogRetryAbandoned(id);
                         return;
                     }
-                    if (!Equals(livePort.Transport, port.Transport))
+                    if (!Equals(livePort.Transport, port.Transport)
+                        || ContextFor(live.Identity, livePort) != ContextFor(current.Identity, port))
                     {
                         // The config moved under us between the ungated open and this gated
-                        // adopt: the pipe we hold was opened for a transport block the port no
-                        // longer has. Never attach it; discard and let the next attempt open
+                        // adopt: the pipe we hold was opened for a transport block (or, for a
+                        // kiss-tcp port, a callsign or ACKMODE choice) the port no longer has. Never attach it; discard and let the next attempt open
                         // the live one.
                         await opened.DisposeAsync().ConfigureAwait(false);
-                        RecordRetryFailure(id, attempt, "the port's transport changed while the retry was opening it");
+                        RecordRetryFailure(id, attempt, "the port's transport or identity changed while the retry was opening it");
                         delay = NextDelay(delay);
                         continue;
                     }

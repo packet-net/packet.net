@@ -43,8 +43,9 @@ public interface ITransportFactory
     /// Open the transport with the node identity it must know at construction. Only a port whose
     /// modem identifies itself needs this: an <c>ofdm-fm</c> station is given the node's
     /// transmitter callsign at bring-up and keeps its identification note under
-    /// <see cref="TransportOpenContext.StateDirectory"/>. Every other kind ignores the context,
-    /// so the default implementation forwards to the overload above.
+    /// <see cref="TransportOpenContext.StateDirectory"/>; a <c>kiss-tcp</c> port is given the
+    /// callsign its modem sends with and its ACKMODE choices, and is refused without one. Every
+    /// other kind ignores the context, so the default implementation forwards to the overload above.
     /// </summary>
     /// <param name="transport">The transport to open.</param>
     /// <param name="context">The node identity and states directory.</param>
@@ -61,11 +62,15 @@ public interface ITransportFactory
 }
 
 /// <summary>
-/// What a transport that identifies on air needs to know before it is constructed: the node's
-/// callsign without its SSID (the transmitter identifier is the licence callsign, not an address)
-/// and the writable state directory the identification note lives under.
+/// What a transport that identifies on air or sends through a modem needs to know before it is
+/// constructed: the node's callsign without its SSID (the transmitter identifier is the licence
+/// callsign, not an address), the writable state directory the identification note lives under,
+/// and, for a kiss-tcp port, the port's resolved ACKMODE choices.
 /// </summary>
 /// <param name="Callsign">The node callsign, base only (for example <c>M0LTE</c>).</param>
 /// <param name="StateDirectory">The node's writable state directory (for example
 /// <c>/var/lib/packetnet</c>).</param>
-public sealed record TransportOpenContext(string Callsign, string StateDirectory);
+/// <param name="AckMode">The port's resolved <c>kiss.ackMode</c>. Read by a <c>kiss-tcp</c> port only.</param>
+/// <param name="T1FromTxComplete">The port's resolved <c>kiss.t1FromTxComplete</c>. Read by a <c>kiss-tcp</c> port only.</param>
+public sealed record TransportOpenContext(
+    string Callsign, string StateDirectory, bool AckMode = false, bool T1FromTxComplete = false);

@@ -128,6 +128,11 @@ internal sealed partial class ReconnectingKissModem
                     {
                         has = await e.MoveNextAsync().ConfigureAwait(false);
                     }
+                    catch (KissLinkClosedException)
+                    {
+                        // A modem-hosted inner says its link has gone: the same drop as a clean end.
+                        has = false;
+                    }
                     catch (Exception ex)
                     {
                         // The inner pump normally ends cleanly on a drop (KissTcpClient
@@ -218,7 +223,7 @@ internal sealed partial class ReconnectingKissModem
     /// <inheritdoc/>
     /// <remarks>The <c>pdn_port_transport_reconnecting</c> source (#583): true from the moment a
     /// drop is detected (event 5101) until a fresh inner is live (event 5102).</remarks>
-    public bool IsReconnecting => reconnecting;
+    public bool IsReconnecting => reconnecting || inner is KissModemPort { IsClosed: true };
 
     /// <inheritdoc/>
     public async Task SendAsync(ReadOnlyMemory<byte> ax25, CancellationToken cancellationToken = default)

@@ -1242,7 +1242,7 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
         {
             try
             {
-                transport = await transportFactory.CreateAsync(port.Transport, ContextFor(identity), timeProvider, headEndResolver, ct).ConfigureAwait(false);
+                transport = await transportFactory.CreateAsync(port.Transport, ContextFor(identity, port), timeProvider, headEndResolver, ct).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -1291,7 +1291,7 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
             var reconnectingModem = new ReconnectingKissModem(
                 transport,
                 token => transportFactory.CreateAsync(
-                    port.Transport, timeProvider, BuildHeadEndResolver(), token),
+                    port.Transport, ContextFor(identity, port), timeProvider, BuildHeadEndResolver(), token),
                 endpointText,
                 loggerFactory.CreateLogger<ReconnectingKissModem>(),
                 timeProvider);
@@ -2163,11 +2163,20 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
     // The identity an ofdm-fm transport needs before it can identify: the node callsign without
     // its SSID (the transmitter identifier is the licence callsign, not an address), plus the
     // states directory the identification note lives under.
-    private TransportOpenContext ContextFor(Identity identity)
+    private TransportOpenContext ContextFor(Identity identity, PortConfig port)
     {
         string callsign = Callsign.TryParse(identity.Callsign, out Callsign call)
             ? call.Base
             : identity.Callsign;
+
+        // A kiss-tcp port is built over the modem host interface and needs the port's resolved ACKMODE choices to pick its shape;
+        // every other kind ignores them and its context stays as it was.
+        if (port.Transport is KissTcpTransport)
+        {
+            var (_, kiss) = ChannelProfiles.Resolve(port);
+            return new TransportOpenContext(callsign, stateDirectory, kiss?.AckMode == true, kiss?.T1FromTxComplete == true);
+        }
+
         return new TransportOpenContext(callsign, stateDirectory);
     }
 
