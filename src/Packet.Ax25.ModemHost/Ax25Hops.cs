@@ -117,6 +117,27 @@ public static class Ax25Hops
         return type == Ax25FrameType.I ? $"I N(S)={parsed.Ns}" : $"{name} N(R)={parsed.Nr}";
     }
 
+    /// <summary>
+    /// Which link a frame we sent belongs to (our station and the far one, as <c>CALL-SSID</c> text: the frame's source and first destination) and, for an I frame, its N(S) when the link's width is known.
+    /// Null when the frame does not parse.
+    /// </summary>
+    public static SentFrame? Identify(ReadOnlySpan<byte> frame, bool? extended)
+    {
+        if (Parse(frame) is not { } first)
+        {
+            return null;
+        }
+
+        bool isI = first.FrameType == Ax25FrameType.I;
+        int? sendNumber = null;
+        if (isI && extended is { } wide && Ax25Frame.TryParse(frame, Options, wide, out Ax25Frame? parsed))
+        {
+            sendNumber = parsed.Ns;
+        }
+
+        return new SentFrame(Station(first.Source), Station(first.Destination), isI, extended, sendNumber);
+    }
+
     /// <summary>The kind of a frame that says what width a link's control fields have (SABM, SABME, UA, DM) and the key of the two stations it is between, or null for any other frame.</summary>
     public static (string Pair, Ax25FrameType Type)? LinkEvidence(ReadOnlySpan<byte> frame)
     {
@@ -144,3 +165,6 @@ public static class Ax25Hops
     private static Ax25Frame? Parse(ReadOnlySpan<byte> frame) =>
         Ax25Frame.TryParse(frame, Options, out Ax25Frame? parsed) ? parsed : null;
 }
+
+/// <summary>A frame this station sent: the link it was on (<paramref name="Local"/> to <paramref name="Remote"/>), whether it was an I frame, the link's width when known, and the I frame's N(S) when the width is known.</summary>
+public readonly record struct SentFrame(string Local, string Remote, bool IsI, bool? Extended, int? SendNumber);

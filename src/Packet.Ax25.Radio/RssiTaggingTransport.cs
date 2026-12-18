@@ -413,6 +413,12 @@ public class RssiTaggingTransport : IAx25Transport, IAsyncDisposable
             remove => Advisor.AdviceChanged -= value;
         }
 
+        public event Action<LinkBurstNotDecoded>? BurstNotDecoded
+        {
+            add => Advisor.BurstNotDecoded += value;
+            remove => Advisor.BurstNotDecoded -= value;
+        }
+
         public LinkAdvice? AdviceFor(string peer) => Advisor.AdviceFor(peer);
     }
 
@@ -448,6 +454,12 @@ public class RssiTaggingTransport : IAx25Transport, IAsyncDisposable
         {
             add => Advisor.AdviceChanged += value;
             remove => Advisor.AdviceChanged -= value;
+        }
+
+        public event Action<LinkBurstNotDecoded>? BurstNotDecoded
+        {
+            add => Advisor.BurstNotDecoded += value;
+            remove => Advisor.BurstNotDecoded -= value;
         }
 
         public LinkAdvice? AdviceFor(string peer) => Advisor.AdviceFor(peer);

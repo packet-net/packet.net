@@ -40,6 +40,7 @@ public sealed class ModemFramePort : IDisposable
     private readonly Action<DroppedEvent> _onDropped;
     private readonly bool _remembersSent;
     private readonly Dictionary<long, string> _sentKinds = [];
+    private readonly Dictionary<long, SentFrame> _sentFrames = [];
     private readonly Queue<long> _sentOrder = [];
     private readonly Dictionary<string, bool> _pendingWidth = [];
     private readonly Dictionary<string, bool> _linkWidth = [];
@@ -163,6 +164,18 @@ public sealed class ModemFramePort : IDisposable
         }
     }
 
+    /// <summary>The tag of the frame most recently handed to the modem, 0 when none has been.</summary>
+    public long LastTag => Interlocked.Read(ref _nextTag);
+
+    /// <summary>The link and kind of a recently sent frame (see <see cref="Ax25Hops.Identify"/>), by the tag it went with, or null when the tag is not known (as for <see cref="SentKind"/>).</summary>
+    public SentFrame? SentFrameOf(long tag)
+    {
+        lock (_gate)
+        {
+            return _sentFrames.TryGetValue(tag, out SentFrame sent) ? sent : null;
+        }
+    }
+
     /// <summary>Sends a whole AX.25 frame as a datagram of protocol 0x00. The task's result is the modem's report of the transmission (its upper reply wait among it).</summary>
     public Task<TransmittedEvent?> TransmitReporting(byte[] frame)
     {
@@ -208,11 +221,19 @@ public sealed class ModemFramePort : IDisposable
                 // Kept after the report of the transmission: a burst the far end could not decode is reported later, by tag.
                 string? pair = Ax25Hops.PairKey(frame);
                 LearnWidth(frame);
-                _sentKinds[tag] = Ax25Hops.Describe(frame, pair is not null && _linkWidth.TryGetValue(pair, out bool wide) ? wide : null);
+                bool? width = pair is not null && _linkWidth.TryGetValue(pair, out bool wide) ? wide : null;
+                _sentKinds[tag] = Ax25Hops.Describe(frame, width);
+                if (Ax25Hops.Identify(frame, width) is { } identified)
+                {
+                    _sentFrames[tag] = identified;
+                }
+
                 _sentOrder.Enqueue(tag);
                 while (_sentOrder.Count > SentMemory)
                 {
-                    _sentKinds.Remove(_sentOrder.Dequeue());
+                    long old = _sentOrder.Dequeue();
+                    _sentKinds.Remove(old);
+                    _sentFrames.Remove(old);
                 }
             }
 
