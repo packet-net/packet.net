@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading.Channels;
+using Packet.Ax25;
 using Packet.Ax25.Transport;
 using Packet.Core;
 using Packet.Kiss;
@@ -237,11 +238,54 @@ public sealed class NinoTncSerialPort : IAx25Transport, ITxCompletionTransport, 
         }
     }
 
-    // The TNC sends its own reports and replies as KISS Data too: the periodic status report, a TX-Test diagnostic, and the answers
-    // to GETVER, GETALL and GETRSSI (on the 0xE0 reply byte). They are the driver's, raised through its events, and are not AX.25 frames.
-    private static bool IsFirmwareOwn(KissFrame kiss) =>
-        NinoTncCommands.IsReply(kiss) ||
-        NinoTncFrameClassifier.Classify(kiss) is NinoTncStatusFrameReceivedEvent or NinoTncTxTestFrameReceivedEvent or NinoTncRssiReadingReceivedEvent;
+    // The TNC sends its own frames as KISS Data too. Only their shape marks them, never text a heard frame could carry:
+    // (a) anything on the 0xE0 reply byte (the GETVER, GETALL and GETRSSI answers);
+    // (b) the periodic status report: the firmware's fake UI header (TNC to USB or IDENT) with the register run "=00:" first in the info;
+    // (c) a TX-Test diagnostic: a payload that does not read as AX.25 and holds the marker, or one that starts with it.
+    // A frame that reads as AX.25 and is not (b) is a heard frame, whatever its info says.
+    private static bool IsFirmwareOwn(KissFrame kiss)
+    {
+        if (NinoTncCommands.IsReply(kiss))
+        {
+            return true;
+        }
+
+        byte[] payload = kiss.Payload;
+        if (IsStatusReportShape(payload))
+        {
+            return true;
+        }
+
+        if (payload.AsSpan().StartsWith("=FirmwareVr:"u8))
+        {
+            return NinoTncTxTestFrame.TryParse(kiss, out _);
+        }
+
+        return !Ax25Frame.TryParse(payload, out _) && NinoTncTxTestFrame.TryParse(kiss, out _);
+    }
+
+    private static bool IsStatusReportShape(byte[] payload)
+    {
+        // destination (7), source (7), control 0x03, PID 0xF0, then the info.
+        if (payload.Length < 20 || payload[14] != 0x03 || payload[15] != 0xF0 || !payload.AsSpan(16).StartsWith("=00:"u8))
+        {
+            return false;
+        }
+
+        string destination = AddressText(payload.AsSpan(0, 7));
+        return AddressText(payload.AsSpan(7, 7)) == "TNC" && destination is "USB" or "IDENT";
+    }
+
+    private static string AddressText(ReadOnlySpan<byte> address)
+    {
+        var chars = new char[6];
+        for (int i = 0; i < 6; i++)
+        {
+            chars[i] = (char)(address[i] >> 1);
+        }
+
+        return new string(chars).TrimEnd();
+    }
 
     /// <summary>
     /// Send a plain KISS data frame (command 0x00). Returns once the bytes

@@ -125,6 +125,23 @@ public sealed class NinoTncBehindModemTests
         rig.Received.Pending.Should().Be(0);
     }
 
+    [Theory]
+    [InlineData("Departs T=00:15 from the station")]
+    [InlineData("=FirmwareVr:3.44=BrdSwchMod:040F0002 pasted from a TNC")]
+    [InlineData("=00:3.44=06:00000002 a register run in someone's text")]
+    public async Task A_heard_frame_whose_text_looks_like_the_firmwares_is_still_received(string text)
+    {
+        await using var rig = new Rig(new KissPacketModemOptions());
+        byte[] heard = Ax25(text);
+        byte[] plain = Ax25("PLAIN");
+
+        rig.Tnc.InjectData(heard);
+        rig.Tnc.InjectData(plain);
+
+        (await rig.Received.ReadAsync(Backstop)).Should().Equal(heard, "it is another station's frame, whatever its info says");
+        (await rig.Received.ReadAsync(Backstop)).Should().Equal(plain);
+    }
+
     [Fact]
     public async Task An_over_air_test_frame_is_a_heard_frame_and_arrives_in_order_with_the_drivers_event()
     {
