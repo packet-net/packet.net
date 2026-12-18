@@ -4,6 +4,7 @@ using Packet.Core;
 using Packet.Kiss;
 using Packet.Kiss.NinoTnc;
 using Packet.Node.Core.Configuration;
+using Packet.Node.Core.Hail;
 using Packet.Node.Core.HeadEnd;
 using Packet.Node.Core.Hosting;
 using Packet.Node.Core.Transports;
@@ -24,8 +25,9 @@ public sealed class NinoTncTcpPortSupervisorTests
     private const byte Mode = 11;
     private static readonly TimeSpan Backstop = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan ModeSettle = TimeSpan.FromSeconds(1.5);
+    private static readonly TimeSpan HailReconcileInterval = TimeSpan.FromSeconds(10);
 
-    private static NodeConfig Config(string headEndAddress, KissParams? kiss = null) => new()
+    private static NodeConfig Config(string headEndAddress, KissParams? kiss = null, PortRadioConfig? radio = null) => new()
     {
         Identity = new Identity { Callsign = "NODE-1" },
         HeadEnds = [new HeadEndConfig { Id = HeadEndId, Address = headEndAddress }],
@@ -37,6 +39,7 @@ public sealed class NinoTncTcpPortSupervisorTests
                 Enabled = true,
                 Transport = new NinoTncTcpTransport { HeadEndId = HeadEndId, DeviceId = DeviceId, Mode = Mode },
                 Kiss = kiss,
+                Radio = radio,
             },
         ],
     };
@@ -165,6 +168,108 @@ public sealed class NinoTncTcpPortSupervisorTests
     }
 
     [Fact]
+    public async Task After_a_redial_the_hail_responder_is_rebuilt_against_the_new_connection_driver()
+    {
+        var clock = new SignallingTestClock();
+        await using var pipe = new LoopbackNinoTncPipe();
+        using var radioPipe = new LoopbackRawPipe();
+        Task ccdi = radioPipe.RespondTaitCcdiAsync();
+        await using var headEnd = new LoopbackHeadEndServer(() => new HeadEndInventory
+        {
+            InstanceId = HeadEndId,
+            Ports =
+            [
+                new HeadEndPortInfo { Id = DeviceId, TcpPort = pipe.Port, Baud = 57600 },
+                new HeadEndPortInfo { Id = "tait0", TcpPort = radioPipe.Port, Baud = 28800 },
+            ],
+        });
+        var config = new TestConfigProvider(Config(
+            headEnd.Address,
+            radio: new PortRadioConfig
+            {
+                Kind = "tait-ccdi",
+                HeadEndId = HeadEndId,
+                DeviceId = "tait0",
+                Baud = 28800,
+                HailResponder = true,
+                HailResponderPeer = "PDN00002",
+            }));
+
+        using var host = new NodeHostedService(
+            config,
+            TransportFactory.Instance,
+            clock,
+            NullLoggerFactory.Instance,
+            stateDirectory: new NodeStateDirectory(TestPaths.NewDirectory("nino-tnc-tcp-hail-state")));
+        using var hostCts = new CancellationTokenSource(Backstop);
+        await host.StartAsync(hostCts.Token);
+        await Wait.ForAsync(() => host.Supervisor is not null, "the node host creates its port supervisor");
+        PortSupervisor supervisor = host.Supervisor!;
+
+        LoopbackNinoTncPipe.Connection first = await pipe.ConnectionAsync(0).WaitAsync(Backstop);
+        await first.WaitForFramesAsync(1).WaitAsync(Backstop);
+        await WaitForModeReadbackAsync(first, clock);
+        await PassTaitPromptErrorGraceAsync(clock);
+        await Wait.ForAsync(() =>
+        {
+            RunningPort? running = supervisor.GetPort(PortId);
+            return running is not null && running.Radio is not null && running.Listener.IsRunning;
+        }, "the nino-tnc-tcp port comes up with its hail-capable radio attached");
+        await first.WaitForFramesAsync(3).WaitAsync(Backstop);
+
+        var hailLog = new CapturingLogger<PortHailService>();
+        var hailClock = new SignallingTestClock();
+        using var hail = new PortHailService(host, config, hailLog, hailClock);
+        await hail.StartAsync(hostCts.Token);
+        await PassTaitPromptErrorGraceAsync(clock);
+        await PassTaitPromptErrorGraceAsync(clock);
+        await Wait.ForAsync(
+            () => hailLog.Lines.Any(line => line.Contains("resident responder armed", StringComparison.Ordinal)),
+            "the resident hail responder arms against the running port");
+        await hailClock.WaitForTimerAsync(HailReconcileInterval).WaitAsync(Backstop);
+
+        RunningPort runningPort = supervisor.GetPort(PortId)!;
+        NinoTncSerialPort initialDriver = runningPort.NinoTnc.Should().BeOfType<NinoTncSerialPort>().Subject;
+        ResidentTncOf(hail, PortId).Should().BeSameAs(
+            initialDriver, "the armed responder reads its status from the first connection's driver");
+
+        first.Close();
+
+        LoopbackNinoTncPipe.Connection second = await pipe.ConnectionAsync(1).WaitAsync(Backstop);
+        await second.WaitForFramesAsync(1).WaitAsync(Backstop);
+        await WaitForModeReadbackAsync(second, clock);
+        await second.WaitForFramesAsync(3).WaitAsync(Backstop);
+        NinoTncSerialPort liveDriver = runningPort.NinoTnc.Should().BeOfType<NinoTncSerialPort>().Subject;
+        liveDriver.Should().NotBeSameAs(initialDriver, "the re-dial brings a fresh NinoTNC driver");
+
+        // Advance the hail reconcile interval once: the old responder must be torn down and re-armed against the new driver.
+        // A rebuilt responder issues two prompt-completed set commands (progress enable, SDM preflight); drain their
+        // grace timers as they appear until the reconcile loop arms its next interval.
+        hailClock.Advance(HailReconcileInterval);
+        Task nextReconcile = hailClock.WaitForTimerAsync(HailReconcileInterval);
+        while (true)
+        {
+            Task promptGrace = clock.WaitForTimerAsync(TaitPromptErrorGrace);
+            Task completed = await Task.WhenAny(nextReconcile, promptGrace).WaitAsync(Backstop);
+            if (completed == nextReconcile)
+            {
+                break;
+            }
+
+            clock.Advance(TaitPromptErrorGrace);
+        }
+
+        await nextReconcile.WaitAsync(Backstop);
+        ResidentTncOf(hail, PortId).Should().BeSameAs(
+            liveDriver, "reconcile rebuilds the hail responder against the new connection's driver after the re-dial");
+        hailLog.Lines.Should().Contain(line => line.Contains("resident responder stopped", StringComparison.Ordinal));
+
+        await hail.StopAsync(hostCts.Token);
+        await host.StopAsync(hostCts.Token);
+        await ccdi;
+    }
+
+    [Fact]
     public async Task A_nino_tnc_tcp_port_with_kiss_ackmode_is_paced_over_a_completion_capable_modem_port_and_sends_ackmode()
     {
         var clock = new SignallingTestClock();
@@ -208,6 +313,25 @@ public sealed class NinoTncTcpPortSupervisorTests
         sent.Command.Should().Be(KissCommand.AckMode, "the pacing wrapper sends every frame in ACKMODE framing");
         sent.Port.Should().Be(0);
         sent.Payload[2..].Should().Equal(frame);
+    }
+
+    private static readonly TimeSpan TaitPromptErrorGrace = TimeSpan.FromMilliseconds(100);
+
+    private static async Task PassTaitPromptErrorGraceAsync(SignallingTestClock clock)
+    {
+        // A prompt-completed Tait set command waits its trailing-ERROR grace on the fake clock.
+        await clock.WaitForTimerAsync(TaitPromptErrorGrace).WaitAsync(Backstop);
+        clock.Advance(TaitPromptErrorGrace);
+    }
+
+    private static NinoTncSerialPort? ResidentTncOf(PortHailService service, string portId)
+    {
+        System.Reflection.FieldInfo field = typeof(PortHailService).GetField(
+            "residents", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        var residents = (System.Collections.IDictionary)field.GetValue(service)!;
+        object? resident = residents[portId];
+        return resident?.GetType().GetProperty(
+            "Tnc", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public)?.GetValue(resident) as NinoTncSerialPort;
     }
 
     private static byte[] UiFrame(byte info = 0x11)
