@@ -425,6 +425,87 @@ public sealed class OfdmFmLinkMonitorTests
         failed.Failure.Should().Be(Ax25ConnectFailure.NoAnswer);
     }
 
+    [Fact]
+    public async Task A_second_dial_on_a_cached_session_sends_its_SABME_with_the_derived_T1_not_the_fixed_one()
+    {
+        var clock = new FakeTimeProvider();
+        await using var rig = new Rig(clock, restartT1OnTxComplete: true);
+        await rig.StartAsync();
+
+        // First dial: nothing is known about the peer. It connects, then the peer ends the link,
+        // which detaches the session; the listener keeps it cached.
+        using var stop = new CancellationTokenSource();
+        Task<Ax25Session> first = rig.DialAsync(Peer, stop.Token);
+        await Wait.ForAsync(() => rig.NodeWire.Sent >= 1, "the first SABME has gone");
+        await rig.PeerWire.SendAsync(Ax25Frame.Ua(Node, Peer, finalBit: true).ToBytes());
+        Ax25Session session = await first;
+        var ended = new TaskCompletionSource();
+        session.TransitionFired += (_, _) =>
+        {
+            if (session.CurrentState == "Disconnected")
+            {
+                ended.TrySetResult();
+            }
+        };
+        await rig.PeerWire.SendAsync(Ax25Frame.Disc(Node, Peer, pollBit: true).ToBytes());
+        await ended.Task.WaitAsync(Wait.DefaultBudget);
+        rig.Tuning.TuningFor(Node.ToString(), Peer.ToString()).Should().BeNull("the tuner forgot the link");
+
+        // The modem now has figures for the peer.
+        LinkStateEvent known = State(burstRoom: 4000, outRate: 1200, backRate: 900, replyWait: 2.0);
+        RaiseLinkState(rig.Tuning, known);
+        TimeSpan derived = M0LTE.OfdmFm.Hosting.LinkTuner.Compute(known, OfdmFmLinkTuning.FrameBytes).T1V;
+        derived.Should().BeLessThan(M0LTE.OfdmFm.Hosting.LinkTuner.FirstContactT1, "the test can tell the timers apart");
+
+        // Second dial on the cached session. The SABME's frame is still on the air (its TX
+        // completion is held) while the transition finishes, as it is on the modem.
+        int expiries = Expiries(rig);
+        int sent = rig.NodeWire.Sent;
+        rig.NodeWire.HoldCompletions();
+        Task<Ax25Session> second = rig.DialAsync(Peer, stop.Token);
+        await Wait.ForAsync(() => rig.NodeWire.Sent > sent, "the second SABME has gone");
+        await Wait.ForAsync(
+            () => session.Context.T1V == derived,
+            "the dial's transition has finished and the link is tuned");
+        rig.NodeWire.ReleaseCompletions();
+
+        // The retry comes after the derived T1, measured from the frame's TX completion.
+        clock.Advance(derived - TimeSpan.FromMilliseconds(1));
+        Expiries(rig).Should().Be(expiries, "T1 has not run out yet");
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        await Wait.ForAsync(() => Expiries(rig) > expiries, "T1 runs out after the derived time, not the fixed 30 s");
+        await Wait.ForAsync(() => rig.NodeWire.Sent > sent + 1, "the SABME is retried");
+
+        stop.Cancel();
+        await Task.WhenAny(second);
+    }
+
+    [Fact]
+    public async Task A_first_dial_to_a_peer_with_no_figures_keeps_the_first_contact_T1()
+    {
+        var clock = new FakeTimeProvider();
+        await using var rig = new Rig(clock, restartT1OnTxComplete: true);
+        await rig.StartAsync();
+        TimeSpan firstContact = M0LTE.OfdmFm.Hosting.LinkTuner.FirstContactT1;
+
+        using var stop = new CancellationTokenSource();
+        rig.NodeWire.HoldCompletions();
+        Task<Ax25Session> dial = rig.DialAsync(Peer, stop.Token);
+        await Wait.ForAsync(() => rig.NodeWire.Sent >= 1, "the SABME has gone");
+        await Wait.ForAsync(() => rig.SessionFor(Node) is { } built && rig.TransitionsOf(built) >= 1, "the dial's transition has finished");
+        rig.NodeWire.ReleaseCompletions();
+
+        // The first-contact timer runs at least its full length (a derived one would be far shorter)
+        // and the retry follows once it is out.
+        clock.Advance(firstContact - TimeSpan.FromMilliseconds(100));
+        rig.NodeWire.Sent.Should().Be(1, "T1 has not run out yet");
+        clock.Advance(TimeSpan.FromSeconds(5));
+        await Wait.ForAsync(() => rig.NodeWire.Sent > 1, "the SABM(E) is retried once the first-contact time has passed");
+
+        stop.Cancel();
+        await Task.WhenAny(dial);
+    }
+
     /// <summary>
     /// Advance the fake clock one timer at a time until the link leaves the monitor, waiting for
     /// each T1 expiry to be handled before the next advance so the retry's own timer is armed.
@@ -472,11 +553,12 @@ public sealed class OfdmFmLinkMonitorTests
         private readonly SharedRadioBus _bus = new();
         private readonly ConcurrentDictionary<string, Ax25Session> _built = new();
         private readonly ConcurrentDictionary<Ax25Session, bool> _settled = new();
+        private readonly ConcurrentDictionary<Ax25Session, int> _transitions = new();
         private readonly Ax25Listener _listener;
         private Task? _started;
         private volatile Action? _duringConnectSignal;
 
-        public Rig(FakeTimeProvider clock, int n2 = 10, TimeSpan? t1 = null)
+        public Rig(FakeTimeProvider clock, int n2 = 10, TimeSpan? t1 = null, bool restartT1OnTxComplete = false)
         {
             Clock = clock;
             Channel = new SoundModemChannel(48_000, clock);
@@ -498,6 +580,7 @@ public sealed class OfdmFmLinkMonitorTests
                 N2 = n2,
                 K = 1,
                 PreferExtendedConnect = true,
+                RestartT1OnTxComplete = restartT1OnTxComplete,
                 PreConnectXidNegotiatesSrej = false,
                 ConfigureSession = session =>
                 {
@@ -512,6 +595,7 @@ public sealed class OfdmFmLinkMonitorTests
                     // establishment. TransitionFired is raised once the whole chain is done.
                     session.TransitionFired += (_, _) =>
                     {
+                        _transitions.AddOrUpdate(session, 1, (_, n) => n + 1);
                         if (string.Equals(session.CurrentState, "Connected", StringComparison.Ordinal))
                         {
                             _settled[session] = true;
@@ -541,6 +625,9 @@ public sealed class OfdmFmLinkMonitorTests
         public Task SettledAsync(Ax25Session session) => Wait.ForAsync(
             () => _settled.ContainsKey(session),
             "the connect transition's actions have finished");
+
+        /// <summary>How many transitions the session has finished, counted after the monitor's own handler.</summary>
+        public int TransitionsOf(Ax25Session session) => _transitions.TryGetValue(session, out int n) ? n : 0;
 
         public SoundModemChannel Channel { get; }
 
@@ -606,16 +693,39 @@ public sealed class OfdmFmLinkMonitorTests
         }
     }
 
-    private sealed class RecordingTransport(IAx25Transport inner) : IAx25Transport
+    private sealed class RecordingTransport(IAx25Transport inner) : IAx25Transport, ITxCompletionTransport
     {
         private int sent;
+        private TaskCompletionSource<TxCompletion>? gate;
 
         public int Sent => Volatile.Read(ref sent);
+
+        /// <summary>From now on a confirmed send does not complete until <see cref="ReleaseCompletions"/>.</summary>
+        public void HoldCompletions() => Volatile.Write(ref gate, new TaskCompletionSource<TxCompletion>());
+
+        /// <summary>Completes every held send on the calling thread, so the listener's T1 re-arm has run when this returns.</summary>
+        public void ReleaseCompletions() => Interlocked.Exchange(ref gate, null)?.TrySetResult(new TxCompletion(DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch));
 
         public Task SendAsync(ReadOnlyMemory<byte> ax25, CancellationToken cancellationToken = default)
         {
             Interlocked.Increment(ref sent);
             return inner.SendAsync(ax25, cancellationToken);
+        }
+
+        // Not async: the held send hands back the gate's own task, so releasing it runs the
+        // listener's continuation (the T1 re-arm) on the releasing thread, before the release returns.
+        public Task<TxCompletion> SendAwaitingCompletionAsync(
+            ReadOnlyMemory<byte> ax25, TimeSpan? timeout = null, CancellationToken cancellationToken = default)
+        {
+            Task sending = SendAsync(ax25, cancellationToken);
+            TaskCompletionSource<TxCompletion>? held = Volatile.Read(ref gate);
+            return held is not null
+                ? held.Task
+                : sending.ContinueWith(
+                    _ => new TxCompletion(DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch),
+                    cancellationToken,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
         }
 
         public IAsyncEnumerable<Ax25InboundFrame> ReceiveAsync(CancellationToken cancellationToken = default)
