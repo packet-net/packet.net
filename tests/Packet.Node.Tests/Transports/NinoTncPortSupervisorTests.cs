@@ -87,6 +87,52 @@ public sealed class NinoTncPortSupervisorTests
     }
 
     [Fact]
+    public async Task A_nino_tnc_port_with_kiss_ackmode_is_paced_over_a_completion_capable_modem_port_and_sends_ackmode()
+    {
+        var clock = new FakeTimeProvider();
+        var line = new ScriptedNinoTncLine();
+        TransportFactory factory = FactoryFor(_ => line);
+        var config = new TestConfigProvider(Config(new KissParams { AckMode = true }));
+
+        await using var supervisor = new PortSupervisor(
+            config, factory, clock, NullLoggerFactory.Instance,
+            stateDirectory: TestPaths.NewDirectory("nino-tnc-ackmode-state"));
+        var up = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        supervisor.PortStateChanged += change =>
+        {
+            if (change.PortId == PortId && change.To == PortState.Up)
+            {
+                up.TrySetResult();
+            }
+        };
+
+        Task start = supervisor.StartAsync();
+        await line.WaitForFramesAsync(1).WaitAsync(Backstop);
+        clock.Advance(ModeSettle);
+        await start.WaitAsync(Backstop);
+        await up.Task.WaitAsync(Backstop);
+
+        RunningPort running = supervisor.GetPort(PortId)!;
+        var paced = running.Transport.Should().BeOfType<PacingKissModem>(
+            "a nino-tnc port with kiss.ackMode is paced over its completion-capable modem port").Subject;
+        System.Reflection.FieldInfo innerField = typeof(PacingKissModem).GetField(
+            "inner", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        KissModemPort modemPort = innerField.GetValue(paced).Should().BeAssignableTo<KissModemPort>().Subject;
+        modemPort.Modem.Capabilities.ExactTransmitted.Should().BeTrue(
+            "the port asks the factory for ACKMODE, so the KISS shim offers completion");
+        modemPort.Driver.Should().BeSameAs(running.NinoTnc);
+
+        byte[] frame = UiFrame();
+        int before = line.Frames.Count;
+        await running.Transport.SendAsync(frame);
+        await line.WaitForFramesAsync(before + 1).WaitAsync(Backstop);
+        Packet.Kiss.KissFrame sent = line.Frames[before];
+        sent.Command.Should().Be(Packet.Kiss.KissCommand.AckMode, "the pacing wrapper sends every frame in ACKMODE framing");
+        sent.Port.Should().Be(0);
+        sent.Payload[2..].Should().Equal(frame);
+    }
+
+    [Fact]
     public async Task A_nino_tnc_whose_serial_line_throws_ends_with_the_listener_stopped_the_port_faulted_and_retried()
     {
         var clock = new FakeTimeProvider();
@@ -171,5 +217,26 @@ public sealed class NinoTncPortSupervisorTests
         await recovered.Task.WaitAsync(Backstop);
         supervisor.GetHealth(PortId)!.State.Should().Be(PortState.Up);
         supervisor.GetPort(PortId)!.Listener.IsRunning.Should().BeTrue();
+    }
+
+    private static byte[] UiFrame(byte info = 0x11)
+    {
+        var bytes = new List<byte>();
+        AddAddress(bytes, "M0BBB", 2, last: false);
+        AddAddress(bytes, "M0AAA", 1, last: true);
+        bytes.Add(0x03);
+        bytes.Add(0xF0);
+        bytes.Add(info);
+        return [.. bytes];
+    }
+
+    private static void AddAddress(List<byte> bytes, string call, int ssid, bool last)
+    {
+        foreach (char c in call.PadRight(6))
+        {
+            bytes.Add((byte)(c << 1));
+        }
+
+        bytes.Add((byte)(0x60 | (ssid << 1) | (last ? 1 : 0)));
     }
 }
