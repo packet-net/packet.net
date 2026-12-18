@@ -108,10 +108,10 @@ public sealed class KissTcpPortSamenessTests
         }
     }
 
-    private static List<string> Show(IReadOnlyList<LoopbackKissRelay.Written> writes)
+    private static List<string> Show(IReadOnlyList<Entry> writes)
         => [.. writes.Select(w => $"{w.At:O} {w.Frame.Command} {Convert.ToHexString(w.Frame.Payload)} dropped={w.Dropped}")];
 
-    private static List<string> ShowAx25(IReadOnlyList<LoopbackKissRelay.Written> writes)
+    private static List<string> ShowAx25(IReadOnlyList<Entry> writes)
         => [.. writes.Select(w => $"{w.At:O} {Convert.ToHexString(w.Ax25)} dropped={w.Dropped}")];
 
     private static byte[] UiFrame(byte info = 0x11)
@@ -135,15 +135,27 @@ public sealed class KissTcpPortSamenessTests
         bytes.Add((byte)(0x60 | (ssid << 1) | (last ? 1 : 0)));
     }
 
-    private sealed record Run(IReadOnlyList<LoopbackKissRelay.Written> A, IReadOnlyList<LoopbackKissRelay.Written> B, IReadOnlyList<int> Counts);
+    private sealed record Entry(DateTimeOffset At, KissFrame Frame, byte[] Ax25, bool Dropped);
 
-    // The fake clock is frozen between steps and the stack runs on other threads: give what a step set going time to finish writing, so that the
-    // next look at the writes is of a settled stack. A bounded window before a negative check, not something a healthy result waits on.
-    private static async Task SettleAsync()
+    private sealed record Run(IReadOnlyList<Entry> A, IReadOnlyList<Entry> B, IReadOnlyList<int> Counts);
+
+    // A bounded window before a negative check ("nothing more is written"). Nothing a healthy result waits on.
+    private static Task NegativeWindowAsync() => Task.Delay(TimeSpan.FromMilliseconds(250));
+
+    // The fake clock moves only when the script says so, and the stack runs on other threads: before each step, wait (on signals, not on time) until every data
+    // frame the relay delivered has been taken and fully dealt with by the stack it was delivered to, so that the step is made against a settled stack.
+    private static async Task QuiesceAsync(LoopbackKissRelay relay, NodeStation a, NodeStation b)
     {
-        for (int i = 0; i < 5; i++)
+        using var cts = new CancellationTokenSource(Backstop);
+        while (true)
         {
-            await Task.Delay(40);
+            Task[] signals = [relay.NextChange(), a.Top.NextChange(), b.Top.NextChange()];
+            if (a.Top.Consumed >= relay.DeliveredTo(0) && b.Top.Consumed >= relay.DeliveredTo(1))
+            {
+                return;
+            }
+
+            await Task.WhenAny(signals).WaitAsync(cts.Token);
         }
     }
 
@@ -153,10 +165,17 @@ public sealed class KissTcpPortSamenessTests
         var counts = new List<int>();
         await using var relay = new LoopbackKissRelay(time) { HoldEchoes = holdEchoes };
         int lost = 0;
+        byte[]? lostFrame = null;
         relay.Drop = (side, frame) =>
         {
             byte[] ax25 = frame.Command == KissCommand.AckMode ? frame.Payload[2..] : frame.Payload;
-            return side == 0 && ax25.Length > 14 && (ax25[14] & 0x01) == 0 && Interlocked.Exchange(ref lost, 1) == 0;
+            bool drop = side == 0 && ax25.Length > 14 && (ax25[14] & 0x01) == 0 && Interlocked.Exchange(ref lost, 1) == 0;
+            if (drop)
+            {
+                lostFrame = ax25;
+            }
+
+            return drop;
         };
 
         await using NodeStation a = await NodeStation.OpenAsync(relay.PortOf(0), CallA, viaPort, ackMode, t1FromTxComplete, time);
@@ -205,12 +224,16 @@ public sealed class KissTcpPortSamenessTests
             int[] released = await relay.ReleaseEchoesAsync();
             await a.WaitForCompletionsAsync(released[0]);
             await b.WaitForCompletionsAsync(released[1]);
+
+            // The stack re-arms T1 from each completion in a continuation the test cannot see. The checks that follow are negative ("nothing is repeated by 3.5 s"),
+            // so they get a bounded window here to let the re-arm land before the clock moves on; no positive check waits on it.
+            await NegativeWindowAsync();
         }
 
-        // Nothing is repeated before the write-based deadline (3 s): a negative check, so it settles first.
-        await SettleAsync();
+        // Nothing is repeated before the write-based deadline (3 s): a negative check, so it has a bounded window.
+        await QuiesceAsync(relay, a, b);
         time.Advance(TimeSpan.FromSeconds(1.9));
-        await SettleAsync();
+        await NegativeWindowAsync();
         counts.Add(relay.WrittenBy(0).Count);
 
         // Up to 3.5 s: with T1 from the write the lost frame is repeated (a positive check, waited for on the relay's signal);
@@ -218,16 +241,16 @@ public sealed class KissTcpPortSamenessTests
         time.Advance(TimeSpan.FromSeconds(0.6));
         if (expectRepeatBy35)
         {
-            await relay.WaitForAsync(w => w.Count(x => x.Side == 0) > counts[0]);
+            await relay.WaitForAsync(w => w.Any(x => x.Side == 0 && !x.Dropped && x.Ax25.AsSpan().SequenceEqual(lostFrame)));
         }
         else
         {
-            await SettleAsync();
+            await NegativeWindowAsync();
         }
 
         counts.Add(relay.WrittenBy(0).Count);
 
-        await SettleAsync();
+        await QuiesceAsync(relay, a, b);
         time.Advance(TimeSpan.FromSeconds(0.5));
 
         await gotB.Task.WaitAsync(cts.Token);
@@ -236,8 +259,13 @@ public sealed class KissTcpPortSamenessTests
         sessionA.PostEvent(new DlDisconnectRequest());
         await closedA.Task.WaitAsync(cts.Token);
 
-        return new Run(relay.WrittenBy(0), relay.WrittenBy(1), counts);
+        // The time of each frame is the time the stack handed it over (what T1 and the other timers decided); what was written, and in which order, is the relay's.
+        await relay.WaitForAsync(w => w.Count(x => x.Side == 0) == a.Top.HandOffs.Count && w.Count(x => x.Side == 1) == b.Top.HandOffs.Count);
+        return new Run(Entries(relay.WrittenBy(0), a.Top.HandOffs), Entries(relay.WrittenBy(1), b.Top.HandOffs), counts);
     }
+
+    private static List<Entry> Entries(IReadOnlyList<LoopbackKissRelay.Written> written, IReadOnlyList<DateTimeOffset> handedOver)
+        => [.. written.Select((w, i) => new Entry(handedOver[i], w.Frame, w.Ax25, w.Dropped))];
 
     /// <summary>One node port's chain over a loopback socket, built as the supervisor builds it, with the listener on top.</summary>
     private sealed class NodeStation : IAsyncDisposable
@@ -256,6 +284,8 @@ public sealed class KissTcpPortSamenessTests
         public Ax25Listener Listener { get; }
 
         internal CountingTransport Stack => top;
+
+        internal CountingTransport Top => top;
 
         public static async Task<NodeStation> OpenAsync(int tcpPort, Callsign call, bool viaPort, bool ackMode, bool t1FromTxComplete, FakeTimeProvider time)
         {
@@ -282,7 +312,7 @@ public sealed class KissTcpPortSamenessTests
                 ? new PacingKissModem(reconnecting, PacingKissModem.DefaultPacingTimeout, null, time)
                 : reconnecting;
             // Completions are counted where the TNC's echo is taken: the driver's completed sends on the old chain, the modem's Transmitted on the new one.
-            var counting = new CountingTransport(chain, countsItself: initial is not KissModemPort);
+            var counting = new CountingTransport(chain, countsItself: initial is not KissModemPort, time);
             if (initial is KissModemPort port)
             {
                 port.Modem.Transmitted += _ => counting.Increment();
@@ -301,17 +331,70 @@ public sealed class KissTcpPortSamenessTests
     }
 
     /// <summary>Counts the completions the stack was handed; forwards everything else.</summary>
-    internal sealed class CountingTransport(ITxCompletionTransport inner, bool countsItself) : ITxCompletionTransport
+    internal sealed class CountingTransport(ITxCompletionTransport inner, bool countsItself, TimeProvider time) : ITxCompletionTransport
     {
         private readonly object gate = new();
+        private readonly List<DateTimeOffset> handOffs = [];
+        private TaskCompletionSource changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int consumed;
+
+        /// <summary>The fake-clock time of each frame the stack handed over, in order.</summary>
+        public IReadOnlyList<DateTimeOffset> HandOffs
+        {
+            get
+            {
+                lock (gate)
+                {
+                    return [.. handOffs];
+                }
+            }
+        }
+
+        /// <summary>How many received frames the stack has taken and finished with (it has come back for the next).</summary>
+        public int Consumed => Volatile.Read(ref consumed);
+
+        public Task NextChange()
+        {
+            lock (gate)
+            {
+                return changed.Task;
+            }
+        }
+
+        private void Pulse()
+        {
+            TaskCompletionSource old;
+            lock (gate)
+            {
+                old = changed;
+                changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            }
+
+            old.TrySetResult();
+        }
+
+        private void HandedOver()
+        {
+            lock (gate)
+            {
+                handOffs.Add(time.GetUtcNow());
+            }
+
+            Pulse();
+        }
+
         private readonly List<(int Target, TaskCompletionSource Done)> waiters = [];
         private int count;
 
         public Task SendAsync(ReadOnlyMemory<byte> ax25, CancellationToken cancellationToken = default)
-            => inner.SendAsync(ax25, cancellationToken);
+        {
+            HandedOver();
+            return inner.SendAsync(ax25, cancellationToken);
+        }
 
         public async Task<TxCompletion> SendAwaitingCompletionAsync(ReadOnlyMemory<byte> ax25, TimeSpan? timeout = null, CancellationToken cancellationToken = default)
         {
+            HandedOver();
             TxCompletion done = await inner.SendAwaitingCompletionAsync(ax25, timeout, cancellationToken).ConfigureAwait(false);
             if (countsItself)
             {
@@ -334,8 +417,17 @@ public sealed class KissTcpPortSamenessTests
             }
         }
 
-        public IAsyncEnumerable<Ax25InboundFrame> ReceiveAsync(CancellationToken cancellationToken = default)
-            => inner.ReceiveAsync(cancellationToken);
+        public async IAsyncEnumerable<Ax25InboundFrame> ReceiveAsync([System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            await foreach (Ax25InboundFrame frame in inner.ReceiveAsync(cancellationToken).WithCancellation(cancellationToken).ConfigureAwait(false))
+            {
+                yield return frame;
+
+                // The stack has come back for the next: it has finished with this one, its whole reaction included.
+                Interlocked.Increment(ref consumed);
+                Pulse();
+            }
+        }
 
         public Task AtLeastAsync(int target)
         {

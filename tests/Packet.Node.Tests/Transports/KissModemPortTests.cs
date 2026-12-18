@@ -1,10 +1,13 @@
 using System.Runtime.CompilerServices;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Packet.Ax25.Session;
 using Microsoft.Extensions.Time.Testing;
 using Packet.Ax25.Transport;
 using Packet.Kiss;
 using Packet.Node.Core.Configuration;
 using Packet.Node.Core.Transports;
+using Packet.Node.Tests.Support;
 using Connection = Packet.Node.Tests.Transports.LoopbackTnc.Connection;
 
 namespace Packet.Node.Tests.Transports;
@@ -101,20 +104,117 @@ public sealed class KissModemPortTests
     }
 
     [Fact]
-    public async Task A_port_built_without_a_callsign_refuses_to_send()
+    public async Task A_kiss_tcp_port_is_not_built_without_a_callsign()
     {
         await using var tnc = new LoopbackTnc();
-        await using var transport = await TransportFactory.Instance.CreateAsync(
-            new KissTcpTransport { Host = "127.0.0.1", Port = tnc.Port });
+        var config = new KissTcpTransport { Host = "127.0.0.1", Port = tnc.Port };
+
+        Func<Task> plain = () => TransportFactory.Instance.CreateAsync(config);
+        Func<Task> empty = () => TransportFactory.Instance.CreateAsync(config, new TransportOpenContext("", Path.GetTempPath()));
+
+        await plain.Should().ThrowAsync<InvalidOperationException>().WithMessage("*callsign*");
+        await empty.Should().ThrowAsync<InvalidOperationException>().WithMessage("*callsign*");
+    }
+
+    [Fact]
+    public async Task A_refused_frame_is_logged_as_one_line()
+    {
+        await using var tnc = new LoopbackTnc();
+        var log = new CapturingLogger();
+        var driver = await KissTcpClient.ConnectAsync("127.0.0.1", tnc.Port);
+        await using KissModemPort port = await KissModemPort.OpenAsync(driver, "M0AAA", ackMode: false, t1FromTxComplete: false, TimeProvider.System, log, "kiss-tcp:test");
+        var refused = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        port.Transport.Refused += _ => refused.TrySetResult();
+
+        await port.SendAsync(new byte[3000]);
+        await refused.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+        log.Entries.Should().ContainSingle().Which.Should().Match<(LogLevel Level, int Id, string Text)>(
+            e => e.Level == LogLevel.Warning && e.Id == 5114 && e.Text.Contains("kiss-tcp:test", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_missed_echo_through_the_pacing_wrapper_is_a_debug_line_not_a_warning()
+    {
+        var time = new FakeTimeProvider();
+        var log = new CapturingLogger();
+        await using var tnc = new LoopbackTnc();
+        IAx25Transport port = await OpenViaFactoryAsync(tnc, ackMode: true, t1FromTxComplete: false, time);
+        var reconnecting = new ReconnectingKissModem(port, _ => throw new IOException("no re-dial expected"), "kiss-tcp:test", NullLogger.Instance, time);
+        await using var paced = new PacingKissModem(reconnecting, PacingKissModem.DefaultPacingTimeout, log, time);
         Connection connection = await tnc.ConnectionAsync(0);
-        var refused = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        ((KissModemPort)transport).Transport.Refused += text => refused.TrySetResult(text);
 
-        await transport.SendAsync(UiFrame());
+        await paced.SendAsync(UiFrame());
+        await connection.WaitForAsync(f => f.Count == 1);
+        time.Advance(PacingKissModem.DefaultPacingTimeout);
+        await log.WaitForAsync(e => e.Id == 5111);
 
-        (await refused.Task.WaitAsync(TimeSpan.FromSeconds(30))).Should().Contain("no callsign");
-        await Task.Delay(SettleWindow);
-        connection.Frames.Should().BeEmpty();
+        log.Entries.Should().ContainSingle(e => e.Id == 5111 && e.Level == LogLevel.Debug);
+        log.Entries.Should().NotContain(e => e.Level >= LogLevel.Warning);
+    }
+
+    [Fact]
+    public async Task A_completion_send_whose_echo_never_comes_ends_in_a_timeout_exception()
+    {
+        var time = new FakeTimeProvider();
+        await using var tnc = new LoopbackTnc();
+        await using var transport = await OpenViaFactoryAsync(tnc, ackMode: true, t1FromTxComplete: false, time);
+        Connection connection = await tnc.ConnectionAsync(0);
+
+        Task<TxCompletion> send = ((ITxCompletionTransport)transport).SendAwaitingCompletionAsync(UiFrame());
+        await connection.WaitForAsync(f => f.Count == 1);
+        time.Advance(KissModemPort.PacedAckTimeout);
+
+        await send.Invoking(t => t).Should().ThrowAsync<TimeoutException>();
+    }
+
+    [Fact]
+    public async Task A_completion_send_in_flight_when_the_link_drops_ends_in_an_object_disposed_exception()
+    {
+        await using var tnc = new LoopbackTnc();
+        await using var transport = await OpenViaFactoryAsync(tnc, ackMode: true, t1FromTxComplete: false);
+        Connection connection = await tnc.ConnectionAsync(0);
+
+        Task<TxCompletion> send = ((ITxCompletionTransport)transport).SendAwaitingCompletionAsync(UiFrame());
+        await connection.WaitForAsync(f => f.Count == 1);
+        connection.Close();
+
+        await send.Invoking(t => t).Should().ThrowAsync<ObjectDisposedException>();
+    }
+
+    [Fact]
+    public async Task A_listener_straight_on_a_port_stops_when_the_drivers_stream_ends()
+    {
+        // With no re-dial wrapper above it (a local line), a clean end would leave the listener running and the port up but deaf.
+        var time = new FakeTimeProvider();
+        var driver = new EndableDriver();
+        await using KissModemPort port = await KissModemPort.OpenAsync(driver, "M0AAA", ackMode: false, t1FromTxComplete: false, time);
+        await using var listener = new Ax25Listener(port, new Ax25ListenerOptions { MyCall = new Packet.Core.Callsign("M0AAA", 1) }, time);
+        await listener.StartAsync();
+        listener.IsRunning.Should().BeTrue();
+
+        driver.End();
+
+        await Wait.ForAsync(() => !listener.IsRunning, "the listener stops when the link closes");
+    }
+
+    [Fact]
+    public async Task A_port_that_is_disposed_ends_its_stream_without_a_fault()
+    {
+        var driver = new EndableDriver();
+        KissModemPort port = await KissModemPort.OpenAsync(driver, "M0AAA", ackMode: false, t1FromTxComplete: false, TimeProvider.System);
+        Task read = Task.Run(async () =>
+        {
+            await foreach (Ax25InboundFrame unused in port.ReceiveAsync())
+            {
+            }
+        });
+
+        await Wait.ForAsync(() => port.Transport.Idle, "the stream is being read");
+
+        await port.DisposeAsync();
+
+        await read.WaitAsync(TimeSpan.FromSeconds(30));
     }
 
     [Fact]
@@ -207,6 +307,80 @@ public sealed class KissModemPortTests
         await connection.WriteAsync(KissEncoder.Encode(0, KissCommand.AckMode, connection.Frames[0].Payload.AsSpan(0, 2)));
         await connection.WaitForAsync(f => f.Count == 2);
         connection.Frames.Select(f => f.Payload[^1]).Should().Equal((byte)0x11, (byte)0x22);
+    }
+
+    private sealed class EndableDriver : IAx25Transport
+    {
+        private readonly TaskCompletionSource ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void End() => ended.TrySetResult();
+
+        public Task SendAsync(ReadOnlyMemory<byte> ax25, CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+        public async IAsyncEnumerable<Ax25InboundFrame> ReceiveAsync([EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            await ended.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            yield break;
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            ended.TrySetResult();
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class CapturingLogger : ILogger
+    {
+        private readonly object gate = new();
+        private readonly List<(LogLevel Level, int Id, string Text)> entries = [];
+        private TaskCompletionSource changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public IReadOnlyList<(LogLevel Level, int Id, string Text)> Entries
+        {
+            get
+            {
+                lock (gate)
+                {
+                    return [.. entries];
+                }
+            }
+        }
+
+        public async Task WaitForAsync(Func<(LogLevel Level, int Id, string Text), bool> match)
+        {
+            while (true)
+            {
+                Task signal;
+                lock (gate)
+                {
+                    if (entries.Any(match))
+                    {
+                        return;
+                    }
+
+                    signal = changed.Task;
+                }
+
+                await signal.WaitAsync(TimeSpan.FromSeconds(30));
+            }
+        }
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            lock (gate)
+            {
+                entries.Add((logLevel, eventId.Id, formatter(state, exception)));
+                TaskCompletionSource old = changed;
+                changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                old.TrySetResult();
+            }
+        }
     }
 
     private sealed class PlainDriver : IAx25Transport

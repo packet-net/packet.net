@@ -72,4 +72,42 @@ public sealed class KissTcpPortRedialTests
         await running.Transport.SendAsync(UiFrame());
         await second.WaitForAsync(f => f.Any(x => x.Payload.AsSpan().SequenceEqual(UiFrame())));
     }
+
+    private static bool EndsWith(byte[] payload, byte[] tail)
+        => payload.Length >= tail.Length && payload.AsSpan(payload.Length - tail.Length).SequenceEqual(tail);
+
+    [Fact]
+    public async Task An_ackmode_frame_in_flight_when_the_tnc_drops_is_resent_on_the_new_link()
+    {
+        await using var tnc = new LoopbackTnc();
+        var config = new TestConfigProvider(new NodeConfig
+        {
+            Identity = new Identity { Callsign = "NODE-1" },
+            Ports =
+            [
+                new PortConfig
+                {
+                    Id = PortId,
+                    Enabled = true,
+                    Transport = new KissTcpTransport { Host = "127.0.0.1", Port = tnc.Port },
+                    Kiss = new KissParams { AckMode = true },
+                },
+            ],
+        });
+        await using var supervisor = new PortSupervisor(
+            config, TransportFactory.Instance, TimeProvider.System, NullLoggerFactory.Instance,
+            stateDirectory: TestPaths.NewDirectory("kiss-ack-retry-state"));
+        await supervisor.StartAsync();
+        Connection first = await tnc.ConnectionAsync(0);
+        await Wait.ForAsync(() => supervisor.RunningPortIds.Count == 1, "the kiss-tcp port is up");
+        RunningPort running = supervisor.GetPort(PortId)!;
+
+        // The frame is on the first link and its echo has not come (the TNC says nothing); then the TNC drops (#664).
+        await running.Transport.SendAsync(UiFrame());
+        await first.WaitForAsync(f => f.Any(x => EndsWith(x.Payload, UiFrame())));
+        first.Close();
+
+        Connection second = await tnc.ConnectionAsync(1);
+        await second.WaitForAsync(f => f.Any(x => EndsWith(x.Payload, UiFrame())));
+    }
 }

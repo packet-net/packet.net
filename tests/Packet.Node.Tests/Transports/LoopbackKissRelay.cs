@@ -14,6 +14,7 @@ internal sealed class LoopbackKissRelay : IAsyncDisposable
     private readonly List<Written> written = [];
     private readonly List<(int Side, byte[] Bytes)> heldEchoes = [];
     private readonly LoopbackTnc[] tncs = [new LoopbackTnc(), new LoopbackTnc()];
+    private readonly int[] delivered = new int[2];
     private TaskCompletionSource changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public LoopbackKissRelay(FakeTimeProvider time, bool echoAckMode = true)
@@ -55,6 +56,24 @@ internal sealed class LoopbackKissRelay : IAsyncDisposable
         }
 
         return counts;
+    }
+
+    /// <summary>How many data frames have been delivered to a side's client so far.</summary>
+    public int DeliveredTo(int side)
+    {
+        lock (gate)
+        {
+            return delivered[side];
+        }
+    }
+
+    /// <summary>A task that completes at the next frame recorded or delivered. Take it before looking at the state it signals.</summary>
+    public Task NextChange()
+    {
+        lock (gate)
+        {
+            return changed.Task;
+        }
     }
 
     public IReadOnlyList<Written> WrittenBy(int side)
@@ -138,6 +157,13 @@ internal sealed class LoopbackKissRelay : IAsyncDisposable
         if (!dropped)
         {
             await (await tncs[1 - side].ConnectionAsync(0)).WriteAsync(KissEncoder.Encode(0, KissCommand.Data, ax25));
+            lock (gate)
+            {
+                delivered[1 - side]++;
+                TaskCompletionSource old = changed;
+                changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                old.TrySetResult();
+            }
         }
     }
 
