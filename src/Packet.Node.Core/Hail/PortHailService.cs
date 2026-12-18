@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Packet.Kiss.NinoTnc;
 using Packet.Node.Core.Api;
 using Packet.Node.Core.Configuration;
 using Packet.Node.Core.Hosting;
@@ -261,17 +262,18 @@ public sealed partial class PortHailService : BackgroundService
         }
 
         // Desired resident responders: radio-attached, hail-responder-enabled, NinoTNC + Tait ports.
-        var desired = new Dictionary<string, (RunningPort Running, PortRadioConfig Radio)>(StringComparer.Ordinal);
+        var desired = new Dictionary<string, (RunningPort Running, PortRadioConfig Radio, NinoTncSerialPort Tnc)>(StringComparer.Ordinal);
         foreach (string portId in supervisor.RunningPortIds)
         {
             var running = supervisor.GetPort(portId);
             // The port's config baseline lives on the supervisor's port owner, not on the
             // RunningPort - there is exactly one answer to "what is this port running on" (#722).
             var radioConfig = supervisor.GetPortConfig(portId)?.Radio;
-            if (running is not null && RadioControls.LiveTait(running.Radio) is not null && running.NinoTnc is not null &&
+            var tnc = running?.NinoTnc;
+            if (running is not null && RadioControls.LiveTait(running.Radio) is not null && tnc is not null &&
                 radioConfig is { HailResponder: true, HailResponderPeer.Length: TaitSdmSideChannel.IdentityLength })
             {
-                desired[portId] = (running, radioConfig);
+                desired[portId] = (running, radioConfig, tnc);
             }
         }
 
@@ -284,7 +286,8 @@ public sealed partial class PortHailService : BackgroundService
         {
             bool stillWanted = desired.TryGetValue(portId, out var wanted)
                 && string.Equals(wanted.Radio.HailResponderPeer, resident.Peer, StringComparison.Ordinal)
-                && ReferenceEquals(RadioControls.LiveTait(wanted.Running.Radio), resident.Radio);
+                && ReferenceEquals(RadioControls.LiveTait(wanted.Running.Radio), resident.Radio)
+                && ReferenceEquals(wanted.Tnc, resident.Tnc);
             if (!stillWanted)
             {
                 await StopResidentAsync(portId, force: false).ConfigureAwait(false);
@@ -308,16 +311,16 @@ public sealed partial class PortHailService : BackgroundService
             {
                 continue;
             }
-            if (RadioControls.LiveTait(wanted.Running.Radio) is { } tait && wanted.Running.NinoTnc is not null)
+            if (RadioControls.LiveTait(wanted.Running.Radio) is { } tait)
             {
-                await StartResidentAsync(portId, wanted.Radio.HailResponderPeer, tait, wanted.Running.NinoTnc, cancellationToken)
+                await StartResidentAsync(portId, wanted.Radio.HailResponderPeer, tait, wanted.Tnc, cancellationToken)
                     .ConfigureAwait(false);
             }
         }
     }
 
     private async Task StartResidentAsync(
-        string portId, string peer, TaitCcdiRadio tait, Kiss.NinoTnc.NinoTncSerialPort tnc, CancellationToken cancellationToken)
+        string portId, string peer, TaitCcdiRadio tait, NinoTncSerialPort tnc, CancellationToken cancellationToken)
     {
         var gate = portLocks.GetOrAdd(portId, _ => new SemaphoreSlim(1, 1));
         if (!await gate.WaitAsync(0, cancellationToken).ConfigureAwait(false))
@@ -352,7 +355,7 @@ public sealed partial class PortHailService : BackgroundService
             };
             var cts = new CancellationTokenSource();
             var task = responder.RunAsync(cts.Token);
-            residents[portId] = new ResidentResponder(peer, tait, link, cts, task);
+            residents[portId] = new ResidentResponder(peer, tait, tnc, link, cts, task);
             ClearResidentFailure(portId);
             LogResidentArmed(portId, peer);
         }
@@ -499,7 +502,7 @@ public sealed partial class PortHailService : BackgroundService
 
     /// <summary>One armed resident responder: its shared link + running loop.</summary>
     private sealed class ResidentResponder(
-        string peer, TaitCcdiRadio radio, FanOutTuningLink link, CancellationTokenSource cts, Task task)
+        string peer, TaitCcdiRadio radio, NinoTncSerialPort tnc, FanOutTuningLink link, CancellationTokenSource cts, Task task)
         : IAsyncDisposable
     {
         public string Peer { get; } = peer;
@@ -507,6 +510,10 @@ public sealed partial class PortHailService : BackgroundService
         /// <summary>The radio handle this responder is bound to - compared on reconcile so a port
         /// restart (which reopens the radio) rebuilds the responder against the fresh handle.</summary>
         public TaitCcdiRadio Radio { get; } = radio;
+
+        /// <summary>The NinoTNC driver this responder reads status from - compared on reconcile so a
+        /// re-dial (which swaps in a new driver) rebuilds the responder against the live one.</summary>
+        public NinoTncSerialPort Tnc { get; } = tnc;
 
         public FanOutTuningLink Link { get; } = link;
 

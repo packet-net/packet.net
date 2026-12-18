@@ -89,7 +89,7 @@ internal sealed class ScriptedNinoTnc : ISerialPortIo
         }
     }
 
-    public void ReleaseEchoes()
+    public int ReleaseEchoes()
     {
         byte[][] held;
         lock (gate)
@@ -102,6 +102,8 @@ internal sealed class ScriptedNinoTnc : ISerialPortIo
         {
             reads.Add(echo);
         }
+
+        return held.Length;
     }
 
     public void InjectData(byte[] ax25) => reads.Add(KissEncoder.Encode(0, KissCommand.Data, ax25));

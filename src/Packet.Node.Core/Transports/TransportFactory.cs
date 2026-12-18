@@ -166,8 +166,9 @@ public sealed class TransportFactory : ITransportFactory
                     // Default options carry the GETVER keep-alive poll (#580): an RF-quiet channel
                     // generates no bytes, and without the poll the pipe's 5-min read-idle liveness
                     // budget would tear a healthy port down every 5 minutes all night.
+                    var time = timeProvider ?? TimeProvider.System;
                     var tnc = await NinoTncSerialPort.OpenTcp(
-                        binding.Host, binding.TcpPort, timeProvider,
+                        binding.Host, binding.TcpPort, time,
                         options: null, cancellationToken).ConfigureAwait(false);
                     try
                     {
@@ -178,7 +179,19 @@ public sealed class TransportFactory : ITransportFactory
                         await tnc.DisposeAsync().ConfigureAwait(false);
                         throw;
                     }
-                    return tnc;
+
+                    // Put the KISS modem host interface over the driver only after the mode has been
+                    // set and verified: on a head-end re-dial the factory runs again and sets the mode
+                    // again before any data frame. The shim needs the node callsign to send and uses
+                    // the same ACKMODE rule as kiss-tcp.
+                    return await KissModemPort.OpenAsync(
+                        tnc,
+                        context?.Callsign,
+                        context?.AckMode ?? false,
+                        context?.T1FromTxComplete ?? false,
+                        time,
+                        loggerFactory?.CreateLogger<KissModemPort>(),
+                        nt.DescribeEndpoint()).ConfigureAwait(false);
                 }
 
             case KissTcpTransport k:

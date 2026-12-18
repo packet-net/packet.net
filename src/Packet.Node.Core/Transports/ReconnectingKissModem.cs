@@ -225,6 +225,10 @@ internal sealed partial class ReconnectingKissModem
     /// drop is detected (event 5101) until a fresh inner is live (event 5102).</remarks>
     public bool IsReconnecting => reconnecting || inner is KissModemPort { IsClosed: true };
 
+    /// <summary>The live inner transport, swapped on every re-dial. Consumers that read a driver underneath it
+    /// (the NinoTNC tools and the RSSI bit-rate provider) must resolve through this each time, not capture it once.</summary>
+    internal IAx25Transport CurrentInner => inner;
+
     /// <inheritdoc/>
     public async Task SendAsync(ReadOnlyMemory<byte> ax25, CancellationToken cancellationToken = default)
     {

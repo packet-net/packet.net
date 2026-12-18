@@ -115,15 +115,28 @@ public sealed class RunningPort : IAsyncDisposable
     /// </summary>
     public IAx25Transport ModemTransport => InnerTransport ?? Transport;
 
+    private Func<NinoTncSerialPort?>? ninoTncSource;
+
     /// <summary>
-    /// The NinoTNC serial port underneath the modem chain, captured before any pacing /
-    /// reconnect decorator hides it - or <c>null</c> when this port's modem is not a NinoTNC
-    /// (a serial-KISS / kiss-tcp / AXUDP modem exposes no NinoTNC diagnostics). The capability
-    /// doctor (<c>GET /api/v1/ports/{id}/doctor</c>) issues GETVER/GETALL/GETRSSI against it -
-    /// and, on an explicit interrupt, the transmitting probes. <b>Not owned here</b>: the modem
-    /// chain (<see cref="ModemTransport"/>) owns and disposes it.
+    /// The live NinoTNC serial port underneath the modem chain, read through the reconnect wrapper when one
+    /// is present - or <c>null</c> when this port's modem is not a NinoTNC (a serial-KISS / kiss-tcp / AXUDP
+    /// modem exposes no NinoTNC diagnostics). The capability doctor (<c>GET /api/v1/ports/{id}/doctor</c>)
+    /// issues GETVER/GETALL/GETRSSI against it, and the RSSI wrapper and hail service consult it - and, on
+    /// an explicit interrupt, the transmitting probes. <b>Not owned here</b>: the modem chain
+    /// (<see cref="ModemTransport"/>) owns and disposes each driver it swaps in.
     /// </summary>
-    public NinoTncSerialPort? NinoTnc { get; init; }
+    public NinoTncSerialPort? NinoTnc
+    {
+        get => ninoTncSource?.Invoke();
+        init => ninoTncSource = value is null ? null : () => value;
+    }
+
+    /// <summary>The live-driver source for <see cref="NinoTnc"/>; used by the supervisor for a port behind the reconnect wrapper.</summary>
+    internal Func<NinoTncSerialPort?>? NinoTncSource
+    {
+        get => ninoTncSource;
+        init => ninoTncSource = value;
+    }
 
     /// <summary>
     /// The reconnect decorator's live link state (<c>IsReconnecting</c>) when this port's transport

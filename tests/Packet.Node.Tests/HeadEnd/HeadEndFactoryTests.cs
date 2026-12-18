@@ -89,8 +89,9 @@ public sealed class HeadEndFactoryTests
         var created = await TransportFactory.Instance.CreateAsync(transport, timeProvider: null, resolver);
         await using (created)
         {
-            created.Should().BeOfType<NinoTncSerialPort>("nino-tnc-tcp is the full-control NinoTNC path, not a bare KISS pipe");
-            ((NinoTncSerialPort)created).CurrentMode.Should().Be((byte)6, "the configured mode is verified applied at bring-up");
+            var port = created.Should().BeAssignableTo<KissModemPort>().Subject;
+            port.Driver.Should().BeOfType<NinoTncSerialPort>("nino-tnc-tcp is the full-control NinoTNC path, not a bare KISS pipe");
+            ((NinoTncSerialPort)port.Driver).CurrentMode.Should().Be((byte)6, "the configured mode is verified applied at bring-up");
             _ = await pipe.Accepted.WaitAsync(Timeout);
         }
         await responder;
