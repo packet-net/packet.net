@@ -2,7 +2,6 @@ using Microsoft.Extensions.Logging;
 using M0LTE.OfdmFm;
 using M0LTE.Radio.Audio;
 using Packet.Ax25.ModemHost;
-using Packet.Ax25.OfdmFm;
 using Packet.Ax25.Transport;
 using Packet.Node.Core.Configuration;
 using Packet.SoundModem.Channel;

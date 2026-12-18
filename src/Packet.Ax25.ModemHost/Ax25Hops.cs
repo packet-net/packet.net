@@ -79,7 +79,7 @@ public static class Ax25Hops
     /// <summary>
     /// A short plain description of a frame for a log line: <c>I N(S)=3</c>, <c>RR N(R)=5</c>, <c>RNR</c> and <c>REJ</c> likewise, otherwise <c>other</c> and the frame type, or just <c>other</c> when it does not parse.
     /// An I or S frame's control field is one octet under modulo 8 and two under modulo 128 and the octets do not say which, so the link's width is passed in: null means not known, and the line then shows the two octets after
-    /// the addresses in hex instead of a sequence number (<c>RR control 61 00 (modulo unknown)</c>).
+    /// the addresses in hex instead of a sequence number (<c>RR control 6100 (modulo unknown)</c>).
     /// </summary>
     public static string Describe(ReadOnlySpan<byte> frame, bool? extended)
     {
