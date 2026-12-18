@@ -1,7 +1,9 @@
 using AwesomeAssertions;
 using Microsoft.Extensions.Time.Testing;
+using Packet.Ax25.Sdl;
 using Packet.Ax25.Session;
 using Packet.Core;
+using SdlEvent = Packet.Ax25.Sdl.Ax25Event;
 
 namespace Packet.Ax25.Tests.Session;
 
@@ -143,8 +145,28 @@ public class Ax25ListenerBurstFinishedTests
     public async Task The_signal_after_T2_has_already_acknowledged_sends_nothing_more()
     {
         await using var rig = await Rig.Connect();
-        rig.Modem.Inject(Rig.IFrame(PeerCall, 0));
-        await ListenerTestSupport.WaitFor(() => rig.Session.Context.VR == 1, Budget);
+
+        // Wait for the transition to commit, not for V(r) alone: V(r) moves inside the action
+        // chain, before the LM-SEIZE action arms T2, so advancing then can miss the timer.
+        var received = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        EventHandler<TransitionSpec> handler = (_, t) =>
+        {
+            if (t.On == SdlEvent.IReceived)
+            {
+                received.TrySetResult();
+            }
+        };
+        rig.Session.TransitionFired += handler;
+        try
+        {
+            rig.Modem.Inject(Rig.IFrame(PeerCall, 0));
+            await received.Task.WaitAsync(Budget);
+        }
+        finally
+        {
+            rig.Session.TransitionFired -= handler;
+        }
+        rig.Session.Context.VR.Should().Be(1);
 
         rig.Time.Advance(T2 + TimeSpan.FromMilliseconds(1));
         rig.Sent.Should().Be(2, "the backstop: with no signal, T2 acknowledges as before");
