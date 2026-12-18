@@ -40,6 +40,12 @@ public sealed partial class ModemAx25Transport
             remove => Transport.BurstFinished -= value;
         }
 
+        public event Action<LinkBurstNotDecoded>? BurstNotDecoded
+        {
+            add => Transport.BurstNotDecoded += value;
+            remove => Transport.BurstNotDecoded -= value;
+        }
+
         public event Action<LinkAdvice>? AdviceChanged
         {
             add => Transport.AdviceChanged += value;

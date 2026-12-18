@@ -39,6 +39,18 @@ public interface ILinkAdvisor
 
     /// <summary>The latest advice for <paramref name="peer"/> (<c>CALL-SSID</c> text), or <c>null</c> when none is known.</summary>
     LinkAdvice? AdviceFor(string peer);
+
+    /// <summary>
+    /// Raised when the modem says a burst this station sent was heard by the far end and its payload failed to decode, and the burst carried I frames of one link (see <see cref="LinkBurstNotDecoded"/>). The
+    /// transport has already judged what it can: the tags are its own, it is not a repeat or a report older than one already passed on. The consumer judges the rest against its link state and sets
+    /// <see cref="LinkBurstNotDecoded.Outcome"/>. Raised on the thread that enumerates <c>ReceiveAsync</c>, between frames and after every frame already handed up has been through the consumer, so a handler may send.
+    /// A transport that never states the report never raises it; the default does nothing.
+    /// </summary>
+    event Action<LinkBurstNotDecoded>? BurstNotDecoded
+    {
+        add { }
+        remove { }
+    }
 }
 
 /// <summary>
@@ -48,6 +60,31 @@ public interface ILinkAdvisor
 /// <param name="From">The sender, as <c>CALL-SSID</c> text, when known.</param>
 /// <param name="Decoded">False when the burst failed to decode.</param>
 public readonly record struct LinkBurstFinished(string? From, bool Decoded);
+
+/// <summary>
+/// A burst this station sent was heard and not decoded by the far end, and it carried I frames of the link <see cref="Local"/> to <see cref="Remote"/>. A hint: the report has no sequence number and the modem
+/// resends nothing.
+/// </summary>
+public sealed class LinkBurstNotDecoded(string local, string remote, bool extended, IReadOnlyList<int> sendNumbers)
+{
+    /// <summary>This station on the link, as <c>CALL-SSID</c> text.</summary>
+    public string Local { get; } = local;
+
+    /// <summary>The far station on the link, as <c>CALL-SSID</c> text.</summary>
+    public string Remote { get; } = remote;
+
+    /// <summary>True when the link's control fields are modulo 128.</summary>
+    public bool Extended { get; } = extended;
+
+    /// <summary>The N(S) of each I frame in the burst, in the order sent.</summary>
+    public IReadOnlyList<int> SendNumbers { get; } = sendNumbers;
+
+    /// <summary>Set by the consumer to true when it acted on the report (not when it only logged it).</summary>
+    public bool Acted { get; set; }
+
+    /// <summary>Set by the consumer: what it did, for the log (<c>T1 expired early</c>, or <c>log only: ...</c> with the reason). Null when nothing handled it.</summary>
+    public string? Outcome { get; set; }
+}
 
 /// <summary>What the transport currently knows about the path to one peer.</summary>
 /// <param name="Peer">The peer, as <c>CALL-SSID</c> text.</param>

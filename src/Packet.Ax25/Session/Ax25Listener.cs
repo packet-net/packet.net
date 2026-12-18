@@ -520,6 +520,7 @@ public sealed partial class Ax25Listener : IAsyncDisposable
             LogLinkAdvisor(portName);
             advisor.BusyChanged += OnAdvisorBusyChanged;
             advisor.BurstFinished += OnAdvisorBurstFinished;
+            advisor.BurstNotDecoded += OnAdvisorBurstNotDecoded;
         }
         // The native medium-access gate, from the parity-tracked listener option.
         // No source ⇒ always-clear ⇒ no deferral.
@@ -1354,6 +1355,7 @@ public sealed partial class Ax25Listener : IAsyncDisposable
             {
                 advisor.BusyChanged -= OnAdvisorBusyChanged;
                 advisor.BurstFinished -= OnAdvisorBurstFinished;
+                advisor.BurstNotDecoded -= OnAdvisorBurstNotDecoded;
             }
             lifecycleCts.Dispose();
             lock (cacheGate)
@@ -1409,6 +1411,55 @@ public sealed partial class Ax25Listener : IAsyncDisposable
             LogAckOnBurstFinished(portName, cached.Session.Context.Local.ToString(), cached.Session.Context.Remote.ToString());
             cached.Session.PostEvent(new LmSeizeConfirm());
         }
+    }
+
+    // The far end heard a burst of I frames we sent and could not decode it (on the pump thread, between frames). The frames are lost and the stack would only find out when T1 runs out, so run T1 out now: the
+    // session's own T1-expiry transition does the rest (poll, or retransmit, per the tables). Only when the link is waiting on exactly that: a session exists, its control-field width is the one the frames were
+    // sent under, the session is Connected (the first loss since progress; not TimerRecovery, whose retries already count against N2), T1 is running, and at least one of the burst's N(S) is still unacknowledged (from V(A) up to, not including, V(S)). Anything else is logged and left to T1.
+    private void OnAdvisorBurstNotDecoded(LinkBurstNotDecoded notice)
+    {
+        string outcome;
+        if (!Callsign.TryParse(notice.Local, out var local) || !Callsign.TryParse(notice.Remote, out var remote)
+            || !sessions.TryGetValue(new SessionKey(local, remote), out var cached))
+        {
+            outcome = "log only: no session on the link";
+        }
+        else
+        {
+            var ctx = cached.Session.Context;
+            int modulus = ctx.Modulus;
+            if (notice.Extended != ctx.IsExtended)
+            {
+                outcome = "log only: link width differs from the session's";
+            }
+            else if (cached.Session.CurrentState != "Connected")
+            {
+                // Only the first loss since progress is brought forward. In TimerRecovery the retry count is already running, and acting there would spend N2 several times faster than T1 does, so a long fade would
+                // end the link sooner than it does today. Awaiting-connection and release states have T1 driving a SABM or DISC retry, which a data-burst report says nothing about.
+                outcome = cached.Session.CurrentState == "TimerRecovery"
+                    ? "log only: already recovering"
+                    : $"log only: not connected ({cached.Session.CurrentState})";
+            }
+            else if (!cached.Scheduler.IsRunning(Ax25TimerNames.T1))
+            {
+                outcome = "log only: T1 not running";
+            }
+            else if (!notice.SendNumbers.Any(ns => ns >= 0 && ns < modulus && (ns - ctx.VA + modulus) % modulus < (ctx.VS - ctx.VA + modulus) % modulus))
+            {
+                outcome = "log only: frames already acknowledged";
+            }
+            else if (cached.Scheduler.ExpireNow(Ax25TimerNames.T1))
+            {
+                notice.Acted = true;
+                outcome = "T1 expired early";
+            }
+            else
+            {
+                outcome = "log only: T1 could not be run out";
+            }
+        }
+
+        notice.Outcome = outcome;
     }
 
     // TX-complete→T1: latched true on the first NotSupportedException from

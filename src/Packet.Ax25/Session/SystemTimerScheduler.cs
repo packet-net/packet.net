@@ -105,6 +105,23 @@ public sealed class SystemTimerScheduler : ITimerScheduler, IDisposable
     }
 
     /// <inheritdoc/>
+    public bool ExpireNow(string name)
+    {
+        Action onExpiry;
+        lock (gate)
+        {
+            if (!timers.Remove(name, out var entry))
+            {
+                return false;
+            }
+            entry.Timer?.Dispose();
+            onExpiry = entry.OnExpiry;
+        }
+        onExpiry();
+        return true;
+    }
+
+    /// <inheritdoc/>
     public TimeSpan TimeRemaining(string name)
     {
         lock (gate)

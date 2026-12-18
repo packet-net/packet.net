@@ -65,6 +65,8 @@ public sealed partial class ModemAx25Transport : ITxCompletionTransport, ILinkAd
     private readonly HashSet<long> _reportedTags = [];
     private readonly Queue<long> _reportedOrder = [];
     private readonly Queue<PendingClose> _closes = [];
+    private readonly Queue<PendingNotice> _notices = [];
+    private readonly Dictionary<string, long> _actedThrough = [];
     private readonly Dictionary<uint, LinkAdvice> _advice = [];
     private readonly ITimer _bound;
     private bool _channelBusy;
@@ -255,7 +257,7 @@ public sealed partial class ModemAx25Transport : ITxCompletionTransport, ILinkAd
         {
             lock (_gate)
             {
-                return _started && _parked && _queue.Count == 0 && _closes.Count == 0
+                return _started && _parked && _queue.Count == 0 && _closes.Count == 0 && _notices.Count == 0
                     && _heardByHost == _consumed
                     && _reportedByModem == _completed;
             }
@@ -282,10 +284,20 @@ public sealed partial class ModemAx25Transport : ITxCompletionTransport, ILinkAd
 
     /// <summary>
     /// Raised, with a plain line, when the modem says a burst this station sent was heard and not decoded (only a modem that states <c>BurstNotDecoded</c>): the link, and what the burst carried
-    /// (<c>I N(S)=3</c>, <c>RR N(R)=5</c>, <c>other UA</c>) or <c>unknown tags</c> when the transport no longer knows them; a report for tags already reported ends <c>(repeat report)</c>. Nothing is resent, polled or timed differently.
+    /// (<c>I N(S)=3</c>, <c>RR N(R)=5</c>, <c>other UA</c>) or <c>unknown tags</c> when the transport no longer knows them; a report for tags already reported ends <c>(repeat report)</c>. What was done about it is said by <see cref="BurstNotDecodedActed"/>.
     /// Raised on the modem's thread inside its lock: return promptly.
     /// </summary>
     public event Action<string>? BurstNotDecodedReported;
+
+    /// <summary>
+    /// Raised, with a plain line, once for each <see cref="BurstNotDecodedReported"/> report, saying what was done about it: <c>T1 expired early</c>, or <c>log only: </c> and the reason (unknown tags, a repeat report,
+    /// no I frame in the burst, a link width not known, a report older than one already acted on, or whatever the stack said). Raised on the modem's thread inside its lock when the transport itself decides nothing is to
+    /// be done, otherwise on the stack's thread after the stack has judged it.
+    /// </summary>
+    public event Action<string>? BurstNotDecodedActed;
+
+    /// <inheritdoc />
+    public event Action<LinkBurstNotDecoded>? BurstNotDecoded;
 
     /// <summary>For a failing test: the counts <see cref="AtRest"/> reads.</summary>
     public string Describe()
@@ -350,6 +362,9 @@ public sealed partial class ModemAx25Transport : ITxCompletionTransport, ILinkAd
         {
             Ax25InboundFrame frame = default;
             PendingClose close = default;
+            PendingNotice notice = default;
+            bool noticing = false;
+            long actedThrough = 0;
             bool closing = false;
             bool ended = false;
             TaskCompletionSource? wait = null;
@@ -372,6 +387,14 @@ public sealed partial class ModemAx25Transport : ITxCompletionTransport, ILinkAd
                 {
                     frame = _queue.Dequeue();
                     _parked = false;
+                }
+                else if (_notices.Count > 0)
+                {
+                    // Last in line: every frame the modem handed up, an acknowledgement among them, has been through the stack, so what the report is about is judged against the link as it now is.
+                    notice = _notices.Dequeue();
+                    noticing = true;
+                    _parked = false;
+                    _actedThrough.TryGetValue(notice.Key, out actedThrough);
                 }
                 else if (_closed)
                 {
@@ -397,6 +420,13 @@ public sealed partial class ModemAx25Transport : ITxCompletionTransport, ILinkAd
                 SyncBound();
                 RaiseBusyIfChanged();
                 Raise(() => BurstFinished?.Invoke(new LinkBurstFinished(close.From, close.Decoded)));
+                Signal();
+                continue;
+            }
+
+            if (noticing)
+            {
+                PassOn(notice, actedThrough);
                 Signal();
                 continue;
             }
@@ -595,10 +625,13 @@ public sealed partial class ModemAx25Transport : ITxCompletionTransport, ILinkAd
 
     private void OnBurstNotDecoded(BurstNotDecodedEvent e)
     {
-        // Inside the modem's lock: read only this class's and the port's own state, and say the line. The report is a hint with no sequence number; nothing is done about it.
+        // Inside the modem's lock: read only this class's and the port's own state, and say the line. What the stack is to be told is queued for its own thread (see ReceiveAsync).
         var kinds = new List<string>();
+        var sent = new List<(long Tag, SentFrame Frame)>();
         int unknown = 0;
         bool repeat = e.Tags.Count > 0;
+        string? reason = null;
+        TaskCompletionSource? waiter = null;
         lock (_gate)
         {
             foreach (HostTag tag in e.Tags)
@@ -606,6 +639,10 @@ public sealed partial class ModemAx25Transport : ITxCompletionTransport, ILinkAd
                 if (_port.SentKind(tag.Value) is { } kind)
                 {
                     kinds.Add(kind);
+                    if (_port.SentFrameOf(tag.Value) is { } frame)
+                    {
+                        sent.Add((tag.Value, frame));
+                    }
                 }
                 else
                 {
@@ -622,6 +659,48 @@ public sealed partial class ModemAx25Transport : ITxCompletionTransport, ILinkAd
                     }
                 }
             }
+
+            if (kinds.Count == 0)
+            {
+                reason = e.Tags.Count == 0 ? "no tags" : "unknown tags";
+            }
+            else if (repeat)
+            {
+                reason = "repeat report";
+            }
+            else
+            {
+                // Only I frames are acted on: an RR or other supervisory frame we sent is usually a reply nobody is waiting for, and a poll that was answered before this report came cannot be told from one still waited on.
+                reason = "no I frame in the burst";
+                bool queued = false;
+                foreach (var link in sent.Where(s => s.Frame.IsI).GroupBy(s => (s.Frame.Local, s.Frame.Remote)))
+                {
+                    if (link.Any(s => s.Frame.SendNumber is null || s.Frame.Extended is null))
+                    {
+                        reason = queued ? null : "link width not known";
+                        continue;
+                    }
+
+                    _notices.Enqueue(new PendingNotice(
+                        new LinkBurstNotDecoded(link.Key.Local, link.Key.Remote, link.First().Frame.Extended!.Value, [.. link.Select(s => s.Frame.SendNumber!.Value)]),
+                        $"{link.Key.Local}|{link.Key.Remote}",
+                        link.Max(s => s.Tag)));
+                    reason = null;
+                    queued = true;
+                }
+
+                if (queued)
+                {
+                    while (_notices.Count > ModemFramePort.SentMemory)
+                    {
+                        _notices.Dequeue();
+                    }
+
+                    waiter = _waiter;
+                    _waiter = null;
+                    _parked = false;
+                }
+            }
         }
 
         string to = e.Address.IsEveryone ? "everyone" : System.Text.Encoding.ASCII.GetString(e.Address.Bytes);
@@ -633,6 +712,38 @@ public sealed partial class ModemAx25Transport : ITxCompletionTransport, ILinkAd
             _ => $"{string.Join(", ", kinds)}, {unknown} unknown",
         };
         Raise(() => BurstNotDecodedReported?.Invoke($"burst to {to} not decoded: {what}{(repeat ? " (repeat report)" : string.Empty)}"));
+        if (reason is not null)
+        {
+            Raise(() => BurstNotDecodedActed?.Invoke($"burst to {to} not decoded: log only: {reason}"));
+        }
+
+        waiter?.TrySetResult();
+        Signal();
+    }
+
+    // On the stack's thread, between frames. A report whose frames were all sent before the last one acted on is covered by what the stack then resent, so only a burst sent since can ask for more.
+    private void PassOn(PendingNotice pending, long actedThrough)
+    {
+        LinkBurstNotDecoded notice = pending.Notice;
+        if (pending.MaxTag <= actedThrough)
+        {
+            notice.Outcome = "log only: report older than one already acted on";
+        }
+        else
+        {
+            long sentThrough = _port.LastTag;
+            Raise(() => BurstNotDecoded?.Invoke(notice));
+            notice.Outcome ??= "log only: nothing on the stack acts on it";
+            if (notice.Acted)
+            {
+                lock (_gate)
+                {
+                    _actedThrough[pending.Key] = sentThrough;
+                }
+            }
+        }
+
+        Raise(() => BurstNotDecodedActed?.Invoke($"burst to {notice.Remote} not decoded: {notice.Outcome}"));
     }
 
     private void OnBound()
@@ -736,6 +847,8 @@ public sealed partial class ModemAx25Transport : ITxCompletionTransport, ILinkAd
             state.ReplyWaitUpperSeconds,
             path);
     }
+
+    private readonly record struct PendingNotice(LinkBurstNotDecoded Notice, string Key, long MaxTag);
 
     private readonly record struct PendingClose(long Target, string? From, bool Decoded);
 

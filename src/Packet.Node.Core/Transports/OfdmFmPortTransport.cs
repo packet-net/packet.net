@@ -206,6 +206,7 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
         _frames.Refused += OnRefused;
         _frames.Warning += OnBoundReleased;
         _frames.BurstNotDecodedReported += OnBurstNotDecoded;
+        _frames.BurstNotDecodedActed += OnBurstNotDecoded;
         _host.Trace += OnTrace;
     }
 
@@ -493,6 +494,13 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
     }
 
     /// <inheritdoc />
+    public event Action<LinkBurstNotDecoded>? BurstNotDecoded
+    {
+        add => _frames.BurstNotDecoded += value;
+        remove => _frames.BurstNotDecoded -= value;
+    }
+
+    /// <inheritdoc />
     public event Action<LinkAdvice>? AdviceChanged
     {
         add => _frames.AdviceChanged += value;
@@ -536,6 +544,7 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
         _frames.Refused -= OnRefused;
         _frames.Warning -= OnBoundReleased;
         _frames.BurstNotDecodedReported -= OnBurstNotDecoded;
+        _frames.BurstNotDecodedActed -= OnBurstNotDecoded;
         _host.Trace -= OnTrace;
         await _frames.DisposeAsync().ConfigureAwait(false);
         _port.Dispose();

@@ -144,6 +144,12 @@ public class InboundRadioTap : IAx25Transport, IInboundRadioSource, IAsyncDispos
             remove => Advisor.AdviceChanged -= value;
         }
 
+        public event Action<LinkBurstNotDecoded>? BurstNotDecoded
+        {
+            add => Advisor.BurstNotDecoded += value;
+            remove => Advisor.BurstNotDecoded -= value;
+        }
+
         public LinkAdvice? AdviceFor(string peer) => Advisor.AdviceFor(peer);
     }
 
@@ -179,6 +185,12 @@ public class InboundRadioTap : IAx25Transport, IInboundRadioSource, IAsyncDispos
         {
             add => Advisor.AdviceChanged += value;
             remove => Advisor.AdviceChanged -= value;
+        }
+
+        public event Action<LinkBurstNotDecoded>? BurstNotDecoded
+        {
+            add => Advisor.BurstNotDecoded += value;
+            remove => Advisor.BurstNotDecoded -= value;
         }
 
         public LinkAdvice? AdviceFor(string peer) => Advisor.AdviceFor(peer);
