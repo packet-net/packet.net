@@ -126,6 +126,80 @@ public sealed class LoopbackRawPipe : IDisposable
     });
 
     /// <summary>
+    /// Stand in for a Tait CCDI radio serving a whole port: answer set commands with a prompt and reject every
+    /// query straight away with a CCDI ERROR, so a background status poll neither sits in the command queue nor
+    /// leaves a quiet-time settle timer on the test clock. Runs until the socket closes.
+    /// </summary>
+    public Task RespondTaitCcdiAsync(StringBuilder? received = null) => Task.Run(async () =>
+    {
+        var socket = await Accepted.ConfigureAwait(false);
+        var buffer = new byte[256];
+        var line = new StringBuilder(64);
+        while (true)
+        {
+            int read;
+            try
+            {
+                read = await socket.ReceiveAsync(buffer.AsMemory()).ConfigureAwait(false);
+            }
+            catch
+            {
+                break;
+            }
+            if (read == 0)
+            {
+                break;
+            }
+            if (received is not null)
+            {
+                lock (received)
+                {
+                    received.Append(Encoding.Latin1.GetString(buffer, 0, read));
+                }
+            }
+            for (int i = 0; i < read; i++)
+            {
+                char c = (char)buffer[i];
+                if (c == '\r')
+                {
+                    string raw = line.ToString();
+                    line.Clear();
+                    byte[]? reply = ReplyToTaitCommand(raw);
+                    if (reply is null)
+                    {
+                        continue;
+                    }
+                    try
+                    {
+                        await socket.SendAsync(reply.AsMemory()).ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        return;
+                    }
+                }
+                else if (c != '\n')
+                {
+                    line.Append(c);
+                }
+            }
+        }
+    });
+
+    private static byte[]? ReplyToTaitCommand(string raw)
+    {
+        if (!CcdiFrame.TryParse(raw, out CcdiFrame frame))
+        {
+            return null;
+        }
+        if (frame.Ident == 'q')
+        {
+            return new CcdiFrame('e', "006").EncodeToBytes();
+        }
+        return "."u8.ToArray();
+    }
+
+    /// <summary>
     /// Push raw bytes from the head-end side onto the accepted socket (e.g. an unsolicited CCDI
     /// PROGRESS line, to prove DCD edges flow to a reconnected consumer).
     /// </summary>

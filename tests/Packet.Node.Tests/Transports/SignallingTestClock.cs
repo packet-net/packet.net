@@ -12,7 +12,9 @@ internal sealed class SignallingTestClock : TimeProvider
     private readonly FakeTimeProvider inner = new();
     private readonly object gate = new();
     private readonly Dictionary<TimeSpan, int> pending = [];
+    private readonly Dictionary<TimeSpan, int> createdCounts = [];
     private readonly Dictionary<TimeSpan, Queue<TaskCompletionSource>> waiters = [];
+    private readonly Dictionary<TimeSpan, List<CountWaiter>> countWaiters = [];
 
     public override DateTimeOffset GetUtcNow() => inner.GetUtcNow();
 
@@ -27,6 +29,7 @@ internal sealed class SignallingTestClock : TimeProvider
         ITimer timer = inner.CreateTimer(callback, state, dueTime, period);
         if (dueTime > TimeSpan.Zero)
         {
+            RecordCreation(dueTime);
             Signal(dueTime);
         }
 
@@ -34,6 +37,41 @@ internal sealed class SignallingTestClock : TimeProvider
     }
 
     public void Advance(TimeSpan delta) => inner.Advance(delta);
+
+    /// <summary>How many timers with <paramref name="dueTime"/> have been created so far.</summary>
+    public int CreatedCount(TimeSpan dueTime)
+    {
+        lock (gate)
+        {
+            return createdCounts.TryGetValue(dueTime, out int count) ? count : 0;
+        }
+    }
+
+    /// <summary>
+    /// Completes once at least <paramref name="count"/> timers with <paramref name="dueTime"/> have been created.
+    /// Unlike <see cref="WaitForTimerAsync"/> this ignores any pre-existing timer on the same cadence, so a caller
+    /// can take <see cref="CreatedCount"/> before an action and wait for the timer that action creates.
+    /// </summary>
+    public Task WaitForCreationCountAsync(TimeSpan dueTime, int count)
+    {
+        lock (gate)
+        {
+            if ((createdCounts.TryGetValue(dueTime, out int created) ? created : 0) >= count)
+            {
+                return Task.CompletedTask;
+            }
+
+            if (!countWaiters.TryGetValue(dueTime, out List<CountWaiter>? list))
+            {
+                list = [];
+                countWaiters[dueTime] = list;
+            }
+
+            var waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            list.Add(new CountWaiter(count, waiter));
+            return waiter.Task;
+        }
+    }
 
     /// <summary>Completes when a timer with <paramref name="dueTime"/> has been created (or at once if one was created before the call).</summary>
     public Task WaitForTimerAsync(TimeSpan dueTime)
@@ -58,6 +96,28 @@ internal sealed class SignallingTestClock : TimeProvider
         }
     }
 
+    private void RecordCreation(TimeSpan dueTime)
+    {
+        lock (gate)
+        {
+            int count = (createdCounts.TryGetValue(dueTime, out int existing) ? existing : 0) + 1;
+            createdCounts[dueTime] = count;
+            if (countWaiters.TryGetValue(dueTime, out List<CountWaiter>? list) && list.Count > 0)
+            {
+                list.RemoveAll(waiter =>
+                {
+                    if (waiter.Target > count)
+                    {
+                        return false;
+                    }
+
+                    waiter.Completion.TrySetResult();
+                    return true;
+                });
+            }
+        }
+    }
+
     private void Signal(TimeSpan dueTime)
     {
         lock (gate)
@@ -71,4 +131,6 @@ internal sealed class SignallingTestClock : TimeProvider
             pending[dueTime] = (pending.TryGetValue(dueTime, out int count) ? count : 0) + 1;
         }
     }
+
+    private sealed record CountWaiter(int Target, TaskCompletionSource Completion);
 }

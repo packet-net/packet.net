@@ -135,7 +135,7 @@ public sealed class NinoTncPortSupervisorTests
     [Fact]
     public async Task A_nino_tnc_whose_serial_line_throws_ends_with_the_listener_stopped_the_port_faulted_and_retried()
     {
-        var clock = new FakeTimeProvider();
+        var clock = new SignallingTestClock();
         var firstLine = new ScriptedNinoTncLine();
         var secondLine = new ScriptedNinoTncLine();
         var secondOpen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -196,6 +196,9 @@ public sealed class NinoTncPortSupervisorTests
         RunningPort running = supervisor.GetPort(PortId)!;
         running.Listener.IsRunning.Should().BeTrue();
 
+        // The supervisor's supervision watchdog already uses the same 5 s cadence, so count existing timers and wait
+        // below for the one the retry loop creates, not for a stale one that was already pending.
+        int retryTimers = clock.CreatedCount(PortSupervisor.RetryInitialDelay);
         firstLine.FeedThrow(new IOException("device unplugged"));
 
         await Wait.ForAsync(() => !running.Listener.IsRunning, "the listener notices its pump faulted");
@@ -204,13 +207,9 @@ public sealed class NinoTncPortSupervisorTests
         await retrying.Task.WaitAsync(Backstop);
         supervisor.GetHealth(PortId)!.LastError.Should().Be("listener stopped");
 
-        // The retry loop's delay runs on the fake clock and its task starts on the thread pool: nudge the clock until it dials again.
-        for (int i = 0; i < 40 && !secondOpen.Task.IsCompleted; i++)
-        {
-            clock.Advance(PortSupervisor.RetryInitialDelay);
-            await Task.Delay(25);
-        }
-
+        // The retry loop arms its delay on the fake clock: wait for that timer to be created, then advance once.
+        await clock.WaitForCreationCountAsync(PortSupervisor.RetryInitialDelay, retryTimers + 1).WaitAsync(Backstop);
+        clock.Advance(PortSupervisor.RetryInitialDelay);
         await secondOpen.Task.WaitAsync(Backstop);
         await secondLine.WaitForFramesAsync(1).WaitAsync(Backstop);
         clock.Advance(ModeSettle);
