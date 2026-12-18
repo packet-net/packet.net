@@ -29,9 +29,17 @@ public class Ax25ListenerBurstNotDecodedTests
 
         public ObservableList<ReadOnlyMemory<byte>> SentFrames { get; } = new();
 
-        public bool Busy => false;
+        private volatile bool busy;
 
-        public event Action? BusyChanged { add { } remove { } }
+        public bool Busy => busy;
+
+        public event Action? BusyChanged;
+
+        public void SetBusy(bool value)
+        {
+            busy = value;
+            BusyChanged?.Invoke();
+        }
 
         public event Action<LinkBurstFinished>? BurstFinished { add { } remove { } }
 
@@ -104,15 +112,15 @@ public class Ax25ListenerBurstNotDecodedTests
 
         public required Ax25Session Session { get; init; }
 
-        public static async Task<Rig> ConnectAsync()
+        public static async Task<Rig> ConnectAsync(bool extended = false, int k = 4)
         {
             var modem = new NoticeModem();
             var time = new FakeTimeProvider();
-            var listener = new Ax25Listener(modem, new Ax25ListenerOptions { MyCall = LocalCall, T1V = T1V, T2 = TimeSpan.FromSeconds(3), T3 = TimeSpan.FromHours(1) }, time);
+            var listener = new Ax25Listener(modem, new Ax25ListenerOptions { MyCall = LocalCall, T1V = T1V, T2 = TimeSpan.FromSeconds(3), T3 = TimeSpan.FromHours(1), K = k }, time);
             Ax25Session? session = null;
             listener.SessionAccepted += (_, e) => session = e.Session;
             await listener.StartAsync();
-            modem.Inject(Ax25Frame.Sabm(LocalCall, PeerCall));
+            modem.Inject(extended ? Ax25Frame.Sabme(LocalCall, PeerCall) : Ax25Frame.Sabm(LocalCall, PeerCall));
             await modem.SentFrames.WaitForCountAsync(1, Budget);
             await ListenerTestSupport.WaitFor(() => session is { CurrentState: "Connected" }, Budget);
             return new Rig { Modem = modem, Time = time, Listener = listener, Session = session! };
@@ -127,6 +135,36 @@ public class Ax25ListenerBurstNotDecodedTests
             {
                 Listener.SendData(Session, new[] { (byte)i });
                 await Modem.SentFrames.WaitForCountAsync(2 + i, Budget);
+            }
+        }
+
+        /// <summary>Sends <paramref name="count"/> I frames from where V(S) is, each waited for.</summary>
+        public async Task SendIFramesFromAsync(int count)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                int before = Modem.SentFrames.Count;
+                Listener.SendData(Session, new[] { (byte)i });
+                await Modem.SentFrames.WaitForCountAsync(before + 1, Budget);
+            }
+        }
+
+        /// <summary>Sends I frames until V(S) is <paramref name="vs"/>, acknowledging each batch, so V(A) follows.</summary>
+        public async Task AdvanceToAsync(int vs, int step)
+        {
+            int sent = 0;
+            while (Session.Context.VS != vs)
+            {
+                int batch = Math.Min(step, (vs - Session.Context.VS + Session.Context.Modulus) % Session.Context.Modulus);
+                for (int i = 0; i < batch; i++)
+                {
+                    Listener.SendData(Session, new byte[] { 1 });
+                    sent++;
+                    await Modem.SentFrames.WaitForCountAsync(1 + sent, Budget);
+                }
+
+                Modem.Inject(Ax25Frame.Rr(LocalCall, PeerCall, (byte)Session.Context.VS, isCommand: false, extended: Session.Context.IsExtended));
+                await ListenerTestSupport.WaitFor(() => Session.Context.VA == Session.Context.VS, Budget);
             }
         }
 
@@ -255,5 +293,143 @@ public class Ax25ListenerBurstNotDecodedTests
         rig.Time.Advance(T1V);
 
         await rig.Modem.SentFrames.WaitForCountAsync(3, Budget);
+    }
+
+    [Fact]
+    public async Task In_TimerRecovery_a_report_is_logged_only()
+    {
+        await using var rig = await Rig.ConnectAsync();
+        await rig.SendIFramesAsync(2);
+        rig.Time.Advance(T1V);
+        await rig.Modem.SentFrames.WaitForCountAsync(4, Budget);
+        await ListenerTestSupport.WaitFor(() => rig.Session.CurrentState == "TimerRecovery", Budget);
+        int before = rig.Sent;
+        var notice = Rig.Notice([0, 1]);
+
+        await rig.Modem.NoticeAsync(notice);
+
+        notice.Outcome.Should().Be("log only: already recovering");
+        notice.Acted.Should().BeFalse();
+        rig.Sent.Should().Be(before);
+    }
+
+    [Fact]
+    public async Task Before_the_link_is_up_a_report_is_logged_only()
+    {
+        var modem = new NoticeModem();
+        var time = new FakeTimeProvider();
+        await using var listener = new Ax25Listener(modem, new Ax25ListenerOptions { MyCall = LocalCall, T1V = T1V }, time);
+        await listener.StartAsync();
+        Task<Ax25Session> dialling = listener.ConnectAsync(PeerCall);
+        await modem.SentFrames.WaitForCountAsync(1, Budget);
+        var notice = Rig.Notice([0], extended: true);
+
+        await modem.NoticeAsync(notice);
+
+        notice.Outcome.Should().StartWith("log only: not connected (");
+        modem.SentFrames.Count.Should().Be(1, "the SABM's retry is still T1's");
+        _ = dialling.ContinueWith(_ => { }, TaskScheduler.Default);
+    }
+
+    [Fact]
+    public async Task While_a_disconnect_is_pending_a_report_is_logged_only()
+    {
+        await using var rig = await Rig.ConnectAsync();
+        await rig.SendIFramesAsync(1);
+        rig.Session.PostEvent(new DlDisconnectRequest());
+        await ListenerTestSupport.WaitFor(() => rig.Session.CurrentState != "Connected", Budget);
+        var notice = Rig.Notice([0]);
+
+        await rig.Modem.NoticeAsync(notice);
+
+        notice.Outcome.Should().StartWith("log only: ");
+        notice.Acted.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task On_a_modulo_128_link_a_send_number_above_7_is_in_the_window()
+    {
+        await using var rig = await Rig.ConnectAsync(extended: true, k: 32);
+        rig.Session.Context.IsExtended.Should().BeTrue();
+        await rig.AdvanceToAsync(8, step: 8);
+        await rig.SendIFramesFromAsync(3);
+        var notice = Rig.Notice([9], extended: true);
+
+        await rig.Modem.NoticeAsync(notice);
+
+        notice.Outcome.Should().Be("T1 expired early");
+    }
+
+    [Fact]
+    public async Task A_window_that_crosses_the_sequence_wrap_is_read_across_it()
+    {
+        await using var rig = await Rig.ConnectAsync();
+        await rig.AdvanceToAsync(6, step: 3);
+        await rig.SendIFramesFromAsync(4);   // N(S) 6, 7, 0, 1: V(A) 6, V(S) 2
+        rig.Session.Context.VA.Should().Be(6);
+        rig.Session.Context.VS.Should().Be(2);
+        var behind = Rig.Notice([3, 4, 5]);
+        var across = Rig.Notice([0]);
+
+        await rig.Modem.NoticeAsync(behind);
+        behind.Outcome.Should().Be("log only: frames already acknowledged");
+        await rig.Modem.NoticeAsync(across);
+
+        across.Outcome.Should().Be("T1 expired early");
+    }
+
+    [Fact]
+    public async Task A_T1_held_for_a_busy_channel_is_run_out_too_and_the_poll_goes_to_the_modem()
+    {
+        await using var rig = await Rig.ConnectAsync();
+        await rig.SendIFramesAsync(2);
+        rig.Modem.SetBusy(true);
+        var notice = Rig.Notice([0, 1]);
+
+        await rig.Modem.NoticeAsync(notice);
+
+        notice.Outcome.Should().Be("T1 expired early");
+        rig.Sent.Should().Be(4, "the enquiry is handed to the transport, which owns channel access");
+    }
+
+    [Fact]
+    public async Task ExpireNow_runs_a_held_timer_out_and_a_missing_one_not_at_all()
+    {
+        var time = new FakeTimeProvider();
+        using var scheduler = new SystemTimerScheduler(time);
+        int fired = 0;
+        scheduler.Arm(Ax25TimerNames.T1, TimeSpan.FromSeconds(10), () => fired++);
+        scheduler.SetHeld(Ax25TimerNames.T1, true);
+
+        scheduler.ExpireNow(Ax25TimerNames.T1).Should().BeTrue();
+        fired.Should().Be(1);
+        scheduler.IsRunning(Ax25TimerNames.T1).Should().BeFalse();
+        scheduler.ExpireNow(Ax25TimerNames.T1).Should().BeFalse();
+        time.Advance(TimeSpan.FromMinutes(1));
+        fired.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task A_scheduler_that_cannot_run_a_timer_out_says_so()
+    {
+        ITimerScheduler scheduler = new NoExpiryScheduler();
+
+        scheduler.ExpireNow(Ax25TimerNames.T1).Should().BeFalse();
+        await Task.CompletedTask;
+    }
+
+    private sealed class NoExpiryScheduler : ITimerScheduler
+    {
+        public void Arm(string name, TimeSpan duration, Action onExpiry) { }
+
+        public void Cancel(string name) { }
+
+        public bool IsRunning(string name) => false;
+
+        public TimeSpan TimeRemaining(string name) => TimeSpan.Zero;
+
+        public IReadOnlyList<ArmedTimer> CaptureState() => [];
+
+        public void RestoreState(IReadOnlyList<ArmedTimer> state) { }
     }
 }

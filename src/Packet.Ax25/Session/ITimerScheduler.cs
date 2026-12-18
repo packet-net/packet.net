@@ -67,7 +67,8 @@ public interface ITimerScheduler
 
     /// <summary>
     /// Run <paramref name="name"/> out now: if it is armed (running or held), disarm it and call its expiry callback at once, as if its time had come. Returns <c>false</c> (touching nothing) when it
-    /// is not armed. Default implementation is a no-op, as for <see cref="RearmIfRunning"/>.
+    /// is not armed. A held timer is run out too: the hold exists so a busy channel does not eat the wait for a reply, and a timer run out on a report that the reply will not come has nothing left to wait for;
+    /// whatever the expiry sends queues behind the channel as any frame does. Default implementation is a no-op, as for <see cref="RearmIfRunning"/>.
     /// </summary>
     bool ExpireNow(string name) => false;
 
