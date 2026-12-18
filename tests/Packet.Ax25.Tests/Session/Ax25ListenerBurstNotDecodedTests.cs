@@ -320,15 +320,34 @@ public class Ax25ListenerBurstNotDecodedTests
         var time = new FakeTimeProvider();
         await using var listener = new Ax25Listener(modem, new Ax25ListenerOptions { MyCall = LocalCall, T1V = T1V }, time);
         await listener.StartAsync();
-        Task<Ax25Session> dialling = listener.ConnectAsync(PeerCall);
+        Task<Ax25Session> dialling = listener.ConnectAsync(PeerCall, LocalCall, extended: true, preConnectXidNegotiatesSrej: false);
         await modem.SentFrames.WaitForCountAsync(1, Budget);
+        await ListenerTestSupport.WaitFor(() => listener.ActiveSessions.Any(s => s.CurrentState == "AwaitingV22Connection"), Budget);
         var notice = Rig.Notice([0], extended: true);
 
         await modem.NoticeAsync(notice);
 
-        notice.Outcome.Should().StartWith("log only: not connected (");
-        modem.SentFrames.Count.Should().Be(1, "the SABM's retry is still T1's");
+        notice.Outcome.Should().Be("log only: not connected (AwaitingV22Connection)");
+        notice.Acted.Should().BeFalse();
+        modem.SentFrames.Count.Should().Be(1, "only the SABME; its retry is still T1's");
         _ = dialling.ContinueWith(_ => { }, TaskScheduler.Default);
+    }
+
+    [Fact]
+    public async Task A_link_set_up_again_with_frames_outstanding_is_not_acted_on_from_the_old_window()
+    {
+        await using var rig = await Rig.ConnectAsync();
+        await rig.SendIFramesAsync(2);
+        rig.Session.PostEvent(new DlConnectRequest());
+        await ListenerTestSupport.WaitFor(() => rig.Session.CurrentState.StartsWith("Awaiting", StringComparison.Ordinal), Budget);
+        int before = rig.Sent;
+        var notice = Rig.Notice([0, 1]);
+
+        await rig.Modem.NoticeAsync(notice);
+
+        notice.Outcome.Should().StartWith("log only: not connected (Awaiting");
+        notice.Acted.Should().BeFalse();
+        rig.Sent.Should().Be(before);
     }
 
     [Fact]
@@ -342,7 +361,7 @@ public class Ax25ListenerBurstNotDecodedTests
 
         await rig.Modem.NoticeAsync(notice);
 
-        notice.Outcome.Should().StartWith("log only: ");
+        notice.Outcome.Should().Be("log only: not connected (AwaitingRelease)");
         notice.Acted.Should().BeFalse();
     }
 
