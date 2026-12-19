@@ -1458,6 +1458,10 @@ Most recent first. Format:
 What changed, why, where to look for details.
 ```
 
+### 2026-12-19 - The node takes pdn-soundmodem 0.120.0 and M0LTE.OfdmFm 0.8.3
+
+The OFDM-FM library 0.8.3 (learned per-neighbour lead-in and the fixes since 0.8.2) comes in through pdn-soundmodem 0.120.0; one M0LTE.OfdmFm version for every project. On the Tait pair it cut the mean 50 kB transfer from 37.1 s to 24.8 s and resent I frames from 322 to 137 against 0.8.2 on the same node. No node code change.
+
 ### 2026-12-17 - Packet.Ax25.ModemHost: the AX.25 transport goes modem-neutral (epic #1052, slices 2 to 22b)
 
 The AX.25 pieces that talk to a modem only through `IPacketModem` move out of `Packet.Ax25.OfdmFm` into a new package, `Packet.Ax25.ModemHost` (references Packet.Ax25 and Packet.ModemHost only), so that every KISS kind as well as OFDM-FM can sit behind the host interface. `Ax25Hops` (#1075), the frame port as `ModemFramePort` (#1076) and the transport as `ModemAx25Transport` (#1077) moved verbatim; the old `Packet.Ax25.OfdmFm` names stay as forwarding shells with the 0.57.0 surface, pinned by a signature test, until pdn-soundmodem moves (slice 22 removes them). The transport and port then follow what the modem states in `ModemCapabilities` instead of assuming an adaptive modem (#1078 brackets and channel busy, #1079 completion, outstanding copy and reply wait, #1080 advice, expedited sends and unreadable frames).
