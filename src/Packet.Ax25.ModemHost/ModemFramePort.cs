@@ -176,7 +176,10 @@ public sealed class ModemFramePort : IDisposable
         }
     }
 
-    /// <summary>True when a frame of the link <paramref name="local"/> to <paramref name="remote"/> was handed to the modem after the one tagged <paramref name="tag"/> and is still remembered (as for <see cref="SentFrameOf"/>).</summary>
+    /// <summary>
+    /// True when a frame of the link <paramref name="local"/> to <paramref name="remote"/> was handed to the modem after the one tagged <paramref name="tag"/> and is still remembered (as for <see cref="SentFrameOf"/>).
+    /// A frame the stack has queued but not yet handed to this port (held for a busy channel, say) is not seen; at worst the far end then gets the same RR twice, and a second RR with N(R) = V(A) changes nothing there.
+    /// </summary>
     public bool SentOnLinkSince(long tag, string local, string remote)
     {
         lock (_gate)

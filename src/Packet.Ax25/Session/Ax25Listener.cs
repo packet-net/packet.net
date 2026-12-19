@@ -1469,7 +1469,7 @@ public sealed partial class Ax25Listener : IAsyncDisposable
 
     // The far end could not decode a burst that held only supervisory frames of ours on this link (no I frame). Its own T1 is then what recovers, seconds later, unless we say it again now. Only one case is
     // said again: every frame was an RR response with F=0, which is the session's acknowledgement (from T2, or the RR sent for an I frame). The session sends it again through its own delayed-acknowledgement
-    // arm (Ax25Session.AcknowledgeAgain) when it still describes the link: Connected, own receiver not busy, V(R) unchanged, nothing pending. An RR response with F=0 is legal in the far end's every
+    // arm (Ax25Session.AcknowledgeAgain) when it still describes the link: Connected, own receiver not busy, V(R) unchanged, nothing pending, and not already sent again for this N(R). An RR response with F=0 is legal in the far end's every
     // connected state: there it does what the lost one would have done (V(A), the peer-busy flag, and T1 only by Check I Frame Acknowledged), with no poll or final bit to match and no state change. The rest is logged: a lost F=1 answers a poll the far end will make again on its T1, and a second F=1 after that poll is answered
     // would be one with no poll behind it; a lost command is our own poll, which T1 recovers; RNR, REJ and SREJ are not ours to repeat outside the tables' own arms.
     private static string OnSupervisoryBurstNotDecoded(LinkBurstNotDecoded notice, CachedSession cached)

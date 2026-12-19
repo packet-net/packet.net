@@ -330,6 +330,55 @@ public class ModemAx25TransportBurstNotDecodedActionTests
     }
 
     [Fact]
+    public async Task A_byte_equal_frame_still_outstanding_is_folded_into_it()
+    {
+        await using var rig = new Rig();
+        rig.Link();
+        rig.Send(Rr(2));
+        int before = rig.Modem.Sends.Count;
+
+        rig.Send(Rr(2));
+
+        rig.Modem.Sends.Count.Should().Be(before, "the first copy has not been reported sent, so the second is the same frame still waiting");
+    }
+
+    [Fact]
+    public async Task A_byte_equal_frame_sent_once_the_first_is_reported_goes_on_air_again()
+    {
+        await using var rig = new Rig();
+        rig.Link();
+        Task<TxCompletion> firstDone = rig.Transport.SendAwaitingCompletionAsync(Rr(2));
+        HostTag first = rig.Modem.Sends[^1].Tag;
+        int before = rig.Modem.Sends.Count;
+
+        // The report and the second send on one thread, with nothing between: the first send's own clean-up runs later, on the pool.
+        rig.Modem.RaiseTransmitted(new TransmittedEvent(first, Far, 1, null, 0, 1.0, 1.0, 0, 0));
+        rig.Send(Rr(2));
+
+        rig.Modem.Sends.Count.Should().Be(before + 1, "the RR sent again goes on air, not folded into the one already sent");
+        rig.Modem.Sends[^1].Tag.Should().NotBe(first);
+
+        // Once the first send's clean-up has run, the second copy is still the one outstanding: a third byte-equal frame folds into it.
+        await firstDone.WaitAsync(Guard);
+        rig.Send(Rr(2));
+        rig.Modem.Sends.Count.Should().Be(before + 1);
+    }
+
+    [Fact]
+    public async Task A_supervisory_burst_with_unknown_tags_beside_it_is_logged_only()
+    {
+        await using var rig = new Rig();
+        rig.Link();
+        HostTag rr = rig.Send(FramePortFrames.Rr("M0XYZ-1", "G4ABC-1"));
+
+        rig.Report(rr, new HostTag(9_999));
+        await rig.SettleAsync();
+
+        rig.Passed.Should().BeEmpty();
+        rig.Said.Should().Equal("burst to M0XYZ-1 not decoded: log only: unknown tags beside the supervisory frames");
+    }
+
+    [Fact]
     public async Task An_RR_on_a_link_of_unknown_width_is_logged_only()
     {
         await using var rig = new Rig();

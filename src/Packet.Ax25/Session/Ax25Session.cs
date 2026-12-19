@@ -182,7 +182,8 @@ public sealed class Ax25Session
 
     /// <summary>
     /// Sends the link's acknowledgement again through the tables' own delayed-acknowledgement arm, for a supervisory response with F=0 and N(R) <paramref name="receiveNumber"/> that the far end did not
-    /// decode. Only while it still describes the link: the session is Connected, its own receiver is not busy, V(R) is still <paramref name="receiveNumber"/> and no acknowledgement is pending. Then
+    /// decode. Only while it still describes the link: the session is Connected, its own receiver is not busy, V(R) is still <paramref name="receiveNumber"/>, no acknowledgement is pending, and this
+    /// V(R)'s acknowledgement has not already been sent again (<see cref="Ax25SessionContext.AcknowledgedAgain"/>, cleared when V(R) is next assigned). Then
     /// Acknowledge Pending is set, as the I-frame arms set it for the frames that RR answered, and LM-SEIZE confirm is dispatched, as T2's expiry does: the Connected arm runs Clear Acknowledge Pending,
     /// Enquiry Response (F=0, an RR response with N(R) = V(R)) and LM-RELEASE, and touches no timer, state or sequence variable. Checked and dispatched under the dispatch lock, so no other input can come
     /// between. Returns null when sent, or why not.
@@ -217,8 +218,15 @@ public sealed class Ax25Session
                 return "acknowledgement already pending";
             }
 
+            if (Context.AcknowledgedAgain)
+            {
+                // Once per N(R): a resend lost in a long fade is not followed by another every round trip. The far end's own T1 poll recovers from there, as it did before.
+                return "RR already sent again for this N(R)";
+            }
+
             Context.AcknowledgePending = true;
             PostEvent(new LmSeizeConfirm());
+            Context.AcknowledgedAgain = true;
             return null;
         }
     }

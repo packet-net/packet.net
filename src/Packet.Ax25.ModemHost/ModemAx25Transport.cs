@@ -680,8 +680,15 @@ public sealed partial class ModemAx25Transport : ITxCompletionTransport, ILinkAd
                     bool supervisoryOnly = frames.Count == 0;
                     if (supervisoryOnly)
                     {
-                        if (!link.All(s => s.Frame.IsSupervisory) || unknown > 0)
+                        if (!link.All(s => s.Frame.IsSupervisory))
                         {
+                            continue;
+                        }
+
+                        if (unknown > 0)
+                        {
+                            // The tags the transport no longer knows may have been I frames of this link: what the burst said cannot be told.
+                            reason = queued ? null : "unknown tags beside the supervisory frames";
                             continue;
                         }
 
@@ -935,7 +942,9 @@ public sealed partial class ModemAx25Transport : ITxCompletionTransport, ILinkAd
                 return;
             }
 
-            if (_outstanding.TryGetValue(key, out Outstanding? original))
+            // A copy whose transmission the modem has already reported is not outstanding, even before its continuation below has removed it: a byte-equal frame sent now (an RR sent again, say) goes on
+            // air again instead of being folded into one that has already gone.
+            if (_outstanding.TryGetValue(key, out Outstanding? original) && original.Sent is not { IsCompleted: true })
             {
                 if (wait is not null)
                 {
@@ -949,7 +958,7 @@ public sealed partial class ModemAx25Transport : ITxCompletionTransport, ILinkAd
         // The port is called outside the gate: it takes the host's lock, which holds the gate in its handlers.
         Task<TransmittedEvent?> sent = _port.TransmitReporting(frame);
         bool refusedAtOnce = sent.IsCompleted;
-        var entry = new Outstanding();
+        var entry = new Outstanding { Sent = sent };
         if (wait is not null)
         {
             entry.Waiters.Add(wait);
@@ -983,7 +992,12 @@ public sealed partial class ModemAx25Transport : ITxCompletionTransport, ILinkAd
                 Waiter[] waiters;
                 lock (_gate)
                 {
-                    _outstanding.Remove(key);
+                    // Only this send's own entry: a byte-equal frame sent after this one went may have registered its own under the key.
+                    if (_outstanding.TryGetValue(key, out Outstanding? registered) && registered == entry)
+                    {
+                        _outstanding.Remove(key);
+                    }
+
                     waiters = [.. entry.Waiters];
                 }
 
@@ -1027,5 +1041,8 @@ public sealed partial class ModemAx25Transport : ITxCompletionTransport, ILinkAd
     private sealed class Outstanding
     {
         public List<Waiter> Waiters { get; } = [];
+
+        /// <summary>The port's report of the transmission; complete as soon as the modem has reported it.</summary>
+        public Task? Sent { get; init; }
     }
 }

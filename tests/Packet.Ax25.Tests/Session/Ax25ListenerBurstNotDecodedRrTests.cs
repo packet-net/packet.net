@@ -84,21 +84,62 @@ public partial class Ax25ListenerBurstNotDecodedTests
 
         rig.Time.Advance(T1V + T2);
 
-        rig.Sent.Should().Be(after, "no T1 enquiry and no further acknowledgement: the resend started nothing");
+        // A timer the fake clock runs out fires inside Advance, and the session hands its frame to this transport on that thread, so anything T1 or T2 would send is already counted. A poll from the peer,
+        // answered on the pump thread, then shows the pump has caught up too: the answer is the only frame since the resend.
+        rig.Modem.Inject(Ax25Frame.Rr(LocalCall, PeerCall, 0, isCommand: true, pollFinal: true));
+        await rig.Modem.SentFrames.WaitForCountAsync(after + 1, Budget);
+        rig.Sent.Should().Be(after + 1, "no T1 enquiry and no further acknowledgement: the resend started nothing");
+        rig.LastSent().PollFinal.Should().BeTrue("the one frame since is the answer to the peer's poll");
         rig.Session.CurrentState.Should().Be("Connected");
     }
 
     [Fact]
-    public async Task Each_report_passed_on_gets_exactly_one_RR()
+    public async Task The_RR_is_sent_again_at_most_once_for_each_N_R()
     {
         await using var rig = await Rig.ConnectAsync();
         await ReceiveAndAcknowledgeAsync(rig, 1);
         int before = rig.Sent;
+        var first = RrNotice(1);
+        var second = RrNotice(1);
 
-        await rig.Modem.NoticeAsync(RrNotice(1));
-        await rig.Modem.NoticeAsync(RrNotice(1));
+        await rig.Modem.NoticeAsync(first);
+        await rig.Modem.NoticeAsync(second);
 
-        rig.Sent.Should().Be(before + 2, "one RR for each report the transport passes on; repeats and late reports are stopped there");
+        first.Outcome.Should().Be("RR sent again");
+        second.Outcome.Should().Be("log only: RR already sent again for this N(R)");
+        second.Acted.Should().BeFalse();
+        rig.Sent.Should().Be(before + 1, "a resend lost in a long fade is not followed by one every round trip; the peer's T1 poll recovers from there");
+    }
+
+    [Fact]
+    public async Task Once_V_R_moves_the_next_lost_RR_is_sent_again()
+    {
+        await using var rig = await Rig.ConnectAsync();
+        await ReceiveAndAcknowledgeAsync(rig, 1);
+        await rig.Modem.NoticeAsync(RrNotice(1));
+        await ReceiveAndAcknowledgeAsyncFrom(rig, 1);
+        int before = rig.Sent;
+        var notice = RrNotice(2);
+
+        await rig.Modem.NoticeAsync(notice);
+
+        notice.Outcome.Should().Be("RR sent again");
+        rig.Sent.Should().Be(before + 1);
+    }
+
+    [Fact]
+    public async Task Once_the_link_is_set_up_again_the_mark_is_gone()
+    {
+        await using var rig = await Rig.ConnectAsync();
+        await ReceiveAndAcknowledgeAsync(rig, 1);
+        await rig.Modem.NoticeAsync(RrNotice(1));
+        rig.Session.Context.AcknowledgedAgain.Should().BeTrue();
+        int before = rig.Sent;
+
+        rig.Modem.Inject(Ax25Frame.Sabm(LocalCall, PeerCall));
+        await rig.Modem.SentFrames.WaitForCountAsync(before + 1, Budget);
+
+        await ListenerTestSupport.WaitFor(() => rig.Session.Context.VR == 0 && !rig.Session.Context.AcknowledgedAgain, Budget, "the link set up again assigns V(R) := 0, which clears the mark");
     }
 
     [Fact]
