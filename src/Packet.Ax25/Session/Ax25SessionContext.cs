@@ -41,7 +41,23 @@ public sealed class Ax25SessionContext
     public byte VA { get; set; }
 
     /// <summary>Receive state variable - sequence number of next I-frame expected to receive.</summary>
-    public byte VR { get; set; }
+    public byte VR
+    {
+        get => vr;
+        set
+        {
+            vr = value;
+            AcknowledgedAgain = false;
+        }
+    }
+
+    private byte vr;
+
+    /// <summary>
+    /// True once the acknowledgement of the current <see cref="VR"/> has been sent again after the far end reported it not decoded (<see cref="Ax25Session"/>'s <c>AcknowledgeAgain</c>), so it is sent again at most once.
+    /// Any assignment to <see cref="VR"/> clears it: a frame received in sequence, or the link set up again.
+    /// </summary>
+    internal bool AcknowledgedAgain { get; set; }
 
     /// <summary>Retry counter - how many retransmissions of the current outstanding poll.</summary>
     public int RC { get; set; }

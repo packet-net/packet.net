@@ -290,8 +290,8 @@ public sealed partial class ModemAx25Transport : ITxCompletionTransport, ILinkAd
     public event Action<string>? BurstNotDecodedReported;
 
     /// <summary>
-    /// Raised, with a plain line, once for each <see cref="BurstNotDecodedReported"/> report, saying what was done about it: <c>T1 expired early</c>, or <c>log only: </c> and the reason (unknown tags, a repeat report,
-    /// no I frame in the burst, a link width not known, a report older than one already acted on, or whatever the stack said). Raised on the modem's thread inside its lock when the transport itself decides nothing is to
+    /// Raised, with a plain line, once for each <see cref="BurstNotDecodedReported"/> report, saying what was done about it: <c>T1 expired early</c>, <c>RR sent again</c>, or <c>log only: </c> and the reason (unknown tags, a
+    /// repeat report, no I frame in the burst, a link width not known, a report older than one already acted on, a newer frame sent to the link since a lost supervisory one, or whatever the stack said). Raised on the modem's thread inside its lock when the transport itself decides nothing is to
     /// be done, otherwise on the stack's thread after the stack has judged it.
     /// </summary>
     public event Action<string>? BurstNotDecodedActed;
@@ -670,21 +670,48 @@ public sealed partial class ModemAx25Transport : ITxCompletionTransport, ILinkAd
             }
             else
             {
-                // Only I frames are acted on: an RR or other supervisory frame we sent is usually a reply nobody is waiting for, and a poll that was answered before this report came cannot be told from one still waited on.
+                // A link's I frames go to the stack with their N(S). A link with no I frame in the burst goes with its supervisory frames, when the burst held nothing else of that link: the stack judges whether
+                // the lost frame still says what the link says now (an RR it can send again). Anything else of a link, a UA say, is the tables' to repeat on their own timers.
                 reason = "no I frame in the burst";
                 bool queued = false;
-                foreach (var link in sent.Where(s => s.Frame.IsI).GroupBy(s => (s.Frame.Local, s.Frame.Remote)))
+                foreach (var link in sent.GroupBy(s => (s.Frame.Local, s.Frame.Remote)))
                 {
-                    if (link.Any(s => s.Frame.SendNumber is null || s.Frame.Extended is null))
+                    var frames = link.Where(s => s.Frame.IsI).ToList();
+                    bool supervisoryOnly = frames.Count == 0;
+                    if (supervisoryOnly)
+                    {
+                        if (!link.All(s => s.Frame.IsSupervisory))
+                        {
+                            continue;
+                        }
+
+                        if (unknown > 0)
+                        {
+                            // The tags the transport no longer knows may have been I frames of this link: what the burst said cannot be told.
+                            reason = queued ? null : "unknown tags beside the supervisory frames";
+                            continue;
+                        }
+
+                        frames = [.. link];
+                        if (frames.Any(s => s.Frame.Supervisory is null || s.Frame.Extended is null))
+                        {
+                            reason = queued ? null : "link width not known";
+                            continue;
+                        }
+                    }
+                    else if (frames.Any(s => s.Frame.SendNumber is null || s.Frame.Extended is null))
                     {
                         reason = queued ? null : "link width not known";
                         continue;
                     }
 
-                    _notices.Enqueue(new PendingNotice(
-                        new LinkBurstNotDecoded(link.Key.Local, link.Key.Remote, link.First().Frame.Extended!.Value, [.. link.Select(s => s.Frame.SendNumber!.Value)]),
-                        $"{link.Key.Local}|{link.Key.Remote}",
-                        link.Max(s => s.Tag)));
+                    LinkBurstNotDecoded notice = supervisoryOnly
+                        ? new LinkBurstNotDecoded(link.Key.Local, link.Key.Remote, frames[0].Frame.Extended!.Value, [])
+                        {
+                            SupervisoryFrames = [.. frames.Select(s => s.Frame.Supervisory!.Value)],
+                        }
+                        : new LinkBurstNotDecoded(link.Key.Local, link.Key.Remote, frames[0].Frame.Extended!.Value, [.. frames.Select(s => s.Frame.SendNumber!.Value)]);
+                    _notices.Enqueue(new PendingNotice(notice, $"{link.Key.Local}|{link.Key.Remote}", link.Max(s => s.Tag)));
                     reason = null;
                     queued = true;
                 }
@@ -728,6 +755,11 @@ public sealed partial class ModemAx25Transport : ITxCompletionTransport, ILinkAd
         if (pending.MaxTag <= actedThrough)
         {
             notice.Outcome = "log only: report older than one already acted on";
+        }
+        else if (notice.SendNumbers.Count == 0 && _port.SentOnLinkSince(pending.MaxTag, notice.Local, notice.Remote))
+        {
+            // A lost supervisory frame is only worth sending again while it is the link's latest word: any frame of the link sent since carries a newer N(R), or resets the link.
+            notice.Outcome = "log only: a newer frame went to the link since";
         }
         else
         {
@@ -910,7 +942,9 @@ public sealed partial class ModemAx25Transport : ITxCompletionTransport, ILinkAd
                 return;
             }
 
-            if (_outstanding.TryGetValue(key, out Outstanding? original))
+            // A copy whose transmission the modem has already reported is not outstanding, even before its continuation below has removed it: a byte-equal frame sent now (an RR sent again, say) goes on
+            // air again instead of being folded into one that has already gone.
+            if (_outstanding.TryGetValue(key, out Outstanding? original) && original.Sent is not { IsCompleted: true })
             {
                 if (wait is not null)
                 {
@@ -924,7 +958,7 @@ public sealed partial class ModemAx25Transport : ITxCompletionTransport, ILinkAd
         // The port is called outside the gate: it takes the host's lock, which holds the gate in its handlers.
         Task<TransmittedEvent?> sent = _port.TransmitReporting(frame);
         bool refusedAtOnce = sent.IsCompleted;
-        var entry = new Outstanding();
+        var entry = new Outstanding { Sent = sent };
         if (wait is not null)
         {
             entry.Waiters.Add(wait);
@@ -958,7 +992,12 @@ public sealed partial class ModemAx25Transport : ITxCompletionTransport, ILinkAd
                 Waiter[] waiters;
                 lock (_gate)
                 {
-                    _outstanding.Remove(key);
+                    // Only this send's own entry: a byte-equal frame sent after this one went may have registered its own under the key.
+                    if (_outstanding.TryGetValue(key, out Outstanding? registered) && registered == entry)
+                    {
+                        _outstanding.Remove(key);
+                    }
+
                     waiters = [.. entry.Waiters];
                 }
 
@@ -1002,5 +1041,8 @@ public sealed partial class ModemAx25Transport : ITxCompletionTransport, ILinkAd
     private sealed class Outstanding
     {
         public List<Waiter> Waiters { get; } = [];
+
+        /// <summary>The port's report of the transmission; complete as soon as the modem has reported it.</summary>
+        public Task? Sent { get; init; }
     }
 }

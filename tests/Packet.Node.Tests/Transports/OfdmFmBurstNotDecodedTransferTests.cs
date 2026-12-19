@@ -67,7 +67,7 @@ public class OfdmFmBurstNotDecodedTransferTests
         public ValueTask DisposeAsync() => inner.DisposeAsync();
     }
 
-    private sealed record Outcome(TimeSpan Delivery, int IFramesSent, int Early, int Polls, bool Garbled);
+    private sealed record Outcome(TimeSpan Delivery, TimeSpan Acknowledged, int IFramesSent, int Early, int Polls, bool Garbled, int RrAgain);
 
     private static readonly System.Reflection.FieldInfo FramesField =
         typeof(OfdmFmPortTransport).GetField("_frames", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
@@ -155,7 +155,7 @@ public class OfdmFmBurstNotDecodedTransferTests
         }
     }
 
-    private static async Task<Outcome> RunAsync(bool garble, bool report)
+    private static async Task<Outcome> RunAsync(bool garble, bool report, bool garbleAcknowledgement = false)
     {
         var clock = new FakeTimeProvider();
         var aAudio = new Pipe();
@@ -177,10 +177,13 @@ public class OfdmFmBurstNotDecodedTransferTests
 
         var notices = new ConcurrentQueue<LinkBurstNotDecoded>();
         a.BurstNotDecoded += notices.Enqueue;
+        var receiverNotices = new ConcurrentQueue<LinkBurstNotDecoded>();
+        b.BurstNotDecoded += receiverNotices.Enqueue;
 
         IAx25Transport aStack = report ? a : new WithoutReport(a);
+        IAx25Transport bStack = report || !garbleAcknowledgement ? b : new WithoutReport(b);
         await using var listenerA = new Ax25Listener(aStack, new Ax25ListenerOptions { MyCall = Sender, T1V = T1V, T2 = TimeSpan.FromSeconds(10), T3 = TimeSpan.FromSeconds(300), N2 = 10, K = 4 }, clock);
-        await using var listenerB = new Ax25Listener(b, new Ax25ListenerOptions { MyCall = Receiver, T1V = T1V, T2 = TimeSpan.FromSeconds(10), T3 = TimeSpan.FromSeconds(300), N2 = 10, K = 4 }, clock);
+        await using var listenerB = new Ax25Listener(bStack, new Ax25ListenerOptions { MyCall = Receiver, T1V = T1V, T2 = TimeSpan.FromSeconds(10), T3 = TimeSpan.FromSeconds(300), N2 = 10, K = 4 }, clock);
         var deliveredAt = new ConcurrentQueue<DateTimeOffset>();
         listenerB.SessionAccepted += (_, e) => e.Session.DataLinkSignalEmitted += (_, signal) =>
         {
@@ -227,15 +230,23 @@ public class OfdmFmBurstNotDecodedTransferTests
                 aAir.GarbleNextBurst(keepSamples: 11_000);
             }
 
+            if (garbleAcknowledgement)
+            {
+                // The receiver's next burst is its RR for the data: the header gets through, the payload does not.
+                bAir.GarbleNextBurst(keepSamples: 11_000);
+            }
+
             DateTimeOffset start = clock.GetUtcNow();
             listenerA.SendData(session, new byte[100]);
             await PumpAsync(clock, a, aAudio, b, bAudio, aAir, bAir, () => !deliveredAt.IsEmpty, 2500);
             TimeSpan delivery = deliveredAt.First() - start;
+            await PumpAsync(clock, a, aAudio, b, bAudio, aAir, bAir, () => session.AllSentDataAcknowledged, 2500);
+            TimeSpan acknowledged = clock.GetUtcNow() - start;
 
             // Let the acknowledgements and any later frame settle, so a resend that was not needed would show.
             settle = 0;
             await PumpAsync(clock, a, aAudio, b, bAudio, aAir, bAir, () => ++settle > 600, 700);
-            return new Outcome(delivery, iFrames, notices.Count(n => n.Acted), polls, aAir.Garbled);
+            return new Outcome(delivery, acknowledged, iFrames, notices.Count(n => n.Acted), polls, garbleAcknowledgement ? bAir.Garbled : aAir.Garbled, receiverNotices.Count(n => n.Acted));
         }
         finally
         {
@@ -278,5 +289,29 @@ public class OfdmFmBurstNotDecodedTransferTests
         clean.Polls.Should().Be(0);
         clean.IFramesSent.Should().Be(1, "one I frame, sent once");
         clean.Delivery.Should().BeLessThan(T1V / 4);
+    }
+
+    [Fact]
+    public async Task A_lost_acknowledgement_is_sent_again_at_once_and_the_sender_does_not_wait_out_T1()
+    {
+        Outcome with = await RunAsync(garble: false, report: true, garbleAcknowledgement: true);
+
+        with.Garbled.Should().BeTrue("the receiver's RR really lost its payload");
+        with.RrAgain.Should().Be(1, "the receiver sent its RR again once, on the report");
+        with.Polls.Should().Be(0, "the sender never had to poll");
+        with.Acknowledged.Should().BeLessThan(T1V / 4, "the sender has its acknowledgement in the time of one more RR, with T1 at 20 s");
+        with.IFramesSent.Should().Be(1, "the data went once");
+    }
+
+    [Fact]
+    public async Task The_same_lost_acknowledgement_without_the_report_waits_out_the_sender_s_T1()
+    {
+        Outcome without = await RunAsync(garble: false, report: false, garbleAcknowledgement: true);
+
+        without.Garbled.Should().BeTrue();
+        without.RrAgain.Should().Be(0);
+        without.Polls.Should().Be(1, "the sender's T1 ran out and it polled");
+        without.Acknowledged.Should().BeGreaterThanOrEqualTo(T1V, "nothing tells the receiver, so the sender's T1 runs its whole time");
+        without.IFramesSent.Should().Be(1);
     }
 }

@@ -1415,7 +1415,8 @@ public sealed partial class Ax25Listener : IAsyncDisposable
 
     // The far end heard a burst of I frames we sent and could not decode it (on the pump thread, between frames). The frames are lost and the stack would only find out when T1 runs out, so run T1 out now: the
     // session's own T1-expiry transition does the rest (poll, or retransmit, per the tables). Only when the link is waiting on exactly that: a session exists, its control-field width is the one the frames were
-    // sent under, the session is Connected (the first loss since progress; not TimerRecovery, whose retries already count against N2), T1 is running, and at least one of the burst's N(S) is still unacknowledged (from V(A) up to, not including, V(S)). Anything else is logged and left to T1.
+    // sent under, the session is Connected (the first loss since progress; not TimerRecovery, whose retries already count against N2), T1 is running, and at least one of the burst's N(S) is still unacknowledged (from V(A) up to, not including, V(S)). Anything else is logged and left to T1. A burst of only supervisory frames (no N(S)) is
+    // judged by OnSupervisoryBurstNotDecoded.
     private void OnAdvisorBurstNotDecoded(LinkBurstNotDecoded notice)
     {
         string outcome;
@@ -1431,6 +1432,10 @@ public sealed partial class Ax25Listener : IAsyncDisposable
             if (notice.Extended != ctx.IsExtended)
             {
                 outcome = "log only: link width differs from the session's";
+            }
+            else if (notice.SendNumbers.Count == 0)
+            {
+                outcome = OnSupervisoryBurstNotDecoded(notice, cached);
             }
             else if (cached.Session.CurrentState != "Connected")
             {
@@ -1460,6 +1465,46 @@ public sealed partial class Ax25Listener : IAsyncDisposable
         }
 
         notice.Outcome = outcome;
+    }
+
+    // The far end could not decode a burst that held only supervisory frames of ours on this link (no I frame). Its own T1 is then what recovers, seconds later, unless we say it again now. Only one case is
+    // said again: every frame was an RR response with F=0, which is the session's acknowledgement (from T2, or the RR sent for an I frame). The session sends it again through its own delayed-acknowledgement
+    // arm (Ax25Session.AcknowledgeAgain) when it still describes the link: Connected, own receiver not busy, V(R) unchanged, nothing pending, and not already sent again for this N(R). An RR response with F=0 is legal in the far end's every
+    // connected state: there it does what the lost one would have done (V(A), the peer-busy flag, and T1 only by Check I Frame Acknowledged), with no poll or final bit to match and no state change. The rest is logged: a lost F=1 answers a poll the far end will make again on its T1, and a second F=1 after that poll is answered
+    // would be one with no poll behind it; a lost command is our own poll, which T1 recovers; RNR, REJ and SREJ are not ours to repeat outside the tables' own arms.
+    private static string OnSupervisoryBurstNotDecoded(LinkBurstNotDecoded notice, CachedSession cached)
+    {
+        var frames = notice.SupervisoryFrames;
+        if (frames.Count == 0)
+        {
+            return "log only: nothing in the burst";
+        }
+
+        if (frames.Any(f => f.Command))
+        {
+            return "log only: a supervisory command (our poll) in the burst";
+        }
+
+        if (frames.Any(f => f.PollFinal))
+        {
+            return "log only: an answer to a poll (F=1) in the burst; the far end polls again";
+        }
+
+        foreach (var frame in frames)
+        {
+            if (frame.Kind != LinkSupervisoryKind.Rr)
+            {
+                return $"log only: {frame.Kind.ToString().ToUpperInvariant()} in the burst";
+            }
+        }
+
+        if (cached.Session.AcknowledgeAgain(frames[^1].ReceiveNumber) is { } reason)
+        {
+            return $"log only: {reason}";
+        }
+
+        notice.Acted = true;
+        return "RR sent again";
     }
 
     // TX-complete→T1: latched true on the first NotSupportedException from
