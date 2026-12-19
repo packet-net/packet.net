@@ -196,8 +196,10 @@ public sealed class NinoTncPortSupervisorTests
         RunningPort running = supervisor.GetPort(PortId)!;
         running.Listener.IsRunning.Should().BeTrue();
 
-        // The supervisor's supervision watchdog already uses the same 5 s cadence, so count existing timers and wait
-        // below for the one the retry loop creates, not for a stale one that was already pending.
+        // Wait for the supervision watchdog to arm its first timer before taking the count: on a
+        // loaded box that timer can be created after bring-up reports Up, and counting early
+        // would leave the retry wait satisfied by the watchdog timer instead of the retry loop's.
+        await clock.WaitForTimerAsync(PortSupervisor.SupervisionInterval).WaitAsync(Backstop);
         int retryTimers = clock.CreatedCount(PortSupervisor.RetryInitialDelay);
         firstLine.FeedThrow(new IOException("device unplugged"));
 
