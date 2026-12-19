@@ -71,7 +71,7 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
     private readonly OfdmFmLinkTuning _tuning;
     private readonly IdentificationNote? _note;
     private readonly RawCaptureWriter? _rawCapture;
-    private readonly RadioCarrierFeed _carrier;
+    private readonly RadioCarrier _carrier;
     private readonly string _endpoint;
     private readonly ILogger? _logger;
     private readonly TimeProvider _time;
@@ -111,7 +111,7 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
         ILogger? logger = null,
         OfdmFmRawCaptureConfig? rawCapture = null)
         : this(
-            new RadioCarrierFeed(EndpointFor(TestDevice), logger),
+            new RadioCarrier(timeProvider, logger),
             input,
             output,
             ptt,
@@ -128,7 +128,7 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
     private const string TestDevice = "test";
 
     private OfdmFmPortTransport(
-        RadioCarrierFeed carrier,
+        RadioCarrier carrier,
         IAudioInput input,
         IAudioOutput output,
         IPttControl ptt,
@@ -160,7 +160,7 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
     /// busy source the channel was built over.</summary>
     internal OfdmFmPortTransport(
         SoundModemChannelHost channelHost,
-        RadioCarrierFeed carrier,
+        RadioCarrier carrier,
         TimeProvider? timeProvider,
         OfdmFmStationHostOptions? options,
         Random? random,
@@ -315,7 +315,7 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(prepareChannel);
-        var carrier = new RadioCarrierFeed(EndpointFor(config.Device), logger);
+        var carrier = new RadioCarrier(timeProvider, logger);
         SoundModemChannelHost channel = await prepareChannel(carrier, cancellationToken).ConfigureAwait(false);
 
         var transport = new OfdmFmPortTransport(
@@ -345,7 +345,7 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
 
     /// <summary>The port's carrier indication from its radio (#1103). The port supervisor attaches
     /// the port's open radio to it, or says why there is none. Not part of the port's surface.</summary>
-    internal RadioCarrierFeed Carrier => _carrier;
+    internal RadioCarrier Carrier => _carrier;
 
     /// <summary>The station, for a test that watches what the modem reported. Not part of the
     /// port's surface.</summary>

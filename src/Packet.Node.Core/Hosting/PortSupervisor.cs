@@ -1520,7 +1520,7 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
         // before the radio.
         if (modemTransport is OfdmFmPortTransport ofdmCarrierPort)
         {
-            FeedRadioCarrier(ofdmCarrierPort.Carrier, port.Radio, radio);
+            FeedRadioCarrier(ofdmCarrierPort.Carrier, $"ofdm-fm {port.Id}", port.Radio, radio);
         }
 
         // Native carrier-sense CSMA (OQ-012): when a radio with hardware DCD is attached, feed
@@ -2395,23 +2395,23 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
     /// one, otherwise one line saying why not. The radio is borrowed: the feed sends it nothing and
     /// the port still disposes it, after the transport.
     /// </summary>
-    internal static void FeedRadioCarrier(RadioCarrierFeed feed, PortRadioConfig? config, IRadioControl? radio)
+    internal static void FeedRadioCarrier(RadioCarrier feed, string portName, PortRadioConfig? config, IRadioControl? radio)
     {
         if (config is null)
         {
-            feed.Unavailable("no radio on the port");
+            feed.Unavailable("no radio on the port", portName);
         }
         else if (radio is null)
         {
-            feed.Unavailable("radio not open");
+            feed.Unavailable("radio not open", portName);
         }
         else if (!RadioKinds.Is(config.Kind, RadioKinds.TaitCcdi))
         {
-            feed.Unavailable($"radio kind {config.Kind}");
+            feed.Unavailable($"radio kind {config.Kind}", portName);
         }
         else
         {
-            feed.Attach(radio);
+            feed.Attach(radio, portName);
         }
     }
 

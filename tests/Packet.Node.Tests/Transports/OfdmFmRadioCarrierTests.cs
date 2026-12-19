@@ -41,6 +41,13 @@ public sealed class OfdmFmRadioCarrierTests
     private const string Busy = "p0205C9\r";
     private const string NotBusy = "p0206C8\r";
     private const string CarrierLine = "Carrier from the radio: ";
+    private const string Name = "ofdm-fm vhf";
+
+    /// <summary>The driver's RSSI query, its keep-alive probe in command mode.</summary>
+    private const string RssiQuery = "q0450645C";
+
+    /// <summary>FUNCTION 0/4/1, progress messages on (<c>f041</c>), without its checksum.</summary>
+    private const string ProgressOn = "f03041";
 
     [Fact]
     public async Task Each_busy_edge_from_the_radio_reaches_the_station()
@@ -54,7 +61,7 @@ public sealed class OfdmFmRadioCarrierTests
         Pipe input = rig.Input;
         var told = Told(port);
 
-        port.Carrier.Attach(radio);
+        port.Carrier.Attach(radio, Name);
         await StepAsync(clock, port, input);
         told.Should().BeEmpty("no report yet: the radio's carrier is unknown, which is what the station already has");
 
@@ -68,7 +75,7 @@ public sealed class OfdmFmRadioCarrierTests
 
         told.Should().Equal(["present", "gone", "present"], "one call per change, none while it holds");
         io.Written.Should().BeEmpty("the feed borrows the port's radio and sends it nothing: no f041, no reset");
-        logs.Lines.Count(l => l == "ofdm-fm:test: carrier from the radio").Should().Be(1);
+        logs.Lines.Count(l => l == "ofdm-fm vhf: carrier from the radio").Should().Be(1);
     }
 
     [Fact]
@@ -83,7 +90,7 @@ public sealed class OfdmFmRadioCarrierTests
         Pipe input = rig.Input;
         var told = Told(port);
 
-        port.Carrier.Attach(radio);
+        port.Carrier.Attach(radio, Name);
         for (int i = 0; i < 10; i++)
         {
             await StepAsync(clock, port, input);
@@ -105,7 +112,7 @@ public sealed class OfdmFmRadioCarrierTests
         OfdmFmPortTransport port = rig.Port;
         Pipe input = rig.Input;
         var told = Told(port);
-        port.Carrier.Attach(radio);
+        port.Carrier.Attach(radio, Name);
         await ReportAsync(radio, io, Busy, busy: true);
         await StepAsync(clock, port, input);
 
@@ -126,7 +133,7 @@ public sealed class OfdmFmRadioCarrierTests
 
         told.Should().Equal(["present", "not available"], "a radio that died busy must not hold the station off");
         port.Carrier.Busy.Should().BeNull();
-        logs.Lines.Count(l => l == "ofdm-fm:test: radio carrier lost, using the station's own detection")
+        logs.Lines.Count(l => l == "ofdm-fm vhf: radio carrier lost, using the station's own detection")
             .Should().Be(1);
     }
 
@@ -140,7 +147,7 @@ public sealed class OfdmFmRadioCarrierTests
         OfdmFmPortTransport port = rig.Port;
         Pipe input = rig.Input;
         var told = Told(port);
-        port.Carrier.Attach(radio);
+        port.Carrier.Attach(radio, Name);
         await ReportAsync(radio, io, Busy, busy: true);
         await StepAsync(clock, port, input);
 
@@ -153,6 +160,119 @@ public sealed class OfdmFmRadioCarrierTests
     }
 
     [Fact]
+    public async Task A_busy_with_no_change_past_the_bound_stops_holding_the_station_until_the_next_change()
+    {
+        var clock = new FakeTimeProvider();
+        var logs = new CapturingLoggerFactory();
+        var io = new FakeCcdiIo();
+        // The driver's own stale-busy check clears a busy only when the radio stops answering. With
+        // it off the latched busy stays exactly as it does for a radio that answers every check:
+        // a lost not-busy line, a radio that reset and forgot its progress messages, or an open
+        // squelch.
+        await using TaitCcdiRadio radio = TaitCcdiRadio.Open(
+            io,
+            new TaitCcdiRadioOptions
+            {
+                KeepAliveInterval = null,
+                StaleBusyRevalidateAfter = null,
+                PromptErrorGrace = TimeSpan.Zero,
+            },
+            clock);
+        await using var rig = Rig(clock, logs);
+        OfdmFmPortTransport port = rig.Port;
+        Pipe input = rig.Input;
+        var told = Told(port);
+        port.Carrier.Attach(radio, Name);
+        await ReportAsync(radio, io, Busy, busy: true);
+        await StepAsync(clock, port, input);
+
+        // Just inside the bound the busy still holds.
+        clock.Advance(RadioCarrier.BusyBound - TimeSpan.FromMilliseconds(40));
+        await StepAsync(clock, port, input);
+        told.Should().Equal(["present"]);
+
+        clock.Advance(TimeSpan.FromMinutes(5));
+        await StepAsync(clock, port, input);
+        await StepAsync(clock, port, input);
+        told.Should().Equal(["present", "not available"], "a busy that never changes must not keep the station off the air");
+        radio.ChannelBusy.Should().BeTrue("the driver still holds it; the port no longer believes it");
+
+        // The radio is trusted again at its next change.
+        await ReportAsync(radio, io, NotBusy, busy: false);
+        await StepAsync(clock, port, input);
+        await ReportAsync(radio, io, Busy, busy: true);
+        await StepAsync(clock, port, input);
+        told.Should().Equal(["present", "not available", "gone", "present"]);
+        logs.Lines.Count(l => l == "ofdm-fm vhf: radio busy for over 60 s, using the station's own detection until it changes")
+            .Should().Be(1);
+        logs.Lines.Should().NotContain(l => l.Contains("radio carrier lost", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_cabled_radio_whose_link_heals_gets_its_progress_messages_once_more()
+    {
+        var clock = new FakeTimeProvider();
+        var logs = new CapturingLoggerFactory();
+        var io = new FakeCcdiIo();
+        await using TaitCcdiRadio radio = TaitCcdiRadio.Open(
+            io,
+            new TaitCcdiRadioOptions
+            {
+                KeepAliveInterval = TimeSpan.FromSeconds(2),
+                FaultAfterConsecutivePingFailures = 1,
+                TransactionTimeout = TimeSpan.FromSeconds(10),
+                StaleBusyRevalidateAfter = null,
+                PromptErrorGrace = TimeSpan.Zero,
+            },
+            clock);
+        var carrier = new RadioCarrier(clock, logs.CreateLogger("ofdm"));
+        int faults = 0;
+        int heals = 0;
+        radio.ConnectionStateChanged += (_, state) =>
+        {
+            if (state == TaitConnectionState.Faulted)
+            {
+                Interlocked.Increment(ref faults);
+            }
+            else
+            {
+                Interlocked.Increment(ref heals);
+            }
+        };
+        carrier.Attach(radio, Name);
+
+        // The radio stops answering (power cycled): the keep-alive probe goes unanswered.
+        await Wait.ForAsync(
+            () =>
+            {
+                clock.Advance(TimeSpan.FromMilliseconds(500));
+                return Volatile.Read(ref faults) == 1;
+            },
+            "the unanswered probe faults the link");
+        carrier.Busy.Should().BeNull();
+
+        // It is back: it answers the probe and accepts the progress enable.
+        io.Reply = line =>
+            line == RssiQuery ? ".j07064-456C9\r." :
+            line.StartsWith(ProgressOn, StringComparison.Ordinal) ? "." :
+            null;
+        await Wait.ForAsync(
+            () =>
+            {
+                clock.Advance(TimeSpan.FromMilliseconds(500));
+                return logs.Lines.Contains("ofdm-fm vhf: radio link back, progress messages on again");
+            },
+            "the healed link has its progress messages enabled");
+        Volatile.Read(ref heals).Should().Be(1);
+        Count(io.Written, ProgressOn).Should().Be(1, "one enable for one recovery, never repeated");
+        io.Written.Should().NotContain("^", "nothing resets the radio");
+
+        await ReportAsync(radio, io, Busy, busy: true);
+        carrier.Busy.Should().BeTrue("the radio's reports are believed again");
+        carrier.Detach();
+    }
+
+    [Fact]
     public async Task Disposing_the_port_detaches_before_the_radio_goes()
     {
         var clock = new FakeTimeProvider();
@@ -160,7 +280,7 @@ public sealed class OfdmFmRadioCarrierTests
         await using TaitCcdiRadio radio = Radio(io, clock);
         var rig = Rig(clock, logs: null);
         OfdmFmPortTransport port = rig.Port;
-        port.Carrier.Attach(radio);
+        port.Carrier.Attach(radio, Name);
         await ReportAsync(radio, io, Busy, busy: true);
         port.Carrier.Busy.Should().BeTrue();
 
@@ -174,34 +294,34 @@ public sealed class OfdmFmRadioCarrierTests
     public void A_radio_without_carrier_is_not_attached()
     {
         var logs = new CapturingLoggerFactory();
-        var feed = new RadioCarrierFeed("ofdm-fm:x", logs.CreateLogger("ofdm"));
+        var feed = new RadioCarrier(time: null, logs.CreateLogger("ofdm"));
 
-        feed.Attach(new FakeRadioControl { Capabilities = RadioCapabilities.RssiRead });
+        feed.Attach(new FakeRadioControl { Capabilities = RadioCapabilities.RssiRead }, "ofdm-fm x");
 
         feed.Attached.Should().BeFalse();
         feed.Busy.Should().BeNull();
         logs.Lines.Should().Equal(
-            "ofdm-fm:x: no radio carrier (the radio reports no carrier), using the station's own detection");
+            "ofdm-fm x: no radio carrier (the radio reports no carrier), using the station's own detection");
     }
 
     [Fact]
     public void The_supervisor_says_why_a_port_has_no_radio_carrier()
     {
         var logs = new CapturingLoggerFactory();
-        var feed = new RadioCarrierFeed("ofdm-fm:x", logs.CreateLogger("ofdm"));
+        var feed = new RadioCarrier(time: null, logs.CreateLogger("ofdm"));
         var tait = new PortRadioConfig { Kind = "tait-ccdi", Port = "/dev/ttyUSB0" };
 
-        PortSupervisor.FeedRadioCarrier(feed, config: null, radio: null);
-        PortSupervisor.FeedRadioCarrier(feed, tait, radio: null);
-        PortSupervisor.FeedRadioCarrier(feed, new PortRadioConfig { Kind = "rig" }, new FakeRadioControl());
+        PortSupervisor.FeedRadioCarrier(feed, "ofdm-fm x", config: null, radio: null);
+        PortSupervisor.FeedRadioCarrier(feed, "ofdm-fm x", tait, radio: null);
+        PortSupervisor.FeedRadioCarrier(feed, "ofdm-fm x", new PortRadioConfig { Kind = "rig" }, new FakeRadioControl());
 
         feed.Attached.Should().BeFalse();
         logs.Lines.Should().Equal(
-            "ofdm-fm:x: no radio carrier (no radio on the port), using the station's own detection",
-            "ofdm-fm:x: no radio carrier (radio not open), using the station's own detection",
-            "ofdm-fm:x: no radio carrier (radio kind rig), using the station's own detection");
+            "ofdm-fm x: no radio carrier (no radio on the port), using the station's own detection",
+            "ofdm-fm x: no radio carrier (radio not open), using the station's own detection",
+            "ofdm-fm x: no radio carrier (radio kind rig), using the station's own detection");
 
-        PortSupervisor.FeedRadioCarrier(feed, tait, new FakeRadioControl());
+        PortSupervisor.FeedRadioCarrier(feed, "ofdm-fm x", tait, new FakeRadioControl());
         feed.Attached.Should().BeTrue();
     }
 
@@ -327,6 +447,17 @@ public sealed class OfdmFmRadioCarrierTests
         return told;
     }
 
+    private static int Count(string text, string part)
+    {
+        int count = 0;
+        for (int at = text.IndexOf(part, StringComparison.Ordinal); at >= 0; at = text.IndexOf(part, at + part.Length, StringComparison.Ordinal))
+        {
+            count++;
+        }
+
+        return count;
+    }
+
     /// <summary>One receive block through the station, then the clock moves on by its length.</summary>
     private static async Task StepAsync(FakeTimeProvider clock, OfdmFmPortTransport port, Pipe input)
     {
@@ -369,8 +500,15 @@ public sealed class OfdmFmRadioCarrierTests
         private readonly StringBuilder _written = new();
         private readonly Lock _gate = new();
 
-        /// <summary>A reply to a written line (without its CR), or null for none.</summary>
-        public Func<string, string?>? Reply { get; init; }
+        private volatile Func<string, string?>? _reply;
+
+        /// <summary>A reply to a written line (without its CR), or null for none. The test may
+        /// change it while the driver runs.</summary>
+        public Func<string, string?>? Reply
+        {
+            get => _reply;
+            set => _reply = value;
+        }
 
         public string PortName => "fake-ccdi";
 
