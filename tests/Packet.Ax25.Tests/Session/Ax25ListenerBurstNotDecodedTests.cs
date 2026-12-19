@@ -13,7 +13,7 @@ namespace Packet.Ax25.Tests.Session;
 /// session's own T1-expiry transition (an enquiry, then the retransmission) goes at once instead of T1 later. Only when the link is waiting on exactly those frames. Fake clock only; the notice is
 /// raised on the pump thread as the contract says, and a handler's whole reaction is over by the time it returns, so after waiting for the handler the counts are exact.
 /// </summary>
-public class Ax25ListenerBurstNotDecodedTests
+public partial class Ax25ListenerBurstNotDecodedTests
 {
     private static readonly Callsign LocalCall = new("M9YYY", 0);
     private static readonly Callsign PeerCall = new("GB7BPQ", 1);

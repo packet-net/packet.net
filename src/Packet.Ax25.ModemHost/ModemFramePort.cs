@@ -176,6 +176,23 @@ public sealed class ModemFramePort : IDisposable
         }
     }
 
+    /// <summary>True when a frame of the link <paramref name="local"/> to <paramref name="remote"/> was handed to the modem after the one tagged <paramref name="tag"/> and is still remembered (as for <see cref="SentFrameOf"/>).</summary>
+    public bool SentOnLinkSince(long tag, string local, string remote)
+    {
+        lock (_gate)
+        {
+            foreach (long later in _sentOrder)
+            {
+                if (later > tag && _sentFrames.TryGetValue(later, out SentFrame sent) && sent.Local == local && sent.Remote == remote)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
+
     /// <summary>Sends a whole AX.25 frame as a datagram of protocol 0x00. The task's result is the modem's report of the transmission (its upper reply wait among it).</summary>
     public Task<TransmittedEvent?> TransmitReporting(byte[] frame)
     {

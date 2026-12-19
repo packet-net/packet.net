@@ -1,4 +1,5 @@
 using Packet.Ax25;
+using Packet.Ax25.Transport;
 using Packet.Core;
 
 namespace Packet.Ax25.ModemHost;
@@ -118,8 +119,8 @@ public static class Ax25Hops
     }
 
     /// <summary>
-    /// Which link a frame we sent belongs to (our station and the far one, as <c>CALL-SSID</c> text: the frame's source and first destination) and, for an I frame, its N(S) when the link's width is known.
-    /// Null when the frame does not parse.
+    /// Which link a frame we sent belongs to (our station and the far one, as <c>CALL-SSID</c> text: the frame's source and first destination) and, for an I frame, its N(S) when the link's width is known; for a
+    /// supervisory frame, its kind, N(R), P/F bit and command/response when the width is known (<see cref="SentFrame.Supervisory"/>). Null when the frame does not parse.
     /// </summary>
     public static SentFrame? Identify(ReadOnlySpan<byte> frame, bool? extended)
     {
@@ -129,13 +130,29 @@ public static class Ax25Hops
         }
 
         bool isI = first.FrameType == Ax25FrameType.I;
-        int? sendNumber = null;
-        if (isI && extended is { } wide && Ax25Frame.TryParse(frame, Options, wide, out Ax25Frame? parsed))
+        LinkSupervisoryKind? kind = first.FrameType switch
         {
-            sendNumber = parsed.Ns;
+            Ax25FrameType.Rr => LinkSupervisoryKind.Rr,
+            Ax25FrameType.Rnr => LinkSupervisoryKind.Rnr,
+            Ax25FrameType.Rej => LinkSupervisoryKind.Rej,
+            Ax25FrameType.Srej => LinkSupervisoryKind.Srej,
+            _ => null,
+        };
+        int? sendNumber = null;
+        LinkSupervisoryFrame? supervisory = null;
+        if ((isI || kind is not null) && extended is { } wide && Ax25Frame.TryParse(frame, Options, wide, out Ax25Frame? parsed))
+        {
+            if (isI)
+            {
+                sendNumber = parsed.Ns;
+            }
+            else
+            {
+                supervisory = new LinkSupervisoryFrame(kind!.Value, parsed.Nr, parsed.PollFinal, parsed.IsCommand);
+            }
         }
 
-        return new SentFrame(Station(first.Source), Station(first.Destination), isI, extended, sendNumber);
+        return new SentFrame(Station(first.Source), Station(first.Destination), isI, extended, sendNumber) { Supervisory = supervisory, IsSupervisory = kind is not null };
     }
 
     /// <summary>The kind of a frame that says what width a link's control fields have (SABM, SABME, UA, DM) and the key of the two stations it is between, or null for any other frame.</summary>
@@ -167,4 +184,11 @@ public static class Ax25Hops
 }
 
 /// <summary>A frame this station sent: the link it was on (<paramref name="Local"/> to <paramref name="Remote"/>), whether it was an I frame, the link's width when known, and the I frame's N(S) when the width is known.</summary>
-public readonly record struct SentFrame(string Local, string Remote, bool IsI, bool? Extended, int? SendNumber);
+public readonly record struct SentFrame(string Local, string Remote, bool IsI, bool? Extended, int? SendNumber)
+{
+    /// <summary>For a supervisory frame (RR, RNR, REJ, SREJ) on a link whose width is known: what it was. Null for any other frame, or when the width is not known.</summary>
+    public LinkSupervisoryFrame? Supervisory { get; init; }
+
+    /// <summary>True for a supervisory frame (RR, RNR, REJ, SREJ) whatever the link's width: <see cref="Supervisory"/> says more when the width is known.</summary>
+    public bool IsSupervisory { get; init; }
+}

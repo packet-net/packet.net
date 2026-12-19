@@ -41,7 +41,8 @@ public interface ILinkAdvisor
     LinkAdvice? AdviceFor(string peer);
 
     /// <summary>
-    /// Raised when the modem says a burst this station sent was heard by the far end and its payload failed to decode, and the burst carried I frames of one link (see <see cref="LinkBurstNotDecoded"/>). The
+    /// Raised when the modem says a burst this station sent was heard by the far end and its payload failed to decode, and the burst carried I frames of one link, or only supervisory frames of one link (see
+    /// <see cref="LinkBurstNotDecoded"/>: <see cref="LinkBurstNotDecoded.SendNumbers"/> is empty for the second kind). The
     /// transport has already judged what it can: the tags are its own, it is not a repeat or a report older than one already passed on. The consumer judges the rest against its link state and sets
     /// <see cref="LinkBurstNotDecoded.Outcome"/>. Raised on the thread that enumerates <c>ReceiveAsync</c>, between frames and after every frame already handed up has been through the consumer, so a handler may send.
     /// A transport that never states the report never raises it; the default does nothing.
@@ -62,8 +63,8 @@ public interface ILinkAdvisor
 public readonly record struct LinkBurstFinished(string? From, bool Decoded);
 
 /// <summary>
-/// A burst this station sent was heard and not decoded by the far end, and it carried I frames of the link <see cref="Local"/> to <see cref="Remote"/>. A hint: the report has no sequence number and the modem
-/// resends nothing.
+/// A burst this station sent was heard and not decoded by the far end, and it carried I frames of the link <see cref="Local"/> to <see cref="Remote"/>, or only supervisory frames of it (then
+/// <see cref="SendNumbers"/> is empty and <see cref="SupervisoryFrames"/> says what they were). A hint: the report has no sequence number and the modem resends nothing.
 /// </summary>
 public sealed class LinkBurstNotDecoded(string local, string remote, bool extended, IReadOnlyList<int> sendNumbers)
 {
@@ -79,11 +80,34 @@ public sealed class LinkBurstNotDecoded(string local, string remote, bool extend
     /// <summary>The N(S) of each I frame in the burst, in the order sent.</summary>
     public IReadOnlyList<int> SendNumbers { get; } = sendNumbers;
 
+    /// <summary>The supervisory frames of the link in the burst, in the order sent, when the burst held no I frame of the link. Empty otherwise.</summary>
+    public IReadOnlyList<LinkSupervisoryFrame> SupervisoryFrames { get; init; } = [];
+
     /// <summary>Set by the consumer to true when it acted on the report (not when it only logged it).</summary>
     public bool Acted { get; set; }
 
     /// <summary>Set by the consumer: what it did, for the log (<c>T1 expired early</c>, or <c>log only: ...</c> with the reason). Null when nothing handled it.</summary>
     public string? Outcome { get; set; }
+}
+
+/// <summary>A supervisory frame this station sent, as far as a <see cref="LinkBurstNotDecoded"/> consumer needs it.</summary>
+/// <param name="Kind">RR, RNR, REJ or SREJ.</param>
+/// <param name="ReceiveNumber">The frame's N(R).</param>
+/// <param name="PollFinal">The P or F bit.</param>
+/// <param name="Command">True for a command, false for a response.</param>
+public readonly record struct LinkSupervisoryFrame(LinkSupervisoryKind Kind, int ReceiveNumber, bool PollFinal, bool Command);
+
+/// <summary>The kind of a <see cref="LinkSupervisoryFrame"/>.</summary>
+public enum LinkSupervisoryKind
+{
+    /// <summary>Receive ready.</summary>
+    Rr = 0,
+    /// <summary>Receive not ready.</summary>
+    Rnr = 1,
+    /// <summary>Reject.</summary>
+    Rej = 2,
+    /// <summary>Selective reject.</summary>
+    Srej = 3,
 }
 
 /// <summary>What the transport currently knows about the path to one peer.</summary>
