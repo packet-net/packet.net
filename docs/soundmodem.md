@@ -193,6 +193,8 @@ means the machine is behind the audio), and `ignoredSettingsCount`.
 
 The port also tells the AX.25 stack when the channel is busy or a received burst is still being decoded, and when a burst has finished: the stack holds its timers over the first and acknowledges at the second, so a reply that has begun is never cut short and an acknowledgement does not wait for its own timer. Nothing is set for this.
 
+With a Tait on the port's `radio:` block (`kind: tait-ccdi`), the station also takes the radio's own carrier indication, which arrives in a few milliseconds where the audio takes most of a second. It reads the CCDI progress messages the node already turns on when it opens the radio, over that same connection: the control port is never opened twice, and nothing is sent for it. Until the radio first reports, and whenever its control link is down or busy with something else, the station falls back to its own detection, and the log says so in one line. Carrier follows the channel's squelch, not the receive audio. Nothing is set for this.
+
 The same figures feed NET/ROM. A level 4 circuit whose first hop is this port
 keeps its retransmit timeout at or above that link's T1 instead of the fixed five
 seconds, and the routing snapshot shows the rate each way beside the neighbour.
