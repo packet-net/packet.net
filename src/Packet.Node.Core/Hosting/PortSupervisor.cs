@@ -1514,6 +1514,15 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
             }
         }
 
+        // An ofdm-fm station takes its carrier indication from the port's Tait (#1103): the radio
+        // opened above, shared, never a second open of its control port. Attached last in the
+        // radio arm, so every later failure path disposes the transport (which detaches it)
+        // before the radio.
+        if (modemTransport is OfdmFmPortTransport ofdmCarrierPort)
+        {
+            FeedRadioCarrier(ofdmCarrierPort.Carrier, $"ofdm-fm {port.Id}", port.Radio, radio);
+        }
+
         // Native carrier-sense CSMA (OQ-012): when a radio with hardware DCD is attached, feed
         // its carrier-sense into the listener's medium-access gate so the AX.25 stack itself
         // defers keyups while the channel is busy - the native seam, owned by the stack rather
@@ -2379,6 +2388,31 @@ public sealed partial class PortSupervisor : IAsyncDisposable, Applications.ILoc
             }
         }, CancellationToken.None);
         return true;
+    }
+
+    /// <summary>
+    /// Gives an ofdm-fm port's station its radio's carrier (#1103): the port's open Tait, if it has
+    /// one, otherwise one line saying why not. The radio is borrowed: the feed sends it nothing and
+    /// the port still disposes it, after the transport.
+    /// </summary>
+    internal static void FeedRadioCarrier(RadioCarrier feed, string portName, PortRadioConfig? config, IRadioControl? radio)
+    {
+        if (config is null)
+        {
+            feed.Unavailable("no radio on the port", portName);
+        }
+        else if (radio is null)
+        {
+            feed.Unavailable("radio not open", portName);
+        }
+        else if (!RadioKinds.Is(config.Kind, RadioKinds.TaitCcdi))
+        {
+            feed.Unavailable($"radio kind {config.Kind}", portName);
+        }
+        else
+        {
+            feed.Attach(radio, portName);
+        }
     }
 
     /// <summary>

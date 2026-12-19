@@ -592,8 +592,8 @@ public class OfdmFmPortTransportTests
             // The production open path, with the device open replaced by this fake. It returns a
             // host that has NOT been started, exactly as the real prepared open does; a transport
             // that started it again would throw "the channel host is already running".
-            OfdmFmPortTransport.DeviceOpener = (_, _, _) => Task.FromResult(
-                SoundModemChannelHost.Prepare(Rate, input, audio, audio, clock));
+            OfdmFmPortTransport.DeviceOpener = (_, _, carrier, _) => Task.FromResult(
+                SoundModemChannelHost.Prepare(Rate, input, audio, audio, clock, busySource: carrier));
             port = await OfdmFmPortTransport.OpenAsync(config, "M0LTE", directory, clock);
 
             port.Note.Should().NotBeNull();
@@ -635,8 +635,8 @@ public class OfdmFmPortTransportTests
         OfdmFmPortTransport? port = null;
         try
         {
-            OfdmFmPortTransport.DeviceOpener = (_, _, _) => Task.FromResult(
-                SoundModemChannelHost.Prepare(Rate, input, audio, audio, clock));
+            OfdmFmPortTransport.DeviceOpener = (_, _, carrier, _) => Task.FromResult(
+                SoundModemChannelHost.Prepare(Rate, input, audio, audio, clock, busySource: carrier));
             port = await OfdmFmPortTransport.OpenAsync(
                 config, "M0LTE", directory, clock, logs.CreateLogger("ofdm"));
 

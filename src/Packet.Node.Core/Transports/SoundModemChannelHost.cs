@@ -1,6 +1,7 @@
 using M0LTE.Dsp;
 using M0LTE.Radio.Audio;
 using Packet.Node.Core.Configuration;
+using Packet.SoundModem.CarrierSense;
 using Packet.SoundModem.Channel;
 using Packet.SoundModem.FlexRadio;
 
@@ -48,7 +49,7 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
 
     private SoundModemChannelHost(
         int dspRate, IAudioInput input, IAudioOutput output, IPttControl ptt, IAsyncDisposable? deviceOwner,
-        TimeProvider? time, int receiveBlockMilliseconds)
+        TimeProvider? time, int receiveBlockMilliseconds, IChannelBusySource? busySource)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(receiveBlockMilliseconds, 1);
 
@@ -69,18 +70,20 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
         _ptt = ptt;
         _deviceOwner = deviceOwner;
         _receiveBlockMilliseconds = receiveBlockMilliseconds;
-        Channel = new SoundModemChannel(dspRate, time);
+        Channel = new SoundModemChannel(dspRate, time, channelBusySource: busySource);
     }
 
     /// <summary>
     /// Builds the host over explicit audio endpoints (the test seam) without starting it: the
     /// caller finishes its own construction and then calls <see cref="Start"/>, so a failure
     /// before the pumps run leaves no thread behind. The transport owns the endpoints from here.
+    /// <paramref name="busySource"/> is the channel's carrier indication from outside the audio
+    /// (the radio's), fixed for the channel's life; null leaves it on its own detection.
     /// </summary>
     internal static SoundModemChannelHost Prepare(
         int dspRate, IAudioInput input, IAudioOutput output, IPttControl ptt, TimeProvider? time = null,
-        int receiveBlockMilliseconds = DefaultReceiveBlockMilliseconds)
-        => new(dspRate, input, output, ptt, deviceOwner: null, time, receiveBlockMilliseconds);
+        int receiveBlockMilliseconds = DefaultReceiveBlockMilliseconds, IChannelBusySource? busySource = null)
+        => new(dspRate, input, output, ptt, deviceOwner: null, time, receiveBlockMilliseconds, busySource);
 
     /// <summary>Starts the RX pump and the channel's transmitter. Once only.</summary>
     internal void Start()
@@ -109,7 +112,7 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
         TimeProvider? time = null)
         => OpenCoreAsync(
             device, dspRate, captureRate, pttSpec, flex, flexPacketBuffer, start: true, time: time,
-            DefaultReceiveBlockMilliseconds, cancellationToken: cancellationToken);
+            DefaultReceiveBlockMilliseconds, busySource: null, cancellationToken: cancellationToken);
 
     /// <summary>
     /// Opens the device backend and builds the host WITHOUT starting its pumps. A consumer that
@@ -125,10 +128,11 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
         int flexPacketBuffer,
         CancellationToken cancellationToken,
         TimeProvider? time = null,
-        int receiveBlockMilliseconds = DefaultReceiveBlockMilliseconds)
+        int receiveBlockMilliseconds = DefaultReceiveBlockMilliseconds,
+        IChannelBusySource? busySource = null)
         => OpenCoreAsync(
             device, dspRate, captureRate, pttSpec, flex, flexPacketBuffer, start: false, time: time,
-            receiveBlockMilliseconds, cancellationToken: cancellationToken);
+            receiveBlockMilliseconds, busySource, cancellationToken: cancellationToken);
 
     private static async Task<SoundModemChannelHost> OpenCoreAsync(
         string device,
@@ -140,13 +144,14 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
         bool start,
         TimeProvider? time,
         int receiveBlockMilliseconds,
+        IChannelBusySource? busySource,
         CancellationToken cancellationToken)
     {
         if (DeviceEndpoints is { } endpoints)
         {
             (IAudioInput fakeInput, IAudioOutput fakeOutput, IPttControl fakePtt) =
                 endpoints(device, dspRate, captureRate);
-            return Started(dspRate, fakeInput, fakeOutput, fakePtt, deviceOwner: null, time, receiveBlockMilliseconds, start);
+            return Started(dspRate, fakeInput, fakeOutput, fakePtt, deviceOwner: null, time, receiveBlockMilliseconds, busySource, start);
         }
 
         if (SoundModemFlexDevice.IsFlex(device))
@@ -158,7 +163,7 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
                     .OpenAsync(device, dspRate, flex, flexPacketBuffer, cancellationToken)
                     .ConfigureAwait(false);
                 // The FlexRuntime owns Input/Output/Ptt and keys the radio itself.
-                return Started(dspRate, runtime.Input, runtime.Output, runtime.Ptt, deviceOwner: runtime, time, receiveBlockMilliseconds, start);
+                return Started(dspRate, runtime.Input, runtime.Output, runtime.Ptt, deviceOwner: runtime, time, receiveBlockMilliseconds, busySource, start);
             }
             catch
             {
@@ -183,7 +188,7 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
                 ? new AlsaAudioOutput(device, dspRate)
                 : new UpsamplingAudioOutput(new AlsaAudioOutput(device, captureRate), dspRate);
             ptt = SoundModemPtt.Create(pttSpec);
-            return Started(dspRate, input, output, ptt, deviceOwner: null, time, receiveBlockMilliseconds, start);
+            return Started(dspRate, input, output, ptt, deviceOwner: null, time, receiveBlockMilliseconds, busySource, start);
         }
         catch
         {
@@ -197,9 +202,9 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
     /// <summary>Builds over a device that is open, and starts it when the caller asked. A start-up failure disposes the endpoints here.</summary>
     private static SoundModemChannelHost Started(
         int dspRate, IAudioInput input, IAudioOutput output, IPttControl ptt, IAsyncDisposable? deviceOwner,
-        TimeProvider? time, int receiveBlockMilliseconds, bool start)
+        TimeProvider? time, int receiveBlockMilliseconds, IChannelBusySource? busySource, bool start)
     {
-        var host = new SoundModemChannelHost(dspRate, input, output, ptt, deviceOwner, time, receiveBlockMilliseconds);
+        var host = new SoundModemChannelHost(dspRate, input, output, ptt, deviceOwner, time, receiveBlockMilliseconds, busySource);
         if (!start)
         {
             return host;

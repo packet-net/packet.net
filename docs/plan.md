@@ -1458,6 +1458,15 @@ Most recent first. Format:
 What changed, why, where to look for details.
 ```
 
+### 2026-12-19 - An ofdm-fm port takes carrier from its Tait (#1103, step 2)
+
+The ofdm-fm station never got an external carrier indication: the channel was built with no busy source. It now gets the port's Tait carrier. `OfdmFmPortTransport` builds its channel over a `RadioCarrier` (an `IChannelBusySource`), which the station polls once per 20 ms receive block and passes on with `SetExternalBusy` on each change. `PortSupervisor` attaches the port's already-open radio when the `radio:` block is `tait-ccdi`; otherwise it logs one line saying why not. No new setting.
+- One opener: the source borrows the radio the port opened (the reconnect facade for a head-end radio). `f041` is the radio factory's, once per open, including every head-end reopen; nothing sends `^`.
+- Fail open (null, the station's own detection): before the radio's first progress report, while the driver is faulted or has cleared a stale busy, while the control port is in CCR or Transparent mode, after detach, and when a busy has held for over 60 s with no change (the bound the station puts on its own audio busy); the radio is trusted again at its next change. Each change is logged once, naming the port as `ofdm-fm <id>`.
+- A cabled Tait whose link comes back from faulted gets `f041` once more for that recovery. A radio that resets while its link stays up cannot be seen by the driver today (M0LTE/M0LTE.Tait.Ccdi issue linked from the PR); the 60 s busy bound covers the stuck-busy half of it.
+- Programming: the run stops the port, and the transport (which detaches the source) is disposed before the radio; the restarted port attaches the reopened radio to a new source. Tuning and hail need a NinoTNC, so they never run on an ofdm-fm port, and no running port enters CCR mode.
+- Tests (fake clock, the real CCDI driver over a scripted pipe, the real station observed through its detail trace): busy edges reach the station once per change, nothing before the first report, a lost port and a CCR session fail open, a busy held 5 min by a responsive radio stops holding the station at the bound and the next change is trusted, a healed link gets `f041` once, the port's one radio is shared, and a stop and restart hands over to the reopened radio. Step 3 (bench) is open.
+
 ### 2026-12-19 - The node takes pdn-soundmodem 0.120.0 and M0LTE.OfdmFm 0.8.3
 
 The OFDM-FM library 0.8.3 (learned per-neighbour lead-in and the fixes since 0.8.2) comes in through pdn-soundmodem 0.120.0; one M0LTE.OfdmFm version for every project. On the Tait pair it cut the mean 50 kB transfer from 37.1 s to 24.8 s and resent I frames from 322 to 137 against 0.8.2 on the same node. No node code change.

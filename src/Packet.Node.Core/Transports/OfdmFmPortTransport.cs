@@ -4,6 +4,7 @@ using M0LTE.Radio.Audio;
 using Packet.Ax25.ModemHost;
 using Packet.Ax25.Transport;
 using Packet.Node.Core.Configuration;
+using Packet.SoundModem.CarrierSense;
 using Packet.SoundModem.Channel;
 using Packet.SoundModem.Modems.OfdmFmStation;
 using OfdmFmLinkTuning = Packet.Ax25.OfdmFm.OfdmFmLinkTuning;
@@ -59,8 +60,9 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
     /// <summary>Test seam: where <see cref="OpenAsync(OfdmFmTransportConfig, string?, string?, TimeProvider?, ILogger?, CancellationToken)"/>
     /// gets its device. Null: the real prepared ALSA or Flex open. A test sets a fake here and
     /// calls the public open, so the whole production path is exercised - including the choice of
-    /// a host that has not been started, which the constructor starts once.</summary>
-    internal static Func<OfdmFmTransportConfig, TimeProvider?, CancellationToken, Task<SoundModemChannelHost>>? DeviceOpener { get; set; }
+    /// a host that has not been started, which the constructor starts once. The seam must build
+    /// the channel over the busy source it is given (the port's radio carrier).</summary>
+    internal static Func<OfdmFmTransportConfig, TimeProvider?, IChannelBusySource, CancellationToken, Task<SoundModemChannelHost>>? DeviceOpener { get; set; }
 
     private readonly SoundModemChannelHost _channelHost;
     private readonly OfdmFmStationHost _host;
@@ -69,6 +71,7 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
     private readonly OfdmFmLinkTuning _tuning;
     private readonly IdentificationNote? _note;
     private readonly RawCaptureWriter? _rawCapture;
+    private readonly RadioCarrier _carrier;
     private readonly string _endpoint;
     private readonly ILogger? _logger;
     private readonly TimeProvider _time;
@@ -108,14 +111,44 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
         ILogger? logger = null,
         OfdmFmRawCaptureConfig? rawCapture = null)
         : this(
-            SoundModemChannelHost.Prepare(
-                SampleRate, input, output, ptt, timeProvider,
-                SoundModemChannelHost.ShortReceiveBlockMilliseconds),
+            new RadioCarrier(timeProvider, logger),
+            input,
+            output,
+            ptt,
             timeProvider,
             options,
             random,
             callsign,
-            device: "test",
+            stateDirectory,
+            logger,
+            rawCapture)
+    {
+    }
+
+    private const string TestDevice = "test";
+
+    private OfdmFmPortTransport(
+        RadioCarrier carrier,
+        IAudioInput input,
+        IAudioOutput output,
+        IPttControl ptt,
+        TimeProvider? timeProvider,
+        OfdmFmStationHostOptions? options,
+        Random? random,
+        string? callsign,
+        string? stateDirectory,
+        ILogger? logger,
+        OfdmFmRawCaptureConfig? rawCapture)
+        : this(
+            SoundModemChannelHost.Prepare(
+                SampleRate, input, output, ptt, timeProvider,
+                SoundModemChannelHost.ShortReceiveBlockMilliseconds, carrier),
+            carrier,
+            timeProvider,
+            options,
+            random,
+            callsign,
+            device: TestDevice,
             stateDirectory,
             logger,
             rawCapture)
@@ -123,9 +156,11 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
     }
 
     /// <summary>Builds over an audio device that is open but not yet running, and starts it. A
-    /// failure releases whatever was built, the device included.</summary>
+    /// failure releases whatever was built, the device included. <paramref name="carrier"/> is the
+    /// busy source the channel was built over.</summary>
     internal OfdmFmPortTransport(
         SoundModemChannelHost channelHost,
+        RadioCarrier carrier,
         TimeProvider? timeProvider,
         OfdmFmStationHostOptions? options,
         Random? random,
@@ -136,10 +171,12 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
         OfdmFmRawCaptureConfig? rawCapture)
     {
         ArgumentNullException.ThrowIfNull(channelHost);
+        ArgumentNullException.ThrowIfNull(carrier);
         _channelHost = channelHost;
+        _carrier = carrier;
         _time = timeProvider ?? TimeProvider.System;
         _logger = logger;
-        _endpoint = $"ofdm-fm:{device}";
+        _endpoint = EndpointFor(device);
         _note = callsign is { Length: > 0 }
             ? new IdentificationNote(
                 Path.Combine(
@@ -157,6 +194,11 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
         RawCaptureWriter? capture = null;
         try
         {
+            if (!ReferenceEquals(channelHost.Channel.BusySource, carrier))
+            {
+                throw new InvalidOperationException("the ofdm-fm channel was not built over the port's radio carrier");
+            }
+
             // The tuning goes before the frame port and the transport, so the timer for a burst is
             // set before the port's report of that burst completes the send the stack awaits.
             host = new OfdmFmStationHost(channelHost.Channel, random ?? new Random(), Settings(options, _time, _note));
@@ -241,8 +283,8 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
             stateDirectory,
             timeProvider,
             logger,
-            token => DeviceOpener is { } opener
-                ? opener(config, timeProvider, token)
+            (carrier, token) => DeviceOpener is { } opener
+                ? opener(config, timeProvider, carrier, token)
                 : SoundModemChannelHost.PrepareAsync(
                     config.Device,
                     SampleRate,
@@ -252,7 +294,8 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
                     flexPacketBuffer: 0,
                     token,
                     timeProvider,
-                    SoundModemChannelHost.ShortReceiveBlockMilliseconds),
+                    SoundModemChannelHost.ShortReceiveBlockMilliseconds,
+                    carrier),
             cancellationToken);
     }
 
@@ -267,15 +310,17 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
         string? stateDirectory,
         TimeProvider? timeProvider,
         ILogger? logger,
-        Func<CancellationToken, Task<SoundModemChannelHost>> prepareChannel,
+        Func<IChannelBusySource, CancellationToken, Task<SoundModemChannelHost>> prepareChannel,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(prepareChannel);
-        SoundModemChannelHost channel = await prepareChannel(cancellationToken).ConfigureAwait(false);
+        var carrier = new RadioCarrier(timeProvider, logger);
+        SoundModemChannelHost channel = await prepareChannel(carrier, cancellationToken).ConfigureAwait(false);
 
         var transport = new OfdmFmPortTransport(
             channel,
+            carrier,
             timeProvider,
             new OfdmFmStationHostOptions { OccupiedBandwidthKhz = config.OccupiedBandwidthKhz },
             random: null,
@@ -297,6 +342,10 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
     /// <summary>The channel the station listens on, for a test that sets the access parameters or
     /// waits on its queue. Not part of the port's surface.</summary>
     internal SoundModemChannel Channel => _channelHost.Channel;
+
+    /// <summary>The port's carrier indication from its radio (#1103). The port supervisor attaches
+    /// the port's open radio to it, or says why there is none. Not part of the port's surface.</summary>
+    internal RadioCarrier Carrier => _carrier;
 
     /// <summary>The station, for a test that watches what the modem reported. Not part of the
     /// port's surface.</summary>
@@ -343,6 +392,8 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
     /// <see cref="OfdmFmStationHostOptions"/> must be added here too, or a caller's value is
     /// silently lost.
     /// </summary>
+    private static string EndpointFor(string device) => $"ofdm-fm:{device}";
+
     private static OfdmFmStationHostOptions Settings(
         OfdmFmStationHostOptions? options, TimeProvider time, IdentificationNote? note)
     {
@@ -535,6 +586,10 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
 
             _disposed = true;
         }
+
+        // Stop reading the radio first: the port disposes the radio after this transport, and the
+        // station must not read a radio that is on its way out.
+        _carrier.Detach();
 
         // Unsubscribe before the things that raise them go, then the stack's side (it unsubscribes
         // from the host), the port, the tuning and the station, and the audio device last: the
