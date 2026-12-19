@@ -270,4 +270,50 @@ public class OfdmFmConfigTests
             OccupiedBandwidthKhz = M0LTE.OfdmFm.Station.MinimumOccupiedBandwidthKhz,
         })).IsValid.Should().BeTrue();
     }
+
+    // #1103: an ofdm-fm port takes its carrier from a cabled Tait. #1106 built that without a
+    // config that passes the validator, so these load the operator's YAML through the parser and
+    // the validator, as a first boot does.
+    private const string CabledTaitYaml = """
+        identity:
+          callsign: M0LTE-1
+        ports:
+          - id: ofdm
+            enabled: true
+            transport:
+              kind: ofdm-fm
+              device: "plughw:CARD=Tait1,DEV=0"
+              ptt: cm108:/dev/hidraw0
+            radio:
+              kind: tait-ccdi
+              {0}
+        """;
+
+    [Theory]
+    [InlineData("port: /dev/serial/by-id/usb-TaitInterface-if00-port0")]
+    [InlineData("serial: \"1G000123\"")]
+    public void A_cabled_tait_on_an_ofdm_fm_port_validates(string binding)
+    {
+        var config = NodeConfigYaml.Parse(CabledTaitYaml.Replace("{0}", binding, StringComparison.Ordinal));
+
+        var result = Validator.Validate(config);
+
+        result.IsValid.Should().BeTrue(string.Join("; ", result.Errors.Select(e => e.ErrorMessage)));
+        config.Ports[0].Transport.Should().BeOfType<OfdmFmTransportConfig>();
+        config.Ports[0].Radio!.Kind.Should().Be("tait-ccdi");
+    }
+
+    [Fact]
+    public void A_head_end_bound_radio_on_an_ofdm_fm_port_is_refused()
+    {
+        // The port's audio is on this machine, so its radio is too: a radio on a head-end
+        // elsewhere would be the split pair the head-end rule exists to refuse.
+        var config = NodeConfigYaml.Parse(CabledTaitYaml.Replace(
+            "{0}", "headEndId: he1\n      deviceId: tait-1", StringComparison.Ordinal));
+
+        var result = Validator.Validate(config);
+
+        result.IsValid.Should().BeFalse();
+        result.Errors.Should().Contain(e => e.ErrorMessage.Contains("head-end-bound radio"));
+    }
 }

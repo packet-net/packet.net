@@ -90,9 +90,10 @@ public sealed class PortConfigValidator : AbstractValidator<PortConfig>
 
         // Optional radio-control attachment. Its own fields are validated by PortRadioValidator;
         // additionally the block must pair with a transport that has a co-located radio:
-        //  - a LOCAL radio (port/serial) needs a local serial-modem transport (serial-kiss /
-        //    nino-tnc) - its control channel is a second serial cable beside the modem's, which a
-        //    kiss-tcp / AXUDP port doesn't physically have.
+        //  - a LOCAL radio (port/serial) needs a local modem transport (serial-kiss / nino-tnc /
+        //    ofdm-fm) - its control channel is a second cable beside the modem's serial or audio
+        //    one, which a kiss-tcp / AXUDP port doesn't physically have. An ofdm-fm port takes the
+        //    radio's carrier from it (#1103).
         //  - a HEAD-END-bound radio needs the co-located full-control NinoTNC on the same head-end
         //    (nino-tnc-tcp) - the modem+radio pair is always on one instance. This lifts the
         //    serial-only rule specifically for head-end ports; a kiss-tcp (LinBPQ) port still can't
@@ -127,10 +128,10 @@ public sealed class PortConfigValidator : AbstractValidator<PortConfig>
                 // the rig arm above must not weaken any of them.
                 When(p => !p.Radio!.IsHeadEndBound, () =>
                     RuleFor(p => p.Transport)
-                        .Must(t => t is SerialKissTransport or NinoTncTransport)
+                        .Must(t => t is SerialKissTransport or NinoTncTransport or OfdmFmTransportConfig)
                         .WithMessage(p =>
-                            $"a local radio (port/serial) is only valid on a serial-modem transport " +
-                            $"({TransportKinds.SerialKiss}, {TransportKinds.NinoTnc}) - a '{p.Transport?.Kind}' port has no " +
+                            $"a local radio (port/serial) is only valid on a local modem transport " +
+                            $"({TransportKinds.SerialKiss}, {TransportKinds.NinoTnc}, {TransportKinds.OfdmFm}) - a '{p.Transport?.Kind}' port has no " +
                             "locally-cabled radio control channel."));
 
                 When(p => p.Radio!.IsHeadEndBound, () =>

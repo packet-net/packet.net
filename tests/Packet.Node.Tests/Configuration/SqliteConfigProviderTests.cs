@@ -159,6 +159,35 @@ public sealed class SqliteConfigProviderTests : IDisposable
     }
 
     [Fact]
+    public void First_boot_imports_an_ofdm_fm_port_with_a_cabled_tait()
+    {
+        // #1103: the shape an ofdm-fm port needs for its radio's carrier. The first boot of a
+        // node with this file used to stop with "a local radio (port/serial) is only valid on a
+        // serial-modem transport".
+        File.WriteAllText(yamlPath, """
+            identity:
+              callsign: M0LTE-1
+            ports:
+              - id: ofdm
+                enabled: true
+                transport:
+                  kind: ofdm-fm
+                  device: plughw:1,0
+                  ptt: cm108:/dev/hidraw0
+                radio:
+                  kind: tait-ccdi
+                  port: /dev/ttyUSB0
+            """);
+
+        using var provider = NewProvider(configPath: yamlPath);
+
+        var port = provider.Current.Ports.Should().ContainSingle().Subject;
+        port.Transport.Should().BeOfType<OfdmFmTransportConfig>();
+        port.Radio!.Kind.Should().Be("tait-ccdi");
+        port.Radio.Port.Should().Be("/dev/ttyUSB0");
+    }
+
+    [Fact]
     public void A_present_but_invalid_legacy_YAML_throws_at_boot()
     {
         // Blank callsign fails validation. The node must NOT silently template over an
