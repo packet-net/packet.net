@@ -48,8 +48,8 @@ public sealed record PortConfig
     /// behind this port's modem (e.g. a Tait CCDI programming/control port). When
     /// present, the port's transport is wrapped at bring-up so inbound frames carry
     /// per-frame RSSI/SNR metadata; a radio that fails to open degrades cleanly (the
-    /// port runs without metadata). Only valid on the serial-modem transport kinds
-    /// (<c>serial-kiss</c>, <c>nino-tnc</c>). Null = no radio attached. See
+    /// port runs without metadata). A local radio is valid on <c>serial-kiss</c>,
+    /// <c>nino-tnc</c> and <c>ofdm-fm</c> ports. Null = no radio attached. See
     /// <see cref="PortRadioConfig"/>.
     /// </summary>
     public PortRadioConfig? Radio { get; init; }

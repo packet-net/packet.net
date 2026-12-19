@@ -193,7 +193,21 @@ means the machine is behind the audio), and `ignoredSettingsCount`.
 
 The port also tells the AX.25 stack when the channel is busy or a received burst is still being decoded, and when a burst has finished: the stack holds its timers over the first and acknowledges at the second, so a reply that has begun is never cut short and an acknowledgement does not wait for its own timer. Nothing is set for this.
 
-With a Tait on the port's `radio:` block (`kind: tait-ccdi`), the station also takes the radio's own carrier indication. It does not depend on audio levels, and it lets the station use its 100 ms notice time. It reads the CCDI progress messages the node already turns on when it opens the radio, over that same connection: the control port is never opened twice. Until the radio first reports, whenever its control link is down or busy with something else, and when it has said busy for over 60 s without a change, the station falls back to its own detection, and the log says so in one line. When a cabled radio's link comes back after a fault, its progress messages are turned on again. Carrier follows the channel's squelch, not the receive audio. Nothing is set for this.
+With a Tait cabled to this machine on the port's `radio:` block (`kind: tait-ccdi`, with `port` or `serial`), the station also takes the radio's own carrier indication. It does not depend on audio levels, and it lets the station use its 100 ms notice time. It reads the CCDI progress messages the node already turns on when it opens the radio, over that same connection: the control port is never opened twice. Until the radio first reports, whenever its control link is down or busy with something else, and when it has said busy for over 60 s without a change, the station falls back to its own detection, and the log says so in one line. When a cabled radio's link comes back after a fault, its progress messages are turned on again. Carrier follows the channel's squelch, not the receive audio. Nothing is set for this.
+
+```yaml
+ports:
+  - id: ofdm
+    transport:
+      kind: ofdm-fm
+      device: plughw:1,0
+      ptt: cm108:/dev/hidraw0
+    radio:
+      kind: tait-ccdi
+      port: /dev/ttyUSB0
+```
+
+A head-end-bound radio (`headEndId`, `deviceId`) is not accepted on an `ofdm-fm` port: the port's audio is on this machine, so its radio is too.
 
 The same figures feed NET/ROM. A level 4 circuit whose first hop is this port
 keeps its retransmit timeout at or above that link's T1 instead of the fixed five

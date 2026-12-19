@@ -163,7 +163,7 @@ export interface PortLinkConfig { dial: LinkDialPreference; preConnectXid: LinkP
 // (preferred/stable - survives /dev/ttyUSB* renumbering and shared-USB-serial ambiguity) OR by device
 // path OR by a head-end device (headEndId + deviceId, the split-station binding the head-end adopt
 // flow writes): exactly one binding mode. A local (serial/port) radio is valid only on the
-// serial-modem transport kinds (serial-kiss, nino-tnc); a head-end-bound one pairs with the
+// local modem transport kinds (serial-kiss, nino-tnc, ofdm-fm); a head-end-bound one pairs with the
 // co-located nino-tnc-tcp modem; a `rig`-kind radio re-presents the port's rig: daemon and pairs with
 // any transport (server: PortConfigValidator's pairing rules). Null/absent = no radio attached.
 export interface RadioConfig {

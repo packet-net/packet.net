@@ -14,9 +14,8 @@ namespace Packet.Node.Core.Transports;
 /// <remarks>
 /// <para><b>It borrows the port's radio.</b> The port supervisor opens the radio's control channel
 /// once, enables its progress messages (<c>f041</c>, in the radio factory) and hands the open radio
-/// here with <see cref="Attach"/>. This class never opens a port and never resets the radio. A
-/// head-end radio is the reconnect facade, so the reading follows whichever driver is live, and a
-/// reopen goes through the factory, which enables progress messages again.</para>
+/// here with <see cref="Attach"/>. This class never opens a port and never resets the radio. The
+/// radio is always cabled to this machine: an <c>ofdm-fm</c> port takes no head-end-bound radio.</para>
 /// <para><b>It fails open.</b> <see cref="Busy"/> is null, so the station falls back to its own
 /// detection, while no radio is attached, before the radio has reported carrier at all (progress
 /// messages not confirmed), while its link is down or faulted, while something else has the
@@ -176,7 +175,7 @@ internal sealed partial class RadioCarrier : IChannelBusySource
     /// </summary>
     internal static bool? Read(IRadioControl radio)
     {
-        if (RadioControls.Live(radio) is TaitCcdiRadio tait
+        if (radio is TaitCcdiRadio tait
             && (tait.Mode != TaitProtocolMode.Command || tait.ConnectionState == TaitConnectionState.Faulted))
         {
             return null;

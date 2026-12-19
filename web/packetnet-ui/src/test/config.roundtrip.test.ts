@@ -217,19 +217,29 @@ describe("radio-control block survives the PortEditor save (saveDraft reconstruc
     const headEnd = { kind: "tait-ccdi" as const, headEndId: "shack-pi", deviceId: "tait-0" };
     const rigBacked = { kind: "rig" as const };
 
-    // A locally-cabled radio needs a local serial-modem transport.
+    // A locally-cabled radio needs a local modem transport.
     expect(radioPairsWith(local, "serial-kiss")).toBe(true);
     expect(radioPairsWith(local, "nino-tnc")).toBe(true);
+    expect(radioPairsWith(local, "ofdm-fm")).toBe(true);
     expect(radioPairsWith(local, "kiss-tcp")).toBe(false);
     expect(radioPairsWith(local, "nino-tnc-tcp")).toBe(false);
     // A head-end-bound radio pairs with the co-located full-control NinoTNC, and nothing else.
     expect(radioPairsWith(headEnd, "nino-tnc-tcp")).toBe(true);
     expect(radioPairsWith(headEnd, "serial-kiss")).toBe(false);
+    expect(radioPairsWith(headEnd, "ofdm-fm")).toBe(false);
     // A rig-backed radio has no cable at all: any transport.
     expect(radioPairsWith(rigBacked, "kiss-tcp")).toBe(true);
     expect(radioPairsWith(rigBacked, "soundmodem")).toBe(true);
     // No radio pairs with everything.
     expect(radioPairsWith(null, "axudp")).toBe(true);
+  });
+
+  it("an ofdm-fm port keeps its cabled Tait through a save (#1103)", () => {
+    const radio = { kind: "tait-ccdi" as const, port: "/dev/ttyUSB0" };
+    const draft = draftWith({ kind: "ofdm-fm", device: "plughw:1,0", ptt: "cm108:/dev/hidraw0" }, radio);
+    const out = wireRoundTrip(portDraftToConfig(draft));
+    expect(out.transport.kind).toBe("ofdm-fm");
+    expect(out.radio).toEqual(radio);
   });
 
   it("a port with no radio reconstructs radio as null (not undefined-dropped)", () => {

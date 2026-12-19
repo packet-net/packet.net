@@ -90,9 +90,10 @@ public sealed class PortConfigValidator : AbstractValidator<PortConfig>
 
         // Optional radio-control attachment. Its own fields are validated by PortRadioValidator;
         // additionally the block must pair with a transport that has a co-located radio:
-        //  - a LOCAL radio (port/serial) needs a local serial-modem transport (serial-kiss /
-        //    nino-tnc) - its control channel is a second serial cable beside the modem's, which a
-        //    kiss-tcp / AXUDP port doesn't physically have.
+        //  - a LOCAL radio (port/serial) needs a local modem transport (serial-kiss / nino-tnc /
+        //    ofdm-fm) - its control channel is a second cable beside the modem's serial or audio
+        //    one, which a kiss-tcp / AXUDP port doesn't physically have. An ofdm-fm port takes the
+        //    radio's carrier from it (#1103).
         //  - a HEAD-END-bound radio needs the co-located full-control NinoTNC on the same head-end
         //    (nino-tnc-tcp) - the modem+radio pair is always on one instance. This lifts the
         //    serial-only rule specifically for head-end ports; a kiss-tcp (LinBPQ) port still can't
@@ -127,11 +128,21 @@ public sealed class PortConfigValidator : AbstractValidator<PortConfig>
                 // the rig arm above must not weaken any of them.
                 When(p => !p.Radio!.IsHeadEndBound, () =>
                     RuleFor(p => p.Transport)
-                        .Must(t => t is SerialKissTransport or NinoTncTransport)
+                        .Must(t => t is SerialKissTransport or NinoTncTransport or OfdmFmTransportConfig)
                         .WithMessage(p =>
-                            $"a local radio (port/serial) is only valid on a serial-modem transport " +
-                            $"({TransportKinds.SerialKiss}, {TransportKinds.NinoTnc}) - a '{p.Transport?.Kind}' port has no " +
+                            $"a local radio (port/serial) is only valid on a local modem transport " +
+                            $"({TransportKinds.SerialKiss}, {TransportKinds.NinoTnc}, {TransportKinds.OfdmFm}) - a '{p.Transport?.Kind}' port has no " +
                             "locally-cabled radio control channel."));
+
+                // An ofdm-fm port can key over a serial line (`ptt: serial:<device>`): that line
+                // must not be the radio's control port, which the node opens for itself (#1103).
+                When(p => !p.Radio!.IsHeadEndBound && p.Transport is OfdmFmTransportConfig, () =>
+                    RuleFor(p => p)
+                        .Must(p => !SameSerialDevice(
+                            SoundModemValidator.SerialPttDevice(((OfdmFmTransportConfig)p.Transport).Ptt), p.Radio!.Port))
+                        .WithMessage(p =>
+                            $"ofdm-fm `ptt` and `radio.port` name the same serial device ('{p.Radio!.Port}'): " +
+                            "the radio's control port cannot also key it. Key over another device, or with cm108."));
 
                 When(p => p.Radio!.IsHeadEndBound, () =>
                 {
@@ -159,6 +170,14 @@ public sealed class PortConfigValidator : AbstractValidator<PortConfig>
             });
         });
     }
+
+    // Two device paths name one serial device: equal as written, or once symlinks are followed
+    // (a /dev/serial/by-id path and the /dev/ttyUSB it points at).
+    private static bool SameSerialDevice(string? a, string? b) =>
+        !string.IsNullOrWhiteSpace(a) && !string.IsNullOrWhiteSpace(b)
+        && (string.Equals(a, b, StringComparison.Ordinal)
+            || string.Equals(
+                global::Packet.Node.Core.Rigs.ClaimedSerialDevices.Canonicalise(a), global::Packet.Node.Core.Rigs.ClaimedSerialDevices.Canonicalise(b), StringComparison.Ordinal));
 }
 
 /// <summary>
@@ -734,6 +753,24 @@ public sealed class SoundModemValidator : AbstractValidator<SoundModemTransportC
     }
 
     private static int DspRate(string mode) => ModemCatalog.DspRateFor(mode.ToLowerInvariant());
+
+    /// <summary>The device a <c>serial:&lt;device&gt;[:rts|:dtr]</c> PTT spec keys over; null for
+    /// any other spec (VOX, cm108).</summary>
+    internal static string? SerialPttDevice(string? spec)
+    {
+        if (string.IsNullOrWhiteSpace(spec))
+        {
+            return null;
+        }
+
+        string[] parts = spec.Split(':');
+        return parts switch
+        {
+            ["serial", var device] when !string.IsNullOrWhiteSpace(device) => device,
+            ["serial", var device, _] when !string.IsNullOrWhiteSpace(device) => device,
+            _ => null,
+        };
+    }
 
     internal static bool ValidPttSpec(string spec)
     {
