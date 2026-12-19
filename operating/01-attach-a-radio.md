@@ -11,7 +11,7 @@ sibling - **option 3**, a CAT rig as the port's radio - is
 
 ## Before you start
 
-- A **NinoTNC** or **serial KISS** port already working in PDN. (A *cabled*
+- A **NinoTNC**, **serial KISS** or **OFDM-FM** port already working in PDN. (A *cabled*
   `tait-ccdi` radio block is only valid on the port kinds with a modem on this
   machine - `nino-tnc`, `serial-kiss` and `ofdm-fm`. A `kiss-tcp` or AXUDP port has no physical radio
   beside the node to cable to - though a `kiss-tcp` port *can* carry a

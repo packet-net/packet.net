@@ -32,12 +32,13 @@ import { portDotState, portHealth, portIsServing, portIsSettling } from "@/lib/h
 import { api, apiMode, useQuery, subscribeRadioProgram, ConfigRejected, PortLifecycleUnavailable } from "@/lib/api";
 import { useAuth } from "@/app/auth";
 
-// Transport kinds that can carry a LOCALLY-CABLED radio-control attachment - the serial-modem
-// kinds, where a physical radio sits beside the modem this node could cable to (server:
+// Transport kinds that can carry a LOCALLY-CABLED radio-control attachment - the kinds with a
+// modem on this machine (serial-kiss, nino-tnc, and ofdm-fm, whose station takes the radio's
+// carrier), where a physical radio sits beside the modem this node could cable to (server:
 // PortConfigValidator's pairing rules). A head-end-bound radio pairs with nino-tnc-tcp instead,
 // and a `rig`-kind radio (the port's CAT daemon re-presented) pairs with anything - see
 // radioPairsWith below, which mirrors all three rules.
-const RADIO_CAPABLE_KINDS = new Set<TransportKind>(["serial-kiss", "nino-tnc"]);
+const RADIO_CAPABLE_KINDS = new Set<TransportKind>(["serial-kiss", "nino-tnc", "ofdm-fm"]);
 
 // The transport kinds this editor AUTHORS. The other two server kinds (nino-tnc-tcp,
 // tait-transparent) are created elsewhere - head-end adopt writes a nino-tnc-tcp port bound to a
@@ -205,8 +206,8 @@ function setupSummary(p: PortConfig): string {
 
 // Mirror of the server's radio<->transport pairing rules (PortConfigValidator): a `rig`-kind radio
 // re-presents the port's CAT daemon and pairs with ANY transport; a head-end-bound radio pairs with
-// the co-located nino-tnc-tcp modem; a locally-cabled radio (port/serial) needs a serial-modem
-// transport. Used when the operator RE-TYPES the transport - the only moment a radio may be
+// the co-located nino-tnc-tcp modem; a locally-cabled radio (port/serial) needs a local modem
+// transport (serial-kiss, nino-tnc, ofdm-fm). Used when the operator RE-TYPES the transport - the only moment a radio may be
 // dropped, and only because the new transport cannot carry it.
 export function radioPairsWith(radio: RadioConfig | null | undefined, kind: TransportKind): boolean {
   if (!radio) return true;
@@ -1476,7 +1477,7 @@ function ManagedRadioSection({ radio }: { radio: RadioConfig }) {
 }
 
 // ---- radio-control attachment editor: attach a radio, scan + bind by CCDI serial (or path) ----
-// A "Radio control" section for the serial-modem transports. Toggle a radio on, pick its control
+// A "Radio control" section for the transports with a modem on this machine. Toggle a radio on, pick its control
 // protocol (Tait CCDI), then bind it — by CCDI serial (the stable key; a "Scan for radios" button
 // discovers candidates) or, as an advanced fallback, by device path. Mirrors the backend's
 // exactly-one-of-serial/port validation inline. baud defaults to the Tait CCDI factory 28800.

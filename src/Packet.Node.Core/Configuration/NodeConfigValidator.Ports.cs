@@ -134,6 +134,16 @@ public sealed class PortConfigValidator : AbstractValidator<PortConfig>
                             $"({TransportKinds.SerialKiss}, {TransportKinds.NinoTnc}, {TransportKinds.OfdmFm}) - a '{p.Transport?.Kind}' port has no " +
                             "locally-cabled radio control channel."));
 
+                // An ofdm-fm port can key over a serial line (`ptt: serial:<device>`): that line
+                // must not be the radio's control port, which the node opens for itself (#1103).
+                When(p => !p.Radio!.IsHeadEndBound && p.Transport is OfdmFmTransportConfig, () =>
+                    RuleFor(p => p)
+                        .Must(p => !SameSerialDevice(
+                            SoundModemValidator.SerialPttDevice(((OfdmFmTransportConfig)p.Transport).Ptt), p.Radio!.Port))
+                        .WithMessage(p =>
+                            $"ofdm-fm `ptt` and `radio.port` name the same serial device ('{p.Radio!.Port}'): " +
+                            "the radio's control port cannot also key it. Key over another device, or with cm108."));
+
                 When(p => p.Radio!.IsHeadEndBound, () =>
                 {
                     RuleFor(p => p.Transport)
@@ -160,6 +170,14 @@ public sealed class PortConfigValidator : AbstractValidator<PortConfig>
             });
         });
     }
+
+    // Two device paths name one serial device: equal as written, or once symlinks are followed
+    // (a /dev/serial/by-id path and the /dev/ttyUSB it points at).
+    private static bool SameSerialDevice(string? a, string? b) =>
+        !string.IsNullOrWhiteSpace(a) && !string.IsNullOrWhiteSpace(b)
+        && (string.Equals(a, b, StringComparison.Ordinal)
+            || string.Equals(
+                global::Packet.Node.Core.Rigs.ClaimedSerialDevices.Canonicalise(a), global::Packet.Node.Core.Rigs.ClaimedSerialDevices.Canonicalise(b), StringComparison.Ordinal));
 }
 
 /// <summary>
@@ -735,6 +753,24 @@ public sealed class SoundModemValidator : AbstractValidator<SoundModemTransportC
     }
 
     private static int DspRate(string mode) => ModemCatalog.DspRateFor(mode.ToLowerInvariant());
+
+    /// <summary>The device a <c>serial:&lt;device&gt;[:rts|:dtr]</c> PTT spec keys over; null for
+    /// any other spec (VOX, cm108).</summary>
+    internal static string? SerialPttDevice(string? spec)
+    {
+        if (string.IsNullOrWhiteSpace(spec))
+        {
+            return null;
+        }
+
+        string[] parts = spec.Split(':');
+        return parts switch
+        {
+            ["serial", var device] when !string.IsNullOrWhiteSpace(device) => device,
+            ["serial", var device, _] when !string.IsNullOrWhiteSpace(device) => device,
+            _ => null,
+        };
+    }
 
     internal static bool ValidPttSpec(string spec)
     {

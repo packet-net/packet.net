@@ -67,6 +67,29 @@ public sealed class ClaimedSerialDevicesTests : IDisposable
     }
 
     [Fact]
+    public void An_ofdm_fm_port_claims_its_serial_ptt_line_and_its_radio()
+    {
+        var claimed = Collect(Config(
+            new PortConfig
+            {
+                Id = "ofdm",
+                Transport = new OfdmFmTransportConfig { Device = "plughw:1,0", Ptt = "serial:/dev/ttyUSB4:rts" },
+                Radio = new PortRadioConfig { Kind = "tait-ccdi", Port = "/dev/ttyUSB5" },
+            },
+            new PortConfig
+            {
+                Id = "ofdm2",
+                Transport = new OfdmFmTransportConfig { Device = "plughw:2,0", Ptt = "cm108:/dev/hidraw0" },
+            }));
+
+        claimed.Should().BeEquivalentTo(new Dictionary<string, string>
+        {
+            ["/dev/ttyUSB4"] = "port 'ofdm' PTT",
+            ["/dev/ttyUSB5"] = "port 'ofdm' radio",
+        });
+    }
+
+    [Fact]
     public void Disabled_ports_still_claim_their_devices()
     {
         // A port the operator merely toggled off keeps its hardware - the scan must not offer it.

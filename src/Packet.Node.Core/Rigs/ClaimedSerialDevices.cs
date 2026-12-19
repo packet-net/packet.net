@@ -12,7 +12,8 @@ namespace Packet.Node.Core.Rigs;
 /// <remarks>
 /// <para>Disabled ports still claim: a device belonging to a port the operator merely toggled off
 /// is not free to adopt. Sources per port: the serial-shaped transport device
-/// (<c>serial-kiss</c> / <c>nino-tnc</c> / a device-bound <c>tait-transparent</c>), the radio
+/// (<c>serial-kiss</c> / <c>nino-tnc</c> / a device-bound <c>tait-transparent</c>), an
+/// <c>ofdm-fm</c> port's serial PTT line (<c>ptt: serial:&lt;device&gt;</c>), the radio
 /// block's control device (<see cref="PortRadioConfig.Port"/>), and the rig block's CAT device
 /// (<see cref="PortRigConfig.Device"/>).</para>
 /// <para><b>Serial-number bindings are deliberately skipped</b>: a <c>radio.serial:</c> /
@@ -52,6 +53,12 @@ public static class ClaimedSerialDevices
             };
             Claim(claimed, canonicalise, transportDevice,
                 $"port '{port.Id}' transport ({port.Transport.Kind})");
+
+            // An ofdm-fm port that keys over a serial line (`ptt: serial:<device>`) owns that device.
+            if (port.Transport is OfdmFmTransportConfig ofdm)
+            {
+                Claim(claimed, canonicalise, SoundModemValidator.SerialPttDevice(ofdm.Ptt), $"port '{port.Id}' PTT");
+            }
 
             // radio.port: is a device path; radio.serial: is a CCDI serial (skipped - see remarks).
             Claim(claimed, canonicalise, port.Radio?.Port, $"port '{port.Id}' radio");

@@ -316,4 +316,36 @@ public class OfdmFmConfigTests
         result.IsValid.Should().BeFalse();
         result.Errors.Should().Contain(e => e.ErrorMessage.Contains("head-end-bound radio"));
     }
+
+    [Theory]
+    [InlineData("serial:/dev/ttyUSB0", false)]
+    [InlineData("serial:/dev/ttyUSB0:dtr", false)]
+    [InlineData("serial:/dev/ttyUSB1:rts", true)]
+    [InlineData("cm108:/dev/hidraw0", true)]
+    [InlineData("", true)]
+    public void A_serial_ptt_line_may_not_be_the_radio_control_port(string ptt, bool valid)
+    {
+        var config = new NodeConfig
+        {
+            Identity = new Identity { Callsign = "M0LTE-1" },
+            Ports =
+            [
+                new PortConfig
+                {
+                    Id = "ofdm",
+                    Enabled = true,
+                    Transport = new OfdmFmTransportConfig { Device = "plughw:1,0", Ptt = ptt },
+                    Radio = new PortRadioConfig { Kind = "tait-ccdi", Port = "/dev/ttyUSB0" },
+                },
+            ],
+        };
+
+        var result = Validator.Validate(config);
+
+        result.IsValid.Should().Be(valid, string.Join("; ", result.Errors.Select(e => e.ErrorMessage)));
+        if (!valid)
+        {
+            result.Errors.Should().Contain(e => e.ErrorMessage.Contains("name the same serial device"));
+        }
+    }
 }
