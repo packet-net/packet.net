@@ -1,5 +1,4 @@
 using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Time.Testing;
 using Packet.Core;
 using Packet.Kiss.NinoTnc;
 using Packet.Kiss.Serial;
@@ -53,7 +52,7 @@ public sealed class NinoTncPortSupervisorTests
     [Fact]
     public async Task A_nino_tnc_port_exposes_its_driver_to_the_nodes_tools()
     {
-        var clock = new FakeTimeProvider();
+        var clock = new SignallingTestClock();
         var line = new ScriptedNinoTncLine();
         TransportFactory factory = FactoryFor(_ => line);
         var config = new TestConfigProvider(Config());
@@ -72,6 +71,7 @@ public sealed class NinoTncPortSupervisorTests
 
         Task start = supervisor.StartAsync();
         await line.WaitForFramesAsync(1).WaitAsync(Backstop);
+        await clock.WaitForCreationCountAsync(ModeSettle, 1).WaitAsync(Backstop);
         clock.Advance(ModeSettle);
         await start.WaitAsync(Backstop);
         await up.Task.WaitAsync(Backstop);
@@ -89,7 +89,7 @@ public sealed class NinoTncPortSupervisorTests
     [Fact]
     public async Task A_nino_tnc_port_with_kiss_ackmode_is_paced_over_a_completion_capable_modem_port_and_sends_ackmode()
     {
-        var clock = new FakeTimeProvider();
+        var clock = new SignallingTestClock();
         var line = new ScriptedNinoTncLine();
         TransportFactory factory = FactoryFor(_ => line);
         var config = new TestConfigProvider(Config(new KissParams { AckMode = true }));
@@ -108,6 +108,7 @@ public sealed class NinoTncPortSupervisorTests
 
         Task start = supervisor.StartAsync();
         await line.WaitForFramesAsync(1).WaitAsync(Backstop);
+        await clock.WaitForCreationCountAsync(ModeSettle, 1).WaitAsync(Backstop);
         clock.Advance(ModeSettle);
         await start.WaitAsync(Backstop);
         await up.Task.WaitAsync(Backstop);
@@ -190,14 +191,17 @@ public sealed class NinoTncPortSupervisorTests
 
         Task start = supervisor.StartAsync();
         await firstLine.WaitForFramesAsync(1).WaitAsync(Backstop);
+        await clock.WaitForCreationCountAsync(ModeSettle, 1).WaitAsync(Backstop);
         clock.Advance(ModeSettle);
         await start.WaitAsync(Backstop);
         await up.Task.WaitAsync(Backstop);
         RunningPort running = supervisor.GetPort(PortId)!;
         running.Listener.IsRunning.Should().BeTrue();
 
-        // The supervisor's supervision watchdog already uses the same 5 s cadence, so count existing timers and wait
-        // below for the one the retry loop creates, not for a stale one that was already pending.
+        // Wait for the supervision watchdog to arm its first timer before taking the count: on a
+        // loaded box that timer can be created after bring-up reports Up, and counting early
+        // would leave the retry wait satisfied by the watchdog timer instead of the retry loop's.
+        await clock.WaitForTimerAsync(PortSupervisor.SupervisionInterval).WaitAsync(Backstop);
         int retryTimers = clock.CreatedCount(PortSupervisor.RetryInitialDelay);
         firstLine.FeedThrow(new IOException("device unplugged"));
 
@@ -212,6 +216,7 @@ public sealed class NinoTncPortSupervisorTests
         clock.Advance(PortSupervisor.RetryInitialDelay);
         await secondOpen.Task.WaitAsync(Backstop);
         await secondLine.WaitForFramesAsync(1).WaitAsync(Backstop);
+        await clock.WaitForCreationCountAsync(ModeSettle, 2).WaitAsync(Backstop);
         clock.Advance(ModeSettle);
         await recovered.Task.WaitAsync(Backstop);
         supervisor.GetHealth(PortId)!.State.Should().Be(PortState.Up);

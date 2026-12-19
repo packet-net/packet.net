@@ -25,6 +25,9 @@ public class OfdmFmBurstNotDecodedTransferTests
 {
     private const int Rate = 48_000;
     private const int ReadBlock = Rate / 50;
+    private const int ReadsPerBlock = 5;
+    private static readonly TimeSpan ReadTime = TimeSpan.FromMilliseconds(20);
+    private static readonly float[] Silence = new float[ReadBlock];
     private static readonly TimeSpan T1V = TimeSpan.FromSeconds(20);
     private static readonly Callsign Sender = Callsign.Parse("M0LTE-1");
     private static readonly Callsign Receiver = Callsign.Parse("G4ABC-2");
@@ -65,6 +68,92 @@ public class OfdmFmBurstNotDecodedTransferTests
     }
 
     private sealed record Outcome(TimeSpan Delivery, int IFramesSent, int Early, int Polls, bool Garbled);
+
+    private static readonly System.Reflection.FieldInfo FramesField =
+        typeof(OfdmFmPortTransport).GetField("_frames", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+
+    private static Packet.Ax25.ModemHost.ModemAx25Transport Frames(OfdmFmPortTransport port) =>
+        (Packet.Ax25.ModemHost.ModemAx25Transport)FramesField.GetValue(port)!;
+
+    /// <summary>
+    /// Like the shared pump, but deterministic under load. Before each 20 ms read it waits out any
+    /// transmission the channel is staging or keying, because rendering and writing a burst happen
+    /// in real time while the channel counts receive blocks as keyed; letting the fake clock advance
+    /// then made the burst's apparent airtime depend on how fast the box was. After the read it
+    /// waits for both stacks to be at rest, so every decoded frame, failed-burst report and early T1
+    /// expiry has been acted on before the clock moves again.
+    /// </summary>
+    private static async Task PumpAsync(
+        FakeTimeProvider clock, OfdmFmPortTransport a, Pipe aAudio, OfdmFmPortTransport b, Pipe bAudio,
+        Air aAir, Air bAir, Func<bool> until, int blocks)
+    {
+        for (int i = 0; i < blocks && !until(); i++)
+        {
+            for (int read = 0; read < ReadsPerBlock; read++)
+            {
+                await WaitForTransmittersAsync(a, aAir, b, bAir);
+                Task aProcessed = a.NextBlockProcessed();
+                Task bProcessed = b.NextBlockProcessed();
+                aAudio.Feed(Silence);
+                bAudio.Feed(Silence);
+                clock.Advance(ReadTime);
+                await Task.WhenAll(aProcessed, bProcessed).WaitAsync(TestWait.DefaultBudget);
+                await SettleStacksAsync(a, b);
+            }
+        }
+
+        if (!until())
+        {
+            throw new TimeoutException($"the exchange did not happen within {blocks} blocks of audio");
+        }
+    }
+
+    private static async Task WaitForTransmittersAsync(
+        OfdmFmPortTransport a, Air aAir, OfdmFmPortTransport b, Air bAir)
+    {
+        while (a.Channel.TransmitQueued || b.Channel.TransmitQueued || aAir.Keyed || bAir.Keyed)
+        {
+            var unkeyed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Action<bool> onChanged = transmitting =>
+            {
+                if (!transmitting)
+                {
+                    unkeyed.TrySetResult();
+                }
+            };
+            a.Channel.TransmittingChanged += onChanged;
+            b.Channel.TransmittingChanged += onChanged;
+            try
+            {
+                if (!(a.Channel.TransmitQueued || b.Channel.TransmitQueued || aAir.Keyed || bAir.Keyed))
+                {
+                    return;
+                }
+
+                await unkeyed.Task.WaitAsync(TestWait.DefaultBudget);
+            }
+            finally
+            {
+                a.Channel.TransmittingChanged -= onChanged;
+                b.Channel.TransmittingChanged -= onChanged;
+            }
+        }
+    }
+
+    private static async Task SettleStacksAsync(OfdmFmPortTransport a, OfdmFmPortTransport b)
+    {
+        while (true)
+        {
+            Task changedA = a.StateChanged();
+            Task changedB = b.StateChanged();
+            if (Frames(a).AtRest && Frames(b).AtRest)
+            {
+                return;
+            }
+
+            await Task.WhenAny(changedA, changedB).WaitAsync(TestWait.DefaultBudget);
+        }
+    }
 
     private static async Task<Outcome> RunAsync(bool garble, bool report)
     {
@@ -124,12 +213,12 @@ public class OfdmFmBurstNotDecodedTransferTests
         try
         {
             Task<Ax25Session> connecting = listenerA.ConnectAsync(Receiver, Sender);
-            await OfdmFmPortTransportTests.PumpAsync(clock, a, aAudio, b, bAudio, () => connecting.IsCompleted, 600);
+            await PumpAsync(clock, a, aAudio, b, bAudio, aAir, bAir, () => connecting.IsCompleted, 600);
             Ax25Session session = await connecting;
 
             // Quiet for a moment, so the link is idle and each station knows the other before the data goes.
             int settle = 0;
-            await OfdmFmPortTransportTests.PumpAsync(clock, a, aAudio, b, bAudio, () => ++settle > 150, 300);
+            await PumpAsync(clock, a, aAudio, b, bAudio, aAir, bAir, () => ++settle > 150, 300);
             iFrames = 0;
             polls = 0;
 
@@ -140,12 +229,12 @@ public class OfdmFmBurstNotDecodedTransferTests
 
             DateTimeOffset start = clock.GetUtcNow();
             listenerA.SendData(session, new byte[100]);
-            await OfdmFmPortTransportTests.PumpAsync(clock, a, aAudio, b, bAudio, () => !deliveredAt.IsEmpty, 2500);
+            await PumpAsync(clock, a, aAudio, b, bAudio, aAir, bAir, () => !deliveredAt.IsEmpty, 2500);
             TimeSpan delivery = deliveredAt.First() - start;
 
             // Let the acknowledgements and any later frame settle, so a resend that was not needed would show.
             settle = 0;
-            await OfdmFmPortTransportTests.PumpAsync(clock, a, aAudio, b, bAudio, () => ++settle > 600, 700);
+            await PumpAsync(clock, a, aAudio, b, bAudio, aAir, bAir, () => ++settle > 600, 700);
             return new Outcome(delivery, iFrames, notices.Count(n => n.Acted), polls, aAir.Garbled);
         }
         finally
