@@ -1459,6 +1459,10 @@ Most recent first. Format:
 What changed, why, where to look for details.
 ```
 
+### 2026-12-20 - The node takes pdn-soundmodem 0.121.0 and M0LTE.OfdmFm 0.8.4
+
+Version bump only: pdn-soundmodem 0.120.0 -> 0.121.0 and M0LTE.OfdmFm 0.8.3 -> 0.8.4, one M0LTE.OfdmFm version for every project. The OFDM-FM library 0.8.4 holds back a rate that has never worked after it fails instead of retrying it every few bursts (M0LTE/M0LTE.OfdmFm#135). On the Tait pair's weak path lost bursts fell from 21 to 18 and failed faster tries from 8 to 5 over six legs, transfer times unchanged. No node code change.
+
 ### 2026-12-19 - A lost RR is sent again at once (#1102)
 
 Follow-up to slice 22b part 2 (#1074, #1101). On the Tait pair most `BurstNotDecoded` reports that were only logged were bursts holding only our RR, and the far end then waited out its own T1 before polling.
