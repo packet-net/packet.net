@@ -40,7 +40,7 @@
     <!-- Node host config — the YAML config blob (Phase 4 slice 1). The file is
          the blob today; a later slice stores the same YAML in a SQLite column
          behind the IConfigProvider seam, so nothing couples to the format. -->
-    <PackageVersion Include="YamlDotNet" Version="18.1.0" />
+    <PackageVersion Include="YamlDotNet" Version="18.1.2" />
 
     <!-- Generic Host abstractions for Packet.Node.Core (BackgroundService,
          IHostApplicationLifetime, ILogger). The host shell (Packet.Node) pulls
