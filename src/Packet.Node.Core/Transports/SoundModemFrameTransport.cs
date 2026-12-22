@@ -105,7 +105,7 @@ public sealed partial class SoundModemFrameTransport : IAx25Transport, ICarrierS
         _logger = logger;
         _endpoint = endpoint;
         _guard = new SoundModemTransmitGuard(
-            ptt, _timeProvider, SoundModemTransmitGuard.DefaultKeyUpLimit, logger, endpoint);
+            ptt, _timeProvider, KeyUpLimitFor(config, dspRate), logger, endpoint);
 
         // The spectrum tap runs whether or not anyone is watching (a 4096-pt FFT at
         // ~3 lines/s is sub-percent CPU); the waterfall SSE endpoint subscribes to the
@@ -149,6 +149,14 @@ public sealed partial class SoundModemFrameTransport : IAx25Transport, ICarrierS
 
     /// <summary>Test seam: opens the ALSA capture, so the real open order can be exercised.</summary>
     internal static Func<SoundModemTransportConfig, ISoundModemCapture>? CaptureOpener { get; set; }
+
+    /// <summary>The longest one key-up of this port may run, from its mode's airtime.</summary>
+    internal TimeSpan KeyUpLimit => _guard.Limit;
+
+    // A second modem, so that rendering a frame leaves the port's own untouched.
+    private static TimeSpan KeyUpLimitFor(SoundModemTransportConfig config, int dspRate)
+        => SoundModemTransmitGuard.KeyUpLimitFor(
+            frame => CreateModem(config, dspRate, _ => { }).Modulate(frame, 0), dspRate);
 
     /// <summary>Opens the transport over ALSA per the port configuration.</summary>
     public static SoundModemFrameTransport Open(
@@ -334,7 +342,7 @@ public sealed partial class SoundModemFrameTransport : IAx25Transport, ICarrierS
         // the capture below unblocks that one, and the thread dies with the process either way.
         try
         {
-            await _rxExited.Task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+            await _rxExited.Task.WaitAsync(TimeSpan.FromSeconds(2), _timeProvider).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {

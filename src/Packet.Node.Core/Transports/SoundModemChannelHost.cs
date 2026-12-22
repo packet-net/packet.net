@@ -44,6 +44,7 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
     private int _disposed;
     private readonly ILogger? _logger;
     private readonly string _endpoint;
+    private readonly TimeProvider _time;
     private readonly TaskCompletionSource _rxExited = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>Cancelled, once, when the device has failed. The PTT is already released.</summary>
@@ -88,8 +89,9 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
         _ptt = ptt;
         _logger = logger;
         _endpoint = endpoint;
+        _time = time ?? TimeProvider.System;
         _guard = new SoundModemTransmitGuard(
-            ptt, time, keyUpLimit ?? SoundModemTransmitGuard.DefaultKeyUpLimit, logger, endpoint);
+            ptt, time, keyUpLimit ?? SoundModemTransmitGuard.FallbackKeyUpLimit, logger, endpoint);
         _deviceOwner = deviceOwner;
         _receiveBlockMilliseconds = receiveBlockMilliseconds;
         Channel = new SoundModemChannel(dspRate, time, channelBusySource: busySource);
@@ -359,7 +361,7 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
             // The pump says when it has gone. The bound is only for a read that never returns.
             try
             {
-                await _rxExited.Task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+                await _rxExited.Task.WaitAsync(TimeSpan.FromSeconds(2), _time).ConfigureAwait(false);
             }
             catch (TimeoutException)
             {

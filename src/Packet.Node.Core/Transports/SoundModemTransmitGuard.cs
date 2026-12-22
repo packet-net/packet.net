@@ -39,10 +39,67 @@ internal sealed partial class SoundModemTransmitGuard : IPttControl
     /// also covers.</summary>
     internal static readonly TimeSpan OfdmFmKeyUpLimit = TimeSpan.FromSeconds(35);
 
-    /// <summary>The longest key-up of any other sound-card user. One key-up carries every frame
-    /// queued: a full mod-128 window of 127 frames of about 276 bytes at 300 baud is
-    /// 127 x 276 x 8 / 300, about 935 s. This is 1200 s.</summary>
-    internal static readonly TimeSpan DefaultKeyUpLimit = TimeSpan.FromMinutes(20);
+    /// <summary>The key-up limit where the airtime of a frame is not known: ARDOP and paging, and
+    /// a mode whose modem will not render one.</summary>
+    internal static readonly TimeSpan FallbackKeyUpLimit = TimeSpan.FromHours(2);
+
+    /// <summary>The least a limit worked out from airtime comes to.</summary>
+    internal static readonly TimeSpan KeyUpFloor = TimeSpan.FromSeconds(60);
+
+    /// <summary>The largest AX.25 window the configuration allows.</summary>
+    private const int LargestWindow = 127;
+
+    /// <summary>
+    /// The key-up limit of a packet mode: the airtime of one maximum-length frame, times the
+    /// largest window the configuration allows, plus a quarter, and at least
+    /// <see cref="KeyUpFloor"/>. One key-up carries every queued frame, and on the slowest modes a
+    /// window at default settings already runs to half an hour, so no one figure suits all modes.
+    /// <paramref name="modulate"/> renders a frame as the port's modem would; if it cannot, the
+    /// limit is <see cref="FallbackKeyUpLimit"/>.
+    /// </summary>
+    internal static TimeSpan KeyUpLimitFor(Func<byte[], float[]> modulate, int sampleRate)
+    {
+        try
+        {
+            double frame = modulate(LongestFrame()).Length / (double)sampleRate;
+            if (frame > 0)
+            {
+                var limit = TimeSpan.FromSeconds(frame * LargestWindow * 1.25);
+                return limit > KeyUpFloor ? limit : KeyUpFloor;
+            }
+        }
+        catch (Exception)
+        {
+            // Whatever a modem (or a plugin) objects to, the port still opens, on the fallback.
+        }
+
+        return FallbackKeyUpLimit;
+    }
+
+    // Eight digipeaters, two control octets, PID and 256 octets of information. All ones in the
+    // information field is the longest case for a mode that bit-stuffs.
+    private static byte[] LongestFrame()
+    {
+        var frame = new byte[(10 * 7) + 3 + 256];
+        for (int address = 0; address < 10; address++)
+        {
+            for (int i = 0; i < 6; i++)
+            {
+                frame[(address * 7) + i] = (byte)('A' << 1);
+            }
+
+            frame[(address * 7) + 6] = 0x60;
+        }
+
+        frame[69] = 0x61; // last address
+        frame[72] = 0xF0;
+        frame.AsSpan(73).Fill(0xFF);
+        return frame;
+    }
+
+    /// <summary>How long closing waits for an unkey still owed, or a key call still running,
+    /// before giving up on it. Long enough for the remaining unkey attempts.</summary>
+    internal static readonly TimeSpan CloseWait = TimeSpan.FromSeconds(5);
 
     /// <summary>The gap between attempts at an unkey that threw.</summary>
     internal static readonly TimeSpan UnkeyRetryInterval = TimeSpan.FromSeconds(1);
@@ -68,6 +125,7 @@ internal sealed partial class SoundModemTransmitGuard : IPttControl
     private bool _keying;
     private bool _owed;
     private Func<ValueTask>? _closePtt;
+    private TaskCompletionSource? _closeDone;
     private volatile string? _reason;
 
     public SoundModemTransmitGuard(
@@ -82,6 +140,9 @@ internal sealed partial class SoundModemTransmitGuard : IPttControl
 
     /// <summary>Cancelled when the device has faulted. It stays cancelled.</summary>
     public CancellationToken Faulted => _faulted.Token;
+
+    /// <summary>The longest one key-up may run.</summary>
+    public TimeSpan Limit => _limit;
 
     /// <summary>What failed, once <see cref="Faulted"/> is cancelled.</summary>
     public string? FaultReason => _reason;
@@ -241,10 +302,12 @@ internal sealed partial class SoundModemTransmitGuard : IPttControl
     /// <summary>
     /// Ends the guard's use of the PTT and closes the device with <paramref name="release"/>,
     /// which must not throw. While an unkey is still owed, or a key call has not returned, the
-    /// device stays open and is closed afterwards, on the thread that finishes with it.
+    /// device stays open and is closed by the thread that finishes with it, and this waits for that
+    /// for at most <see cref="CloseWait"/>: a process that exits sooner takes the retry with it.
     /// </summary>
-    public ValueTask CloseAsync(Func<ValueTask> release)
+    public async ValueTask CloseAsync(Func<ValueTask> release)
     {
+        Task? deferred = null;
         lock (_gate)
         {
             _closed = true;
@@ -252,13 +315,32 @@ internal sealed partial class SoundModemTransmitGuard : IPttControl
             if (_owed || _keying)
             {
                 _closePtt = release;
-                return ValueTask.CompletedTask;
+                _closeDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                deferred = _closeDone.Task;
             }
-
-            Disarm();
+            else
+            {
+                Disarm();
+            }
         }
 
-        return release();
+        if (deferred is null)
+        {
+            await release().ConfigureAwait(false);
+            return;
+        }
+
+        try
+        {
+            await deferred.WaitAsync(CloseWait, _time).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            if (_logger is not null)
+            {
+                LogCloseGaveUp(_logger, _endpoint);
+            }
+        }
     }
 
     private void Latch(string reason)
@@ -334,8 +416,14 @@ internal sealed partial class SoundModemTransmitGuard : IPttControl
         if (_closePtt is { } release && !_owed && !_keying)
         {
             _closePtt = null;
-            _ = release().AsTask();
+            _ = CloseDeferredAsync(release, _closeDone!);
         }
+    }
+
+    private static async Task CloseDeferredAsync(Func<ValueTask> release, TaskCompletionSource done)
+    {
+        await release().ConfigureAwait(false);
+        done.TrySetResult();
     }
 
     private void Arm(TimeSpan due, Action<long> elapsed)
@@ -374,6 +462,9 @@ internal sealed partial class SoundModemTransmitGuard : IPttControl
             }
         }
     }
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "{Endpoint}: closing with the PTT still busy; check the radio")]
+    private static partial void LogCloseGaveUp(ILogger logger, string endpoint);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "{Endpoint}: PTT will not unkey ({Reason}); check the radio")]
     private static partial void LogStillKeyed(ILogger logger, string endpoint, string reason);

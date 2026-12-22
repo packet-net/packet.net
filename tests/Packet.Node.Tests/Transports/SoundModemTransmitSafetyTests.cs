@@ -10,6 +10,7 @@ using Packet.Node.Core.Paging;
 using Packet.Node.Core.Transports;
 using Packet.Node.Tests.Support;
 using Packet.SoundModem.Channel;
+using Xunit.Abstractions;
 
 namespace Packet.Node.Tests.Transports;
 
@@ -23,7 +24,7 @@ namespace Packet.Node.Tests.Transports;
 /// </summary>
 [Trait("Category", "Node")]
 [Collection(OfdmFmPortTransportTests.DeviceStaticsCollection)]
-public sealed class SoundModemTransmitSafetyTests
+public sealed class SoundModemTransmitSafetyTests(ITestOutputHelper output)
 {
     private const int Rate = 12_000;
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
@@ -413,33 +414,90 @@ public sealed class SoundModemTransmitSafetyTests
     }
 
     [Fact]
-    public async Task An_unkey_still_owed_when_the_host_is_disposed_is_carried_out_afterwards()
+    public async Task Stopping_while_keyed_does_not_finish_until_an_owed_unkey_has_succeeded()
     {
         var clock = new FakeTimeProvider();
         using var input = new FakeInput(Rate);
         using var output = new FakeOutput(Rate) { Block = true };
-        var ptt = new FakePtt { UnkeyFailures = 4 };
+        var ptt = new FakePtt { UnkeyFailures = 2 };
         var host = SoundModemChannelHost.Prepare(Rate, input, output, ptt, clock);
-        Task faulted = Cancelled(host.Faulted);
         host.Start();
         _ = Send(host);
         await output.Writing.WaitAsync(Bound);
-        input.Fail();
-        await faulted.WaitAsync(Bound);
-        output.Release();
 
-        await host.DisposeAsync().AsTask().WaitAsync(Bound);
+        Task disposing = host.DisposeAsync().AsTask(); // the first unkey throws
+        output.Release(); // and so does the one that ends the key-up
+        await output.Disposed.WaitAsync(Bound);
 
-        ptt.Keyed.Should().BeTrue("every attempt so far threw");
+        ptt.Keyed.Should().BeTrue();
+        disposing.IsCompleted.Should().BeFalse("an unkey is still owed");
         ptt.Disposed.IsCompleted.Should().BeFalse("it is still needed");
-        for (int i = 0; i < SoundModemTransmitGuard.UnkeyAttempts; i++)
-        {
-            clock.Advance(SoundModemTransmitGuard.UnkeyRetryInterval);
-        }
 
+        clock.Advance(SoundModemTransmitGuard.UnkeyRetryInterval);
+
+        await disposing.WaitAsync(Bound);
         ptt.Keyed.Should().BeFalse();
         ptt.Events.Should().EndWith(["unkey", "dispose"]);
         ptt.UsesAfterDispose.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Closing_waits_no_longer_than_its_bound_for_an_unkey()
+    {
+        var clock = new FakeTimeProvider();
+        var log = new SignalLog();
+        var ptt = new FakePtt { UnkeyFailures = int.MaxValue };
+        var guard = new SoundModemTransmitGuard(
+            ptt, clock, SoundModemTransmitGuard.FallbackKeyUpLimit, log, "card");
+        guard.Key();
+        guard.Release();
+        Task closing = guard.CloseAsync(() =>
+        {
+            ptt.Dispose();
+            return ValueTask.CompletedTask;
+        }).AsTask();
+
+        // One step: the retry timer re-arms from the time it fires, so it has run only once.
+        clock.Advance(SoundModemTransmitGuard.CloseWait - TimeSpan.FromMilliseconds(1));
+        closing.IsCompleted.Should().BeFalse();
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+
+        await closing.WaitAsync(Bound);
+        ptt.Disposed.IsCompleted.Should().BeFalse("attempts remain");
+        log.Lines.Should().Equal("card: closing with the PTT still busy; check the radio");
+    }
+
+    [Theory]
+    [InlineData(1200, 1905)] // a 12 s frame: 12 x 127 x 1.25
+    [InlineData(10, 60)] // a 0.1 s frame: the floor
+    public void The_key_up_limit_follows_the_airtime_of_a_frame(int centiseconds, double expected)
+    {
+        TimeSpan limit = SoundModemTransmitGuard.KeyUpLimitFor(_ => new float[centiseconds * Rate / 100], Rate);
+
+        limit.TotalSeconds.Should().Be(expected);
+    }
+
+    [Fact]
+    public void A_modem_that_will_not_render_a_frame_leaves_the_fallback_limit()
+        => SoundModemTransmitGuard.KeyUpLimitFor(_ => throw new NotSupportedException(), Rate)
+            .Should().Be(TimeSpan.FromHours(2));
+
+    // The second figure is one window at default settings (32 frames), measured on these modems.
+    [Theory]
+    [InlineData("afsk1200", 60)]
+    [InlineData("afsk300", 60)]
+    [InlineData("freedv-datac14", 1624)]
+    [InlineData("ms110d-wn0", 1170)]
+    public async Task A_soundmodem_port_takes_its_key_up_limit_from_its_mode(string mode, int window)
+    {
+        SoundModemTransportConfig config = Config("card") with { Mode = mode, CaptureRate = 48_000 };
+        int rate = Packet.SoundModem.Modems.ModemCatalog.DspRateFor(mode);
+        await using var transport = new SoundModemFrameTransport(
+            config, new FakeCapture(48_000), new FakeOutput(rate), new FakePtt(), new FakeTimeProvider());
+
+        output.WriteLine($"{mode}: {transport.KeyUpLimit.TotalSeconds:0} s");
+        transport.KeyUpLimit.Should().BeGreaterThan(TimeSpan.FromSeconds(window))
+            .And.NotBe(SoundModemTransmitGuard.FallbackKeyUpLimit);
     }
 
     [Fact]
@@ -449,14 +507,14 @@ public sealed class SoundModemTransmitSafetyTests
         var log = new SignalLog();
         var ptt = new FakePtt { UnkeyFailures = int.MaxValue };
         var guard = new SoundModemTransmitGuard(
-            ptt, clock, SoundModemTransmitGuard.DefaultKeyUpLimit, log, "card");
+            ptt, clock, SoundModemTransmitGuard.FallbackKeyUpLimit, log, "card");
         guard.Key();
         guard.Release();
-        await guard.CloseAsync(() =>
+        Task closing = guard.CloseAsync(() =>
         {
             ptt.Dispose();
             return ValueTask.CompletedTask;
-        });
+        }).AsTask();
 
         for (int i = 1; i < SoundModemTransmitGuard.UnkeyAttempts; i++)
         {
@@ -465,6 +523,7 @@ public sealed class SoundModemTransmitSafetyTests
         }
 
         ptt.Disposed.IsCompleted.Should().BeTrue();
+        await closing.WaitAsync(Bound);
         log.Lines.Should().Equal("card: PTT will not unkey (ptt gone); check the radio");
     }
 
@@ -686,7 +745,7 @@ public sealed class SoundModemTransmitSafetyTests
     };
 
     private static SoundModemTransmitGuard Guard(IPttControl ptt)
-        => new(ptt, new FakeTimeProvider(), SoundModemTransmitGuard.DefaultKeyUpLimit, null, "test");
+        => new(ptt, new FakeTimeProvider(), SoundModemTransmitGuard.FallbackKeyUpLimit, null, "test");
 
     private static Task Send(SoundModemChannelHost host)
         => host.Channel.EnqueueTransmit(_ => new float[100], ownsChannelTiming: true, source: host);
