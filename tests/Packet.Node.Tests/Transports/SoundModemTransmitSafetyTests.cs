@@ -1,6 +1,9 @@
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 using M0LTE.Radio.Audio;
+using Packet.Ax25.Transport;
+using Packet.Node.Core.Ardop;
 using Packet.Node.Core.Configuration;
 using Packet.Node.Core.Hosting;
 using Packet.Node.Core.Paging;
@@ -13,8 +16,10 @@ namespace Packet.Node.Tests.Transports;
 /// <summary>
 /// Transmit safety of the sound-card paths (packet-net/packet.net#1112 and #1113): a failed device
 /// releases the PTT and faults its port instead of ending the process or leaving the radio keyed.
-/// Every clock is fake; the waits are on signals, with a generous bound only so a failure cannot
-/// hang the run.
+/// Every timer under test (key-up limit, unkey retry, stop wait, reopen backoff) is on a fake
+/// clock. The receive pump is a real thread that idles on a short real wait while its fake device
+/// has nothing, and each wait for a signal has a generous real bound so a failure cannot hang the
+/// run.
 /// </summary>
 [Trait("Category", "Node")]
 [Collection(OfdmFmPortTransportTests.DeviceStaticsCollection)]
@@ -143,38 +148,6 @@ public sealed class SoundModemTransmitSafetyTests
     }
 
     [Fact]
-    public async Task A_paging_service_whose_capture_fails_stops_and_says_so()
-    {
-        using var input = new FakeInput(Rate);
-        using var output = new FakeOutput(Rate);
-        var ptt = new FakePtt();
-        var log = new SignalLog();
-        SoundModemChannelHost.DeviceEndpoints = (_, _, _) => (input, output, ptt);
-        try
-        {
-            var config = new TestConfigProvider(new NodeConfig
-            {
-                Identity = new Identity { Callsign = "NODE-1" },
-                Paging = new PagingConfig { Enabled = true, Device = "test", Port = 0 },
-            });
-            await using var service = new PagingHostedService(config, log);
-            await service.StartAsync(CancellationToken.None);
-            service.LocalPort.Should().NotBe(0);
-            Task logged = log.Line("receive failed (card gone); PTT released, stopped until the next config change");
-
-            input.Fail();
-
-            await logged.WaitAsync(Bound);
-            // The host is disposed by the service stopping itself: nothing else here would.
-            await input.Disposed.WaitAsync(Bound);
-        }
-        finally
-        {
-            SoundModemChannelHost.DeviceEndpoints = null;
-        }
-    }
-
-    [Fact]
     public async Task The_host_opens_the_ptt_before_the_audio_and_releases_it_when_the_audio_will_not_open()
     {
         var ptt = new FakePtt();
@@ -242,7 +215,7 @@ public sealed class SoundModemTransmitSafetyTests
         using var input = new FakeInput(Rate);
         using var output = new FakeOutput(Rate) { Block = true };
         var ptt = new FakePtt();
-        var limit = TimeSpan.FromSeconds(30);
+        var limit = SoundModemTransmitGuard.OfdmFmKeyUpLimit;
         var host = SoundModemChannelHost.Prepare(Rate, input, output, ptt, clock, keyUpLimit: limit);
         Task faulted = Cancelled(host.Faulted);
         host.Start();
@@ -255,7 +228,7 @@ public sealed class SoundModemTransmitSafetyTests
 
         ptt.Keyed.Should().BeFalse();
         await faulted.WaitAsync(Bound);
-        host.FaultReason.Should().Be("keyed for more than 30 s");
+        host.FaultReason.Should().Be("keyed for more than 35 s");
 
         Task disposing = host.DisposeAsync().AsTask();
         clock.Advance(SoundModemTransmitGuard.TransmitterStopWait);
@@ -344,7 +317,365 @@ public sealed class SoundModemTransmitSafetyTests
         _ = Send(host);
 
         await logged.WaitAsync(Bound);
+        ptt.Events.Should().Equal(["unkey"], "a key call that threw may still have keyed");
         host.Faulted.IsCancellationRequested.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_ptt_that_throws_on_dispose_still_leaves_its_port_retried_and_the_others_watched()
+    {
+        var clock = new FakeTimeProvider();
+        var badCapture = new FakeCapture(Rate);
+        var goodCapture = new FakeCapture(Rate);
+        var log = new SignalLog();
+        var bad = new SoundModemFrameTransport(
+            Config("bad"), badCapture, new FakeOutput(Rate), new FakePtt { DisposeThrows = true }, clock, logger: log);
+        var good = new SoundModemFrameTransport(Config("good"), goodCapture, new FakeOutput(Rate), new FakePtt(), clock);
+
+        await AssertBothAreSupervised(clock, bad, badCapture, good, goodCapture);
+
+        log.Lines.Should().Contain("soundmodem:bad: could not close the PTT (tty gone)");
+    }
+
+    [Fact]
+    public async Task A_port_whose_teardown_throws_is_still_retried_and_the_others_watched()
+    {
+        var clock = new FakeTimeProvider();
+        var badCapture = new FakeCapture(Rate);
+        var goodCapture = new FakeCapture(Rate);
+        var bad = new ThrowsOnDispose(
+            new SoundModemFrameTransport(Config("bad"), badCapture, new FakeOutput(Rate), new FakePtt(), clock));
+        var good = new SoundModemFrameTransport(Config("good"), goodCapture, new FakeOutput(Rate), new FakePtt(), clock);
+
+        await AssertBothAreSupervised(clock, bad, badCapture, good, goodCapture);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_service_whose_capture_fails_is_reopened_with_a_backoff(bool ardop)
+    {
+        var clock = new FakeTimeProvider();
+        var log = new SignalLog();
+        var first = new FakeInput(Rate);
+        var third = new FakeInput(Rate);
+        var secondTried = NewSignal();
+        int opens = 0;
+        SoundModemChannelHost.DeviceEndpoints = (_, _, _) =>
+        {
+            int open = Interlocked.Increment(ref opens);
+            if (open == 2)
+            {
+                secondTried.TrySetResult();
+                throw new IOException("still gone");
+            }
+
+            return (open == 1 ? first : third, new FakeOutput(Rate), new FakePtt { DisposeThrows = true });
+        };
+        try
+        {
+            var config = new TestConfigProvider(new NodeConfig
+            {
+                Identity = new Identity { Callsign = "NODE-1" },
+                Paging = new PagingConfig { Enabled = !ardop, Device = "test", Port = 0 },
+                Ardop = new ArdopConfig { Enabled = ardop, Device = "test", Port = 0 },
+            });
+            var paging = new PagingHostedService(config, log, clock);
+            var ardopService = new ArdopHostedService(config, log, clock);
+            await using var disposePaging = paging;
+            await using var disposeArdop = ardopService;
+            IHostedService service = ardop ? ardopService : paging;
+            await service.StartAsync(CancellationToken.None);
+            string name = ardop ? "ARDOP" : "POCSAG paging";
+            Task faulted = log.Line($"{name} on test: receive failed (card gone); PTT released, retrying");
+            Task quiet = log.Line($"{name} on test: still not opening (still gone)");
+            Task back = log.Line($"{name} on test is back");
+
+            first.Fail();
+            await faulted.WaitAsync(Bound);
+            await first.Disposed.WaitAsync(Bound);
+            // The retry is armed once the old service has been torn down, under the same gate.
+            await (ardop ? ardopService.Settled() : paging.Settled()).WaitAsync(Bound);
+
+            clock.Advance(PortSupervisor.RetryInitialDelay);
+            await secondTried.Task.WaitAsync(Bound);
+            await quiet.WaitAsync(Bound);
+            await (ardop ? ardopService.Settled() : paging.Settled()).WaitAsync(Bound);
+
+            await AdvanceUntil(clock, back);
+
+            (ardop ? ardopService.LocalCommandPort : paging.LocalPort).Should().NotBe(0);
+        }
+        finally
+        {
+            SoundModemChannelHost.DeviceEndpoints = null;
+        }
+    }
+
+    [Fact]
+    public async Task An_unkey_still_owed_when_the_host_is_disposed_is_carried_out_afterwards()
+    {
+        var clock = new FakeTimeProvider();
+        using var input = new FakeInput(Rate);
+        using var output = new FakeOutput(Rate) { Block = true };
+        var ptt = new FakePtt { UnkeyFailures = 4 };
+        var host = SoundModemChannelHost.Prepare(Rate, input, output, ptt, clock);
+        Task faulted = Cancelled(host.Faulted);
+        host.Start();
+        _ = Send(host);
+        await output.Writing.WaitAsync(Bound);
+        input.Fail();
+        await faulted.WaitAsync(Bound);
+        output.Release();
+
+        await host.DisposeAsync().AsTask().WaitAsync(Bound);
+
+        ptt.Keyed.Should().BeTrue("every attempt so far threw");
+        ptt.Disposed.IsCompleted.Should().BeFalse("it is still needed");
+        for (int i = 0; i < SoundModemTransmitGuard.UnkeyAttempts; i++)
+        {
+            clock.Advance(SoundModemTransmitGuard.UnkeyRetryInterval);
+        }
+
+        ptt.Keyed.Should().BeFalse();
+        ptt.Events.Should().EndWith(["unkey", "dispose"]);
+        ptt.UsesAfterDispose.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task A_ptt_that_never_unkeys_is_closed_after_the_last_attempt()
+    {
+        var clock = new FakeTimeProvider();
+        var log = new SignalLog();
+        var ptt = new FakePtt { UnkeyFailures = int.MaxValue };
+        var guard = new SoundModemTransmitGuard(
+            ptt, clock, SoundModemTransmitGuard.DefaultKeyUpLimit, log, "card");
+        guard.Key();
+        guard.Release();
+        await guard.CloseAsync(() =>
+        {
+            ptt.Dispose();
+            return ValueTask.CompletedTask;
+        });
+
+        for (int i = 1; i < SoundModemTransmitGuard.UnkeyAttempts; i++)
+        {
+            ptt.Disposed.IsCompleted.Should().BeFalse($"only {i} attempts have been made");
+            clock.Advance(SoundModemTransmitGuard.UnkeyRetryInterval);
+        }
+
+        ptt.Disposed.IsCompleted.Should().BeTrue();
+        log.Lines.Should().Equal("card: PTT will not unkey (ptt gone); check the radio");
+    }
+
+    [Fact]
+    public async Task A_key_that_throws_after_keying_is_unkeyed()
+    {
+        using var input = new FakeInput(Rate);
+        using var output = new FakeOutput(Rate);
+        var ptt = new FakePtt { KeyThenThrow = true };
+        var log = new SignalLog();
+        await using var host = SoundModemChannelHost.Prepare(
+            Rate, input, output, ptt, new FakeTimeProvider(), logger: log);
+        Task logged = log.Line("PTT failed (answer lost)");
+        host.Start();
+
+        _ = Send(host);
+
+        await logged.WaitAsync(Bound);
+        ptt.Keyed.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_stuck_write_that_returns_after_the_close_does_not_touch_the_ptt()
+    {
+        var clock = new FakeTimeProvider();
+        using var input = new FakeInput(Rate);
+        using var output = new FakeOutput(Rate) { Block = true };
+        var ptt = new FakePtt();
+        var log = new SignalLog();
+        var host = SoundModemChannelHost.Prepare(Rate, input, output, ptt, clock, logger: log);
+        host.Start();
+        _ = Send(host);
+        await output.Writing.WaitAsync(Bound);
+        Task disposing = host.DisposeAsync().AsTask();
+        clock.Advance(SoundModemTransmitGuard.TransmitterStopWait);
+        await disposing.WaitAsync(Bound);
+
+        output.Release();
+        await output.Disposed.WaitAsync(Bound);
+
+        ptt.UsesAfterDispose.Should().Be(0);
+        log.Lines.Should().NotContain(l => l.Contains("will not unkey", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_stop_is_not_held_up_by_a_key_call_that_has_not_returned()
+    {
+        var clock = new FakeTimeProvider();
+        using var input = new FakeInput(Rate);
+        using var output = new FakeOutput(Rate);
+        using var hold = new ManualResetEventSlim();
+        var ptt = new FakePtt { HoldKey = hold };
+        var host = SoundModemChannelHost.Prepare(Rate, input, output, ptt, clock);
+        host.Start();
+        _ = Send(host);
+        await ptt.Keying.Task.WaitAsync(Bound);
+
+        // Off this thread: with the lock held over the key call, the release would block here.
+        Task disposing = Task.Run(() => host.DisposeAsync().AsTask());
+        await AdvanceUntil(clock, disposing);
+        ptt.Disposed.IsCompleted.Should().BeFalse("the key call still holds the device");
+
+        hold.Set();
+
+        await ptt.Disposed.WaitAsync(Bound);
+        ptt.Keyed.Should().BeFalse();
+        ptt.UsesAfterDispose.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task A_ptt_that_will_not_open_leaves_the_audio_unopened()
+    {
+        var captures = 0;
+        SoundModemDevices.PttOpener = _ => throw new IOException("tty gone");
+        SoundModemChannelHost.CaptureOpener = (_, _) =>
+        {
+            captures++;
+            return new FakeInput(Rate);
+        };
+        try
+        {
+            Func<Task> open = () => SoundModemChannelHost.OpenAsync(
+                "test", Rate, Rate, "serial:test", flex: null, flexPacketBuffer: 0, CancellationToken.None);
+
+            await open.Should().ThrowAsync<IOException>().WithMessage("tty gone");
+            captures.Should().Be(0);
+        }
+        finally
+        {
+            SoundModemDevices.PttOpener = null;
+            SoundModemChannelHost.CaptureOpener = null;
+        }
+    }
+
+    private static async Task AssertBothAreSupervised(
+        FakeTimeProvider clock, IAx25Transport bad, FakeCapture badCapture, IAx25Transport good, FakeCapture goodCapture)
+    {
+        var factory = new FakeTransportFactory()
+            .Provide(Config("bad").DescribeEndpoint(), bad)
+            .Provide(Config("good").DescribeEndpoint(), good);
+        var config = new TestConfigProvider(new NodeConfig
+        {
+            Identity = new Identity { Callsign = "NODE-1" },
+            Ports =
+            [
+                new PortConfig { Id = "bad", Enabled = true, Transport = Config("bad") },
+                new PortConfig { Id = "good", Enabled = true, Transport = Config("good") },
+            ],
+        });
+        await using var supervisor = new PortSupervisor(
+            config, factory, clock, stateDirectory: TestPaths.NewDirectory("soundmodem-teardown"));
+        var faulted = new List<string>();
+        var badRetrying = NewSignal();
+        var goodRetrying = NewSignal();
+        supervisor.PortStateChanged += change =>
+        {
+            if (change.To == PortState.Faulted)
+            {
+                faulted.Add(change.PortId);
+            }
+            else if (change.To == PortState.Retrying)
+            {
+                (change.PortId == "bad" ? badRetrying : goodRetrying).TrySetResult();
+            }
+        };
+        await supervisor.StartAsync();
+        RunningPort first = supervisor.GetPort("bad")!;
+        RunningPort second = supervisor.GetPort("good")!;
+
+        badCapture.Fail();
+        await Wait.ForAsync(() => !first.Listener.IsRunning, "the listener notices its pump faulted");
+        await supervisor.SuperviseOnceAsync(CancellationToken.None);
+        await badRetrying.Task.WaitAsync(Bound);
+        supervisor.GetHealth("good")!.State.Should().Be(PortState.Up);
+
+        goodCapture.Fail();
+        await Wait.ForAsync(() => !second.Listener.IsRunning, "the listener notices its pump faulted");
+        await supervisor.SuperviseOnceAsync(CancellationToken.None);
+        await goodRetrying.Task.WaitAsync(Bound);
+
+        faulted.Should().Equal("bad", "good");
+    }
+
+    // The task under test arms its timer on a thread the test does not see, so the clock is
+    // stepped until it completes; the bound only stops a failure from hanging the run.
+    private static async Task AdvanceUntil(FakeTimeProvider clock, Task done)
+    {
+        using var bound = new CancellationTokenSource(Bound);
+        while (!done.IsCompleted)
+        {
+            bound.Token.ThrowIfCancellationRequested();
+            clock.Advance(TimeSpan.FromSeconds(1));
+            await Task.Yield();
+        }
+
+        await done;
+    }
+
+    private sealed class ThrowsOnDispose(IAx25Transport inner) : IAx25Transport
+    {
+        public Task SendAsync(ReadOnlyMemory<byte> ax25, CancellationToken cancellationToken = default)
+            => inner.SendAsync(ax25, cancellationToken);
+
+        public IAsyncEnumerable<Ax25InboundFrame> ReceiveAsync(CancellationToken cancellationToken = default)
+            => inner.ReceiveAsync(cancellationToken);
+
+        public async ValueTask DisposeAsync()
+        {
+            await inner.DisposeAsync();
+            throw new IOException("teardown failed");
+        }
+    }
+
+    [Fact]
+    public async Task The_reopen_backoff_doubles_from_5_s_to_60_s()
+    {
+        var clock = new RecordingClock();
+        var retry = new SoundModemRetry(clock);
+
+        retry.Arm(_ => Task.FromResult(false));
+        for (int i = 0; i < 6; i++)
+        {
+            TimeSpan due = await clock.NextTimer().WaitAsync(Bound);
+            clock.Advance(due);
+        }
+
+        retry.Cancel();
+        clock.Delays.Take(6).Select(d => d.TotalSeconds).Should().Equal(5, 10, 20, 40, 60, 60);
+    }
+
+    /// <summary>A fake clock that says what each timer was set for.</summary>
+    private sealed class RecordingClock : FakeTimeProvider
+    {
+        private readonly global::System.Threading.Channels.Channel<TimeSpan> _armed =
+            global::System.Threading.Channels.Channel.CreateUnbounded<TimeSpan>();
+
+        public List<TimeSpan> Delays { get; } = [];
+
+        public Task<TimeSpan> NextTimer() => _armed.Reader.ReadAsync().AsTask();
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            ITimer timer = base.CreateTimer(callback, state, dueTime, period);
+            lock (Delays)
+            {
+                Delays.Add(dueTime);
+            }
+
+            _armed.Writer.TryWrite(dueTime);
+            return timer;
+        }
     }
 
     private static SoundModemTransportConfig Config(string device) => new()
@@ -369,10 +700,9 @@ public sealed class SoundModemTransmitSafetyTests
 
     private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    /// <summary>A capture whose read waits until it is told to fail, or is disposed.</summary>
+    /// <summary>A capture with nothing on it until it is told to fail.</summary>
     private sealed class FakeInput(int rate) : IAudioInput, IDisposable
     {
-        private readonly ManualResetEventSlim _wake = new();
         private readonly TaskCompletionSource _disposed = NewSignal();
         private volatile bool _fail;
 
@@ -380,45 +710,28 @@ public sealed class SoundModemTransmitSafetyTests
 
         public Task Disposed => _disposed.Task;
 
-        public void Fail()
-        {
-            _fail = true;
-            _wake.Set();
-        }
+        public void Fail() => _fail = true;
 
         public int Read(Span<float> destination)
-        {
-            _wake.Wait();
-            return _fail ? throw new InvalidOperationException("card gone") : 0;
-        }
+            => _fail ? throw new InvalidOperationException("card gone") : 0;
 
-        public void Dispose()
-        {
-            _disposed.TrySetResult();
-            _wake.Set();
-        }
+        public void Dispose() => _disposed.TrySetResult();
     }
 
     private sealed class FakeCapture(int rate) : ISoundModemCapture
     {
-        private readonly ManualResetEventSlim _wake = new();
         private volatile bool _fail;
 
         public int SampleRate => rate;
 
-        public void Fail()
-        {
-            _fail = true;
-            _wake.Set();
-        }
+        public void Fail() => _fail = true;
 
         public int Read(Span<short> buffer)
-        {
-            _wake.Wait();
-            return _fail ? throw new InvalidOperationException("card gone") : 0;
-        }
+            => _fail ? throw new InvalidOperationException("card gone") : 0;
 
-        public void Dispose() => _wake.Set();
+        public void Dispose()
+        {
+        }
     }
 
     private sealed class FakeOutput(int rate) : IAudioOutput, IDisposable
@@ -467,7 +780,24 @@ public sealed class SoundModemTransmitSafetyTests
         private volatile bool _keyed;
         private int _unkeys;
 
+        private readonly TaskCompletionSource _disposed = NewSignal();
+        private volatile bool _gone;
+
         public bool FailKey { get; init; }
+
+        /// <summary>Key the transmitter, then throw: the answer to the request was lost.</summary>
+        public bool KeyThenThrow { get; init; }
+
+        public bool DisposeThrows { get; init; }
+
+        /// <summary>When set, <see cref="Key"/> signals <see cref="Keying"/> and waits for it.</summary>
+        public ManualResetEventSlim? HoldKey { get; init; }
+
+        public TaskCompletionSource Keying { get; } = NewSignal();
+
+        public Task Disposed => _disposed.Task;
+
+        public int UsesAfterDispose { get; private set; }
 
         public int UnkeyFailures { get; set; }
 
@@ -493,12 +823,24 @@ public sealed class SoundModemTransmitSafetyTests
                 throw new IOException("ptt gone");
             }
 
+            Keying.TrySetResult();
+            HoldKey?.Wait();
             _keyed = true;
             Note("key");
+            if (KeyThenThrow)
+            {
+                throw new IOException("answer lost");
+            }
         }
 
         public void Unkey()
         {
+            if (_gone)
+            {
+                UsesAfterDispose++;
+                throw new ObjectDisposedException("ptt");
+            }
+
             if (UnkeyFailures > 0)
             {
                 UnkeyFailures--;
@@ -510,7 +852,16 @@ public sealed class SoundModemTransmitSafetyTests
             Note("unkey");
         }
 
-        public void Dispose() => Note("dispose");
+        public void Dispose()
+        {
+            Note("dispose");
+            _gone = true;
+            _disposed.TrySetResult();
+            if (DisposeThrows)
+            {
+                throw new IOException("tty gone");
+            }
+        }
 
         private void Note(string what)
         {
@@ -527,6 +878,17 @@ public sealed class SoundModemTransmitSafetyTests
         private readonly Lock _gate = new();
         private readonly List<string> _lines = [];
         private readonly List<(string Fragment, TaskCompletionSource Seen)> _waits = [];
+
+        public string[] Lines
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return [.. _lines];
+                }
+            }
+        }
 
         public Task Line(string fragment)
         {

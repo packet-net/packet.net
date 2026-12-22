@@ -25,18 +25,24 @@ internal sealed class PttReleasedException : InvalidOperationException
 /// on.</para>
 /// <para><b>Key-up limit.</b> A timer armed at key and disarmed only once an unkey has succeeded. It
 /// does not depend on the thread writing audio, so a write that never returns cannot hold the radio
-/// keyed. An unkey that throws is retried on the timer.</para>
+/// keyed. An unkey that throws is retried on the timer, and the PTT device stays open until that
+/// succeeds or the attempts run out, even when the owner is closing.</para>
+/// <para><b>A key that hangs.</b> The device's <c>Key</c> is called outside the lock, so a slow one
+/// (Flex arbitration) does not hold up a stop. A release asked for meanwhile is carried out by the
+/// keying thread when the call returns.</para>
 /// </remarks>
 [SuppressMessage("Design", "CA1001", Justification = "The token source holds no timer or handle, and owners read Faulted after the device is closed.")]
 internal sealed partial class SoundModemTransmitGuard : IPttControl
 {
     /// <summary>The longest key-up of an <c>ofdm-fm</c> port. The modem host refuses a burst over
-    /// this, and the node sends no Morse.</summary>
-    internal static readonly TimeSpan OfdmFmKeyUpLimit = TimeSpan.FromSeconds(30);
+    /// 30 s and the node sends no Morse; the extra 5 s covers the output drain, which this timer
+    /// also covers.</summary>
+    internal static readonly TimeSpan OfdmFmKeyUpLimit = TimeSpan.FromSeconds(35);
 
     /// <summary>The longest key-up of any other sound-card user. One key-up carries every frame
-    /// queued, so a full mod-128 window at 300 baud runs to minutes; this is well over that.</summary>
-    internal static readonly TimeSpan DefaultKeyUpLimit = TimeSpan.FromMinutes(10);
+    /// queued: a full mod-128 window of 127 frames of about 276 bytes at 300 baud is
+    /// 127 x 276 x 8 / 300, about 935 s. This is 1200 s.</summary>
+    internal static readonly TimeSpan DefaultKeyUpLimit = TimeSpan.FromMinutes(20);
 
     /// <summary>The gap between attempts at an unkey that threw.</summary>
     internal static readonly TimeSpan UnkeyRetryInterval = TimeSpan.FromSeconds(1);
@@ -59,6 +65,9 @@ internal sealed partial class SoundModemTransmitGuard : IPttControl
     private int _failedUnkeys;
     private bool _released;
     private bool _closed;
+    private bool _keying;
+    private bool _owed;
+    private Func<ValueTask>? _closePtt;
     private volatile string? _reason;
 
     public SoundModemTransmitGuard(
@@ -87,7 +96,34 @@ internal sealed partial class SoundModemTransmitGuard : IPttControl
                 throw new PttReleasedException();
             }
 
+            _keying = true;
+        }
+
+        try
+        {
             _inner.Key();
+        }
+        catch
+        {
+            // The device may have acted on the request before failing to say so.
+            lock (_gate)
+            {
+                _keying = false;
+                UnkeyAfterKey();
+            }
+
+            throw;
+        }
+
+        lock (_gate)
+        {
+            _keying = false;
+            if (_released)
+            {
+                UnkeyAfterKey();
+                throw new PttReleasedException();
+            }
+
             Arm(_limit, Expire);
         }
     }
@@ -97,6 +133,12 @@ internal sealed partial class SoundModemTransmitGuard : IPttControl
     {
         lock (_gate)
         {
+            // Once closed the device may be disposed; only an unkey still owed reaches it.
+            if (_closed && !_owed)
+            {
+                return;
+            }
+
             try
             {
                 _inner.Unkey();
@@ -104,7 +146,7 @@ internal sealed partial class SoundModemTransmitGuard : IPttControl
             }
             catch (Exception ex)
             {
-                UnkeyFailed(ex);
+                UnkeyFailed(ex, fromRetry: false);
                 Latch($"PTT did not unkey ({ex.Message})");
                 throw;
             }
@@ -112,13 +154,17 @@ internal sealed partial class SoundModemTransmitGuard : IPttControl
     }
 
     /// <summary>Refuses every later key-up and unkeys now. Never throws; a failed unkey is
-    /// retried.</summary>
+    /// retried. While a key call is in progress, or a retry is already pending, that one does the
+    /// unkey.</summary>
     public void Release()
     {
         lock (_gate)
         {
             _released = true;
-            TryUnkey();
+            if (!_keying && !_owed && !_closed)
+            {
+                TryUnkey(fromRetry: false);
+            }
         }
     }
 
@@ -192,20 +238,27 @@ internal sealed partial class SoundModemTransmitGuard : IPttControl
         return true;
     }
 
-    /// <summary>Stops the timers, with a last attempt at an unkey still owed. Called before the
-    /// PTT device is disposed.</summary>
-    public void Close()
+    /// <summary>
+    /// Ends the guard's use of the PTT and closes the device with <paramref name="release"/>,
+    /// which must not throw. While an unkey is still owed, or a key call has not returned, the
+    /// device stays open and is closed afterwards, on the thread that finishes with it.
+    /// </summary>
+    public ValueTask CloseAsync(Func<ValueTask> release)
     {
         lock (_gate)
         {
-            if (_failedUnkeys > 0)
+            _closed = true;
+            _released = true;
+            if (_owed || _keying)
             {
-                TryUnkey();
+                _closePtt = release;
+                return ValueTask.CompletedTask;
             }
 
-            _closed = true;
             Disarm();
         }
+
+        return release();
     }
 
     private void Latch(string reason)
@@ -220,7 +273,19 @@ internal sealed partial class SoundModemTransmitGuard : IPttControl
         _ = _faulted.CancelAsync();
     }
 
-    private void TryUnkey()
+    // The unkey after a key call that failed, or that a release overtook.
+    private void UnkeyAfterKey()
+    {
+        TryUnkey(fromRetry: false);
+        if (_owed)
+        {
+            Latch("PTT did not unkey");
+        }
+
+        CloseIfDone();
+    }
+
+    private void TryUnkey(bool fromRetry)
     {
         try
         {
@@ -229,7 +294,7 @@ internal sealed partial class SoundModemTransmitGuard : IPttControl
         }
         catch (Exception ex)
         {
-            UnkeyFailed(ex);
+            UnkeyFailed(ex, fromRetry);
         }
     }
 
@@ -237,14 +302,21 @@ internal sealed partial class SoundModemTransmitGuard : IPttControl
     {
         _failedUnkeys = 0;
         Disarm();
+        CloseIfDone();
     }
 
-    private void UnkeyFailed(Exception ex)
+    private void UnkeyFailed(Exception ex, bool fromRetry)
     {
         _released = true;
-        if (++_failedUnkeys < UnkeyAttempts && !_closed)
+        if (_owed && !fromRetry)
+        {
+            return; // the pending retry counts the attempts
+        }
+
+        if (++_failedUnkeys < UnkeyAttempts)
         {
             Arm(UnkeyRetryInterval, Retry);
+            _owed = true;
             return;
         }
 
@@ -252,6 +324,17 @@ internal sealed partial class SoundModemTransmitGuard : IPttControl
         if (_logger is not null)
         {
             LogStillKeyed(_logger, _endpoint, ex.Message);
+        }
+
+        CloseIfDone();
+    }
+
+    private void CloseIfDone()
+    {
+        if (_closePtt is { } release && !_owed && !_keying)
+        {
+            _closePtt = null;
+            _ = release().AsTask();
         }
     }
 
@@ -265,6 +348,7 @@ internal sealed partial class SoundModemTransmitGuard : IPttControl
     private void Disarm()
     {
         _generation++;
+        _owed = false;
         _timer?.Dispose();
         _timer = null;
     }
@@ -286,7 +370,7 @@ internal sealed partial class SoundModemTransmitGuard : IPttControl
         {
             if (generation == _generation)
             {
-                TryUnkey();
+                TryUnkey(fromRetry: true);
             }
         }
     }

@@ -31,17 +31,50 @@ internal static partial class SoundModemDevices
         }
         catch
         {
-            (capture as IDisposable)?.Dispose();
+            Release(capture, null, pttSpec, "audio input");
             try
             {
                 ptt.Unkey();
             }
             finally
             {
-                (ptt as IDisposable)?.Dispose();
+                Release(ptt, null, pttSpec, "PTT");
             }
 
             throw;
+        }
+    }
+
+    /// <summary>Disposes one device if it can be disposed. A failure is said in one line and does
+    /// not stop the caller releasing the rest.</summary>
+    internal static void Release(object? device, ILogger? logger, string endpoint, string what)
+    {
+        try
+        {
+            (device as IDisposable)?.Dispose();
+        }
+        catch (Exception ex)
+        {
+            if (logger is not null)
+            {
+                LogReleaseFailed(logger, endpoint, what, ex.Message);
+            }
+        }
+    }
+
+    /// <summary><see cref="Release"/> for a device that owns the others (a FlexRadio slice).</summary>
+    internal static async ValueTask ReleaseOwnerAsync(IAsyncDisposable owner, ILogger? logger, string endpoint)
+    {
+        try
+        {
+            await owner.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            if (logger is not null)
+            {
+                LogReleaseFailed(logger, endpoint, "device", ex.Message);
+            }
         }
     }
 
@@ -60,4 +93,7 @@ internal static partial class SoundModemDevices
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "{Endpoint}: PTT failed ({Reason}); check the PTT device")]
     private static partial void LogPttFailed(ILogger logger, string endpoint, string reason);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "{Endpoint}: could not close the {Device} ({Reason})")]
+    private static partial void LogReleaseFailed(ILogger logger, string endpoint, string device, string reason);
 }

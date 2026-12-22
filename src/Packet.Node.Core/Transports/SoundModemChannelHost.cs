@@ -42,6 +42,9 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
     private Thread? _rxPump;
     private Task? _transmitter;
     private int _disposed;
+    private readonly ILogger? _logger;
+    private readonly string _endpoint;
+    private readonly TaskCompletionSource _rxExited = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>Cancelled, once, when the device has failed. The PTT is already released.</summary>
     public CancellationToken Faulted => _guard.Faulted;
@@ -83,6 +86,8 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
         _input = input;
         _output = output;
         _ptt = ptt;
+        _logger = logger;
+        _endpoint = endpoint;
         _guard = new SoundModemTransmitGuard(
             ptt, time, keyUpLimit ?? SoundModemTransmitGuard.DefaultKeyUpLimit, logger, endpoint);
         _deviceOwner = deviceOwner;
@@ -223,9 +228,9 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
         }
         catch
         {
-            (output as IDisposable)?.Dispose();
-            (input as IDisposable)?.Dispose();
-            (ptt as IDisposable)?.Dispose();
+            SoundModemDevices.Release(output, logger, device, "audio output");
+            SoundModemDevices.Release(input, logger, device, "audio input");
+            SoundModemDevices.Release(ptt, logger, device, "PTT");
             throw;
         }
     }
@@ -264,6 +269,10 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
         {
             // This is a raw thread: anything that escapes it ends the process.
             _guard.Fault($"receive failed ({ex.Message})");
+        }
+        finally
+        {
+            _rxExited.TrySetResult();
         }
     }
 
@@ -345,9 +354,18 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
 #pragma warning restore CA1849
         bool stopped = await _guard.StopTransmitterAsync(_transmitter).ConfigureAwait(false);
 
-        _rxPump?.Join(TimeSpan.FromSeconds(2));
+        if (_rxPump is not null)
+        {
+            // The pump says when it has gone. The bound is only for a read that never returns.
+            try
+            {
+                await _rxExited.Task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+            }
+        }
 
-        _guard.Close();
         await ReleaseEndpointsAsync(stopped).ConfigureAwait(false);
         _stopping.Dispose();
     }
@@ -357,16 +375,7 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
     {
         _disposed = 1;
         _stopping.Dispose();
-        _guard.Close();
-        if (_deviceOwner is not null)
-        {
-            _deviceOwner.DisposeAsync().AsTask().GetAwaiter().GetResult();
-            return;
-        }
-
-        (_input as IDisposable)?.Dispose();
-        (_output as IDisposable)?.Dispose();
-        (_ptt as IDisposable)?.Dispose();
+        ReleaseEndpointsAsync(transmitterStopped: true).AsTask().GetAwaiter().GetResult();
     }
 
     private async ValueTask ReleaseEndpointsAsync(bool transmitterStopped)
@@ -374,23 +383,28 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
         if (_deviceOwner is not null)
         {
             // The device (a FlexRuntime) owns Input/Output/Ptt - dispose it, not them.
-            await _deviceOwner.DisposeAsync().ConfigureAwait(false);
+            await _guard.CloseAsync(() => SoundModemDevices.ReleaseOwnerAsync(_deviceOwner, _logger, _endpoint))
+                .ConfigureAwait(false);
             return;
         }
 
-        (_input as IDisposable)?.Dispose();
+        SoundModemDevices.Release(_input, _logger, _endpoint, "audio input");
         if (transmitterStopped)
         {
-            (_output as IDisposable)?.Dispose();
+            SoundModemDevices.Release(_output, _logger, _endpoint, "audio output");
         }
         else
         {
             // Closing an ALSA handle under a write in progress is not safe; close it on return.
             _ = _transmitter!.ContinueWith(
-                _ => (_output as IDisposable)?.Dispose(),
+                _ => SoundModemDevices.Release(_output, _logger, _endpoint, "audio output"),
                 CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         }
 
-        (_ptt as IDisposable)?.Dispose();
+        await _guard.CloseAsync(() =>
+        {
+            SoundModemDevices.Release(_ptt, _logger, _endpoint, "PTT");
+            return ValueTask.CompletedTask;
+        }).ConfigureAwait(false);
     }
 }

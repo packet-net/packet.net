@@ -54,6 +54,9 @@ public sealed partial class SoundModemFrameTransport : IAx25Transport, ICarrierS
     private readonly Task _transmitter;
     private readonly SoundModemQualityMeter _quality = new(RecentQualityCapacity);
     private volatile bool _running;
+    private readonly ILogger? _logger;
+    private readonly string _endpoint;
+    private readonly TaskCompletionSource _rxExited = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>How many recent per-frame quality samples the rolling
     /// <see cref="SoundModemQualitySnapshot.Recent"/> ring keeps (the waterfall detail bound;
@@ -99,6 +102,8 @@ public sealed partial class SoundModemFrameTransport : IAx25Transport, ICarrierS
         }
 
         string endpoint = $"soundmodem:{config.Device}";
+        _logger = logger;
+        _endpoint = endpoint;
         _guard = new SoundModemTransmitGuard(
             ptt, _timeProvider, SoundModemTransmitGuard.DefaultKeyUpLimit, logger, endpoint);
 
@@ -106,7 +111,7 @@ public sealed partial class SoundModemFrameTransport : IAx25Transport, ICarrierS
         // ~3 lines/s is sub-percent CPU); the waterfall SSE endpoint subscribes to the
         // event. Line format: one dB-scaled byte per bin, 0 Hz .. dspRate/2.
         _channel = new SoundModemChannel(
-            dspRate, spectrumSink: line => SpectrumLine?.Invoke(line));
+            dspRate, _timeProvider, spectrumSink: line => SpectrumLine?.Invoke(line));
         SpectrumBinWidthHz = dspRate / 4096.0;
         _channel.AddModem(0, sink => CreateModem(config, dspRate, sink));
         // Subscribe on the quality-carrying event rather than the bare FrameReceived: the
@@ -165,9 +170,9 @@ public sealed partial class SoundModemFrameTransport : IAx25Transport, ICarrierS
         }
         catch
         {
-            (output as IDisposable)?.Dispose();
-            capture.Dispose();
-            (ptt as IDisposable)?.Dispose();
+            SoundModemDevices.Release(output, logger, config.Device, "audio output");
+            SoundModemDevices.Release(capture, logger, config.Device, "audio input");
+            SoundModemDevices.Release(ptt, logger, config.Device, "PTT");
             throw;
         }
     }
@@ -325,36 +330,45 @@ public sealed partial class SoundModemFrameTransport : IAx25Transport, ICarrierS
         _inbound.Writer.TryComplete();
         bool stopped = await _guard.StopTransmitterAsync(_transmitter).ConfigureAwait(false);
 
-        if (!_rxPump.Join(TimeSpan.FromSeconds(2)))
+        // The pump says when it has gone. The bound is only for a read that never returns; disposing
+        // the capture below unblocks that one, and the thread dies with the process either way.
+        try
         {
-            // The capture read may be blocked in ALSA; disposing the capture below
-            // unblocks it and the background thread dies with the process either way.
+            await _rxExited.Task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
         }
 
-        _guard.Close();
-        _capture.Dispose();
+        SoundModemDevices.Release(_capture, _logger, _endpoint, "audio input");
         if (_deviceOwner is not null)
         {
             // The device owns the audio endpoints (a FlexRuntime owns its Input/Output/Ptt) -
             // dispose it, not them (the capture adapter's Dispose is a no-op for that reason).
-            await _deviceOwner.DisposeAsync().ConfigureAwait(false);
+            await _guard.CloseAsync(() => SoundModemDevices.ReleaseOwnerAsync(_deviceOwner, _logger, _endpoint))
+                .ConfigureAwait(false);
         }
         else
         {
             if (stopped)
             {
-                (_output as IDisposable)?.Dispose();
+                SoundModemDevices.Release(_output, _logger, _endpoint, "audio output");
             }
             else
             {
                 // Closing an ALSA handle under a write in progress is not safe; close it on return.
                 _ = _transmitter.ContinueWith(
-                    _ => (_output as IDisposable)?.Dispose(),
+                    _ => SoundModemDevices.Release(_output, _logger, _endpoint, "audio output"),
                     CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             }
 
-            (_ptt as IDisposable)?.Dispose();
+            await _guard.CloseAsync(() =>
+            {
+                SoundModemDevices.Release(_ptt, _logger, _endpoint, "PTT");
+                return ValueTask.CompletedTask;
+            }).ConfigureAwait(false);
         }
+
         _stopping.Dispose();
     }
 
@@ -372,6 +386,10 @@ public sealed partial class SoundModemFrameTransport : IAx25Transport, ICarrierS
         {
             // This is a raw thread: anything that escapes it ends the process.
             _guard.Fault($"receive failed ({ex.Message})");
+        }
+        finally
+        {
+            _rxExited.TrySetResult();
         }
     }
 
