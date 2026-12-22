@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using M0LTE.Dsp;
 using M0LTE.Radio.Audio;
 using Packet.Node.Core.Configuration;
@@ -14,6 +15,9 @@ namespace Packet.Node.Core.Transports;
 /// TNC and the POCSAG paging server both attach to the channel's receive tap and transmit queue,
 /// so this is the one place the device + channel plumbing lives for those services.
 /// </summary>
+/// <remarks>A failed receive pump, a transmit loop that ends by itself, a PTT that will not unkey
+/// or a key-up past its limit releases the PTT and cancels <see cref="Faulted"/>; the owner stops
+/// or restarts whatever it serves (<see cref="SoundModemTransmitGuard"/>).</remarks>
 internal sealed class SoundModemChannelHost : IAsyncDisposable
 {
     /// <summary>How much audio the receive pump reads and hands to the channel at a time, for a
@@ -30,13 +34,20 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
     private readonly int _receiveBlockMilliseconds;
     private readonly IAudioOutput _output;
     private readonly IPttControl _ptt;
+    private readonly SoundModemTransmitGuard _guard;
     private readonly IAsyncDisposable? _deviceOwner;
     private readonly CancellationTokenSource _stopping = new();
     private readonly object _blockGate = new();
     private TaskCompletionSource _blockProcessed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Thread? _rxPump;
     private Task? _transmitter;
-    private bool _disposed;
+    private int _disposed;
+
+    /// <summary>Cancelled, once, when the device has failed. The PTT is already released.</summary>
+    public CancellationToken Faulted => _guard.Faulted;
+
+    /// <summary>What failed, once <see cref="Faulted"/> is cancelled.</summary>
+    public string? FaultReason => _guard.FaultReason;
 
     /// <summary>The hosted channel - attach receive taps and enqueue transmits here.</summary>
     public SoundModemChannel Channel { get; }
@@ -47,9 +58,13 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
     /// than a seam that replaces the whole device open.</summary>
     internal static Func<string, int, int, (IAudioInput Input, IAudioOutput Output, IPttControl Ptt)>? DeviceEndpoints { get; set; }
 
+    /// <summary>Test seam: opens the ALSA capture, so the real open order can be exercised.</summary>
+    internal static Func<string, int, IAudioInput>? CaptureOpener { get; set; }
+
     private SoundModemChannelHost(
         int dspRate, IAudioInput input, IAudioOutput output, IPttControl ptt, IAsyncDisposable? deviceOwner,
-        TimeProvider? time, int receiveBlockMilliseconds, IChannelBusySource? busySource)
+        TimeProvider? time, int receiveBlockMilliseconds, IChannelBusySource? busySource,
+        ILogger? logger, string endpoint, TimeSpan? keyUpLimit)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(receiveBlockMilliseconds, 1);
 
@@ -68,9 +83,12 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
         _input = input;
         _output = output;
         _ptt = ptt;
+        _guard = new SoundModemTransmitGuard(
+            ptt, time, keyUpLimit ?? SoundModemTransmitGuard.DefaultKeyUpLimit, logger, endpoint);
         _deviceOwner = deviceOwner;
         _receiveBlockMilliseconds = receiveBlockMilliseconds;
         Channel = new SoundModemChannel(dspRate, time, channelBusySource: busySource);
+        SoundModemDevices.LogPttFailures(Channel, logger, endpoint);
     }
 
     /// <summary>
@@ -82,8 +100,10 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
     /// </summary>
     internal static SoundModemChannelHost Prepare(
         int dspRate, IAudioInput input, IAudioOutput output, IPttControl ptt, TimeProvider? time = null,
-        int receiveBlockMilliseconds = DefaultReceiveBlockMilliseconds, IChannelBusySource? busySource = null)
-        => new(dspRate, input, output, ptt, deviceOwner: null, time, receiveBlockMilliseconds, busySource);
+        int receiveBlockMilliseconds = DefaultReceiveBlockMilliseconds, IChannelBusySource? busySource = null,
+        ILogger? logger = null, string endpoint = "sound card", TimeSpan? keyUpLimit = null)
+        => new(dspRate, input, output, ptt, deviceOwner: null, time, receiveBlockMilliseconds, busySource,
+            logger, endpoint, keyUpLimit);
 
     /// <summary>Starts the RX pump and the channel's transmitter. Once only.</summary>
     internal void Start()
@@ -93,7 +113,8 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
             throw new InvalidOperationException("the channel host is already running");
         }
 
-        _transmitter = Channel.RunTransmitterAsync(_output, _ptt, _stopping.Token);
+        _transmitter = Channel.RunTransmitterAsync(_output, _guard, _stopping.Token);
+        _ = _guard.WatchAsync(_transmitter, _stopping.Token);
         _rxPump = new Thread(RxPump) { IsBackground = true, Name = "soundmodem-host-rx" };
         _rxPump.Start();
     }
@@ -109,10 +130,12 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
         SoundModemFlexConfig? flex,
         int flexPacketBuffer,
         CancellationToken cancellationToken,
-        TimeProvider? time = null)
+        TimeProvider? time = null,
+        ILogger? logger = null)
         => OpenCoreAsync(
             device, dspRate, captureRate, pttSpec, flex, flexPacketBuffer, start: true, time: time,
-            DefaultReceiveBlockMilliseconds, busySource: null, cancellationToken: cancellationToken);
+            DefaultReceiveBlockMilliseconds, busySource: null, logger, keyUpLimit: null,
+            cancellationToken: cancellationToken);
 
     /// <summary>
     /// Opens the device backend and builds the host WITHOUT starting its pumps. A consumer that
@@ -129,10 +152,12 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
         CancellationToken cancellationToken,
         TimeProvider? time = null,
         int receiveBlockMilliseconds = DefaultReceiveBlockMilliseconds,
-        IChannelBusySource? busySource = null)
+        IChannelBusySource? busySource = null,
+        ILogger? logger = null,
+        TimeSpan? keyUpLimit = null)
         => OpenCoreAsync(
             device, dspRate, captureRate, pttSpec, flex, flexPacketBuffer, start: false, time: time,
-            receiveBlockMilliseconds, busySource, cancellationToken: cancellationToken);
+            receiveBlockMilliseconds, busySource, logger, keyUpLimit, cancellationToken: cancellationToken);
 
     private static async Task<SoundModemChannelHost> OpenCoreAsync(
         string device,
@@ -145,13 +170,21 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
         TimeProvider? time,
         int receiveBlockMilliseconds,
         IChannelBusySource? busySource,
+        ILogger? logger,
+        TimeSpan? keyUpLimit,
         CancellationToken cancellationToken)
     {
+        SoundModemChannelHost Build(IAudioInput i, IAudioOutput o, IPttControl p, IAsyncDisposable? owner)
+            => Started(
+                new SoundModemChannelHost(
+                    dspRate, i, o, p, owner, time, receiveBlockMilliseconds, busySource, logger, device, keyUpLimit),
+                start);
+
         if (DeviceEndpoints is { } endpoints)
         {
             (IAudioInput fakeInput, IAudioOutput fakeOutput, IPttControl fakePtt) =
                 endpoints(device, dspRate, captureRate);
-            return Started(dspRate, fakeInput, fakeOutput, fakePtt, deviceOwner: null, time, receiveBlockMilliseconds, busySource, start);
+            return Build(fakeInput, fakeOutput, fakePtt, owner: null);
         }
 
         if (SoundModemFlexDevice.IsFlex(device))
@@ -163,7 +196,7 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
                     .OpenAsync(device, dspRate, flex, flexPacketBuffer, cancellationToken)
                     .ConfigureAwait(false);
                 // The FlexRuntime owns Input/Output/Ptt and keys the radio itself.
-                return Started(dspRate, runtime.Input, runtime.Output, runtime.Ptt, deviceOwner: runtime, time, receiveBlockMilliseconds, busySource, start);
+                return Build(runtime.Input, runtime.Output, runtime.Ptt, runtime);
             }
             catch
             {
@@ -176,35 +209,30 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
             }
         }
 
-        AlsaAudioInput? input = null;
-        IAudioOutput? output = null;
-        IPttControl? ptt = null;
-        try
-        {
-            input = new AlsaAudioInput(device, captureRate);
+        (IPttControl ptt, IAudioInput input, IAudioOutput output) = SoundModemDevices.Open(
+            pttSpec,
+            () => CaptureOpener is { } opener ? opener(device, captureRate) : new AlsaAudioInput(device, captureRate),
             // Cards commonly refuse a direct 12 kHz playback open; play at the card-native capture
             // rate through the image-rejecting upsampler instead.
-            output = captureRate == dspRate
+            () => captureRate == dspRate
                 ? new AlsaAudioOutput(device, dspRate)
-                : new UpsamplingAudioOutput(new AlsaAudioOutput(device, captureRate), dspRate);
-            ptt = SoundModemPtt.Create(pttSpec);
-            return Started(dspRate, input, output, ptt, deviceOwner: null, time, receiveBlockMilliseconds, busySource, start);
+                : new UpsamplingAudioOutput(new AlsaAudioOutput(device, captureRate), dspRate));
+        try
+        {
+            return Build(input, output, ptt, owner: null);
         }
         catch
         {
-            (ptt as IDisposable)?.Dispose();
             (output as IDisposable)?.Dispose();
-            input?.Dispose();
+            (input as IDisposable)?.Dispose();
+            (ptt as IDisposable)?.Dispose();
             throw;
         }
     }
 
-    /// <summary>Builds over a device that is open, and starts it when the caller asked. A start-up failure disposes the endpoints here.</summary>
-    private static SoundModemChannelHost Started(
-        int dspRate, IAudioInput input, IAudioOutput output, IPttControl ptt, IAsyncDisposable? deviceOwner,
-        TimeProvider? time, int receiveBlockMilliseconds, IChannelBusySource? busySource, bool start)
+    /// <summary>Starts a built host when the caller asked. A start-up failure disposes the endpoints here.</summary>
+    private static SoundModemChannelHost Started(SoundModemChannelHost host, bool start)
     {
-        var host = new SoundModemChannelHost(dspRate, input, output, ptt, deviceOwner, time, receiveBlockMilliseconds, busySource);
         if (!start)
         {
             return host;
@@ -224,47 +252,57 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
 
     private void RxPump()
     {
+        try
+        {
+            Pump();
+        }
+        catch (Exception) when (_stopping.IsCancellationRequested)
+        {
+            // Disposal races (device closed under us) are expected on the way out.
+        }
+        catch (Exception ex)
+        {
+            // This is a raw thread: anything that escapes it ends the process.
+            _guard.Fault($"receive failed ({ex.Message})");
+        }
+    }
+
+    private void Pump()
+    {
         int dspRate = Channel.SampleRate;
         int factor = _input.SampleRate / dspRate;
         Decimator? decimator = factor > 1 ? new Decimator(_input.SampleRate, factor) : null;
         var block = new float[Math.Max(1, (int)((long)_input.SampleRate * _receiveBlockMilliseconds / 1000))];
         var dsp = new float[decimator?.MaxOutput(block.Length) ?? block.Length];
-        try
+        while (!_stopping.IsCancellationRequested)
         {
-            while (!_stopping.IsCancellationRequested)
+            int got = _input.Read(block);
+            if (got <= 0)
             {
-                int got = _input.Read(block);
-                if (got <= 0)
+                // End of stream (e.g. a closing mock source); idle briefly rather than spin.
+                if (_stopping.Token.WaitHandle.WaitOne(20))
                 {
-                    // End of stream (e.g. a closing mock source); idle briefly rather than spin.
-                    if (_stopping.Token.WaitHandle.WaitOne(20))
-                    {
-                        return;
-                    }
-
-                    continue;
+                    return;
                 }
 
-                if (decimator is null)
-                {
-                    Channel.ProcessReceive(block.AsSpan(0, got));
-                }
-                else
-                {
-                    int produced = decimator.Process(block.AsSpan(0, got), dsp);
-                    Channel.ProcessReceive(dsp.AsSpan(0, produced));
-                }
-
-                // After ProcessReceive has returned, every modem, tap and handler has finished
-                // with this block. A test that feeds the channel by hand waits on this rather
-                // than on a count of blocks it has offered, so the fake clock can advance only
-                // as far as the DSP has actually run.
-                NoteBlockProcessed();
+                continue;
             }
-        }
-        catch (Exception) when (_stopping.IsCancellationRequested)
-        {
-            // Disposal races (device closed under us) are expected on the way out.
+
+            if (decimator is null)
+            {
+                Channel.ProcessReceive(block.AsSpan(0, got));
+            }
+            else
+            {
+                int produced = decimator.Process(block.AsSpan(0, got), dsp);
+                Channel.ProcessReceive(dsp.AsSpan(0, produced));
+            }
+
+            // After ProcessReceive has returned, every modem, tap and handler has finished
+            // with this block. A test that feeds the channel by hand waits on this rather
+            // than on a count of blocks it has offered, so the fake clock can advance only
+            // as far as the DSP has actually run.
+            NoteBlockProcessed();
         }
     }
 
@@ -296,35 +334,30 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
             return;
         }
 
-        _disposed = true;
-        await _stopping.CancelAsync().ConfigureAwait(false);
-        if (_transmitter is { } transmitter)
-        {
-            try
-            {
-                await transmitter.ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-            }
-        }
+        // Cancelled inline, so the bounded wait below is on the clock before this first yields.
+#pragma warning disable CA1849
+        _stopping.Cancel();
+#pragma warning restore CA1849
+        bool stopped = await _guard.StopTransmitterAsync(_transmitter).ConfigureAwait(false);
 
         _rxPump?.Join(TimeSpan.FromSeconds(2));
 
-        await ReleaseEndpointsAsync().ConfigureAwait(false);
+        _guard.Close();
+        await ReleaseEndpointsAsync(stopped).ConfigureAwait(false);
         _stopping.Dispose();
     }
 
     /// <summary>Releases the audio endpoints of a host that never started, and marks it disposed.</summary>
     private void DisposeEndpoints()
     {
-        _disposed = true;
+        _disposed = 1;
         _stopping.Dispose();
+        _guard.Close();
         if (_deviceOwner is not null)
         {
             _deviceOwner.DisposeAsync().AsTask().GetAwaiter().GetResult();
@@ -336,7 +369,7 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
         (_ptt as IDisposable)?.Dispose();
     }
 
-    private async ValueTask ReleaseEndpointsAsync()
+    private async ValueTask ReleaseEndpointsAsync(bool transmitterStopped)
     {
         if (_deviceOwner is not null)
         {
@@ -346,7 +379,18 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
         }
 
         (_input as IDisposable)?.Dispose();
-        (_output as IDisposable)?.Dispose();
+        if (transmitterStopped)
+        {
+            (_output as IDisposable)?.Dispose();
+        }
+        else
+        {
+            // Closing an ALSA handle under a write in progress is not safe; close it on return.
+            _ = _transmitter!.ContinueWith(
+                _ => (_output as IDisposable)?.Dispose(),
+                CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
+
         (_ptt as IDisposable)?.Dispose();
     }
 }

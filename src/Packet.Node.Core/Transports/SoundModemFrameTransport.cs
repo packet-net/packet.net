@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
+using Microsoft.Extensions.Logging;
 using M0LTE.Dsp;
 using M0LTE.Radio.Audio;
 using Packet.Ax25.Transport;
@@ -33,14 +34,17 @@ public interface ISoundModemCapture : IDisposable
 /// (the completion task resolves when the audio has been handed to the device, at most
 /// one card buffer ahead of the air - pdn-soundmodem's completion semantics since 0.100.0),
 /// and <see cref="ICsmaChannelParams"/> (the KISS channel-access knobs drive the
-/// modem's own p-persistent CSMA).
+/// modem's own p-persistent CSMA). A device failure releases the PTT and ends
+/// <see cref="ReceiveAsync"/> with the fault, which is how the listener, and so the port
+/// supervisor, learns that the port needs restarting.
 /// </summary>
-public sealed class SoundModemFrameTransport : IAx25Transport, ICarrierSense, ITxCompletionTransport, ICsmaChannelParams
+public sealed partial class SoundModemFrameTransport : IAx25Transport, ICarrierSense, ITxCompletionTransport, ICsmaChannelParams
 {
     private readonly SoundModemChannel _channel;
     private readonly ISoundModemCapture _capture;
     private readonly IAudioOutput _output;
     private readonly IPttControl _ptt;
+    private readonly SoundModemTransmitGuard _guard;
     private readonly IAsyncDisposable? _deviceOwner;
     private readonly TimeProvider _timeProvider;
     private readonly Channel<Ax25InboundFrame> _inbound =
@@ -67,7 +71,8 @@ public sealed class SoundModemFrameTransport : IAx25Transport, ICarrierSense, IT
         IAudioOutput output,
         IPttControl ptt,
         TimeProvider? timeProvider = null,
-        IAsyncDisposable? deviceOwner = null)
+        IAsyncDisposable? deviceOwner = null,
+        ILogger? logger = null)
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(capture);
@@ -93,6 +98,10 @@ public sealed class SoundModemFrameTransport : IAx25Transport, ICarrierSense, IT
                 $"output rate {output.SampleRate} != DSP rate {dspRate}", nameof(output));
         }
 
+        string endpoint = $"soundmodem:{config.Device}";
+        _guard = new SoundModemTransmitGuard(
+            ptt, _timeProvider, SoundModemTransmitGuard.DefaultKeyUpLimit, logger, endpoint);
+
         // The spectrum tap runs whether or not anyone is watching (a 4096-pt FFT at
         // ~3 lines/s is sub-percent CPU); the waterfall SSE endpoint subscribes to the
         // event. Line format: one dB-scaled byte per bin, 0 Hz .. dspRate/2.
@@ -116,36 +125,49 @@ public sealed class SoundModemFrameTransport : IAx25Transport, ICarrierSense, IT
             FrameQualityDecoded?.Invoke(sample);
         };
 
-        _transmitter = _channel.RunTransmitterAsync(output, ptt, _stopping.Token);
+        SoundModemDevices.LogPttFailures(_channel, logger, endpoint);
+        _guard.Faulted.Register(() =>
+        {
+            if (logger is not null)
+            {
+                LogFaulted(logger, endpoint, _guard.FaultReason!);
+            }
+
+            _inbound.Writer.TryComplete(new IOException(_guard.FaultReason));
+        });
+        _transmitter = _channel.RunTransmitterAsync(output, _guard, _stopping.Token);
+        _ = _guard.WatchAsync(_transmitter, _stopping.Token);
         _rxPump = new Thread(RxPump) { IsBackground = true, Name = "soundmodem-rx" };
         _rxPump.Start();
         _running = true;
     }
 
+    /// <summary>Test seam: opens the ALSA capture, so the real open order can be exercised.</summary>
+    internal static Func<SoundModemTransportConfig, ISoundModemCapture>? CaptureOpener { get; set; }
+
     /// <summary>Opens the transport over ALSA per the port configuration.</summary>
     public static SoundModemFrameTransport Open(
-        SoundModemTransportConfig config, TimeProvider? timeProvider = null)
+        SoundModemTransportConfig config, TimeProvider? timeProvider = null, ILogger? logger = null)
     {
         ArgumentNullException.ThrowIfNull(config);
         int dspRate = DspRate(config.Mode);
-        var capture = new AlsaCaptureSource(config.Device, config.CaptureRate);
-        IAudioOutput? output = null;
-        IPttControl? ptt = null;
-        try
-        {
+        (IPttControl ptt, ISoundModemCapture capture, IAudioOutput output) = SoundModemDevices.Open(
+            config.Ptt,
+            () => CaptureOpener is { } opener ? opener(config) : new AlsaCaptureSource(config.Device, config.CaptureRate),
             // Cards commonly refuse a direct 12 kHz playback open; play at the (card-
             // native) capture rate through the image-rejecting upsampler instead.
-            output = config.CaptureRate == dspRate
+            () => config.CaptureRate == dspRate
                 ? new AlsaAudioOutput(config.Device, dspRate)
-                : new UpsamplingAudioOutput(new AlsaAudioOutput(config.Device, config.CaptureRate), dspRate);
-            ptt = SoundModemPtt.Create(config.Ptt);
-            return new SoundModemFrameTransport(config, capture, output, ptt, timeProvider);
+                : new UpsamplingAudioOutput(new AlsaAudioOutput(config.Device, config.CaptureRate), dspRate));
+        try
+        {
+            return new SoundModemFrameTransport(config, capture, output, ptt, timeProvider, logger: logger);
         }
         catch
         {
-            (ptt as IDisposable)?.Dispose();
             (output as IDisposable)?.Dispose();
             capture.Dispose();
+            (ptt as IDisposable)?.Dispose();
             throw;
         }
     }
@@ -156,12 +178,13 @@ public sealed class SoundModemFrameTransport : IAx25Transport, ICarrierSense, IT
     public static async Task<SoundModemFrameTransport> OpenAsync(
         SoundModemTransportConfig config,
         TimeProvider? timeProvider = null,
+        ILogger? logger = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(config);
         if (!SoundModemFlexDevice.IsFlex(config.Device))
         {
-            return Open(config, timeProvider);
+            return Open(config, timeProvider, logger);
         }
 
         int dspRate = DspRate(config.Mode);
@@ -174,7 +197,8 @@ public sealed class SoundModemFrameTransport : IAx25Transport, ICarrierSense, IT
             // The Flex DAX stream is native float; adapt it to the S16 capture seam the RX pump
             // consumes. The FlexRuntime owns Input/Output/Ptt, so it is passed as the deviceOwner.
             var capture = new AudioInputCaptureSource(flex.Input);
-            return new SoundModemFrameTransport(config, capture, flex.Output, flex.Ptt, timeProvider, deviceOwner: flex);
+            return new SoundModemFrameTransport(
+                config, capture, flex.Output, flex.Ptt, timeProvider, deviceOwner: flex, logger: logger);
         }
         catch
         {
@@ -226,13 +250,22 @@ public sealed class SoundModemFrameTransport : IAx25Transport, ICarrierSense, IT
     {
         DateTimeOffset queued = _timeProvider.GetUtcNow();
         Task sent = _channel.EnqueueTransmit(0, ax25.ToArray());
-        if (timeout is { } limit)
+        // A transmit loop that has ended never completes what is queued, so a fault ends the wait.
+        using var ends = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _guard.Faulted);
+        try
         {
-            await sent.WaitAsync(limit, _timeProvider, cancellationToken).ConfigureAwait(false);
+            if (timeout is { } limit)
+            {
+                await sent.WaitAsync(limit, _timeProvider, ends.Token).ConfigureAwait(false);
+            }
+            else
+            {
+                await sent.WaitAsync(ends.Token).ConfigureAwait(false);
+            }
         }
-        else
+        catch (OperationCanceledException) when (_guard.FaultReason is not null && !cancellationToken.IsCancellationRequested)
         {
-            await sent.WaitAsync(cancellationToken).ConfigureAwait(false);
+            throw new IOException(_guard.FaultReason);
         }
 
         return new TxCompletion(queued, _timeProvider.GetUtcNow());
@@ -285,15 +318,12 @@ public sealed class SoundModemFrameTransport : IAx25Transport, ICarrierSense, IT
         }
 
         _running = false;
-        await _stopping.CancelAsync().ConfigureAwait(false);
+        // Cancelled inline, so the bounded wait below is on the clock before this first yields.
+#pragma warning disable CA1849
+        _stopping.Cancel();
+#pragma warning restore CA1849
         _inbound.Writer.TryComplete();
-        try
-        {
-            await _transmitter.ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-        }
+        bool stopped = await _guard.StopTransmitterAsync(_transmitter).ConfigureAwait(false);
 
         if (!_rxPump.Join(TimeSpan.FromSeconds(2)))
         {
@@ -301,6 +331,7 @@ public sealed class SoundModemFrameTransport : IAx25Transport, ICarrierSense, IT
             // unblocks it and the background thread dies with the process either way.
         }
 
+        _guard.Close();
         _capture.Dispose();
         if (_deviceOwner is not null)
         {
@@ -310,7 +341,18 @@ public sealed class SoundModemFrameTransport : IAx25Transport, ICarrierSense, IT
         }
         else
         {
-            (_output as IDisposable)?.Dispose();
+            if (stopped)
+            {
+                (_output as IDisposable)?.Dispose();
+            }
+            else
+            {
+                // Closing an ALSA handle under a write in progress is not safe; close it on return.
+                _ = _transmitter.ContinueWith(
+                    _ => (_output as IDisposable)?.Dispose(),
+                    CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            }
+
             (_ptt as IDisposable)?.Dispose();
         }
         _stopping.Dispose();
@@ -318,49 +360,62 @@ public sealed class SoundModemFrameTransport : IAx25Transport, ICarrierSense, IT
 
     private void RxPump()
     {
+        try
+        {
+            Pump();
+        }
+        catch (Exception) when (_stopping.IsCancellationRequested)
+        {
+            // Disposal races (capture closed under us) are expected on the way out.
+        }
+        catch (Exception ex)
+        {
+            // This is a raw thread: anything that escapes it ends the process.
+            _guard.Fault($"receive failed ({ex.Message})");
+        }
+    }
+
+    private void Pump()
+    {
         int dspRate = _channel.SampleRate;
         int factor = _capture.SampleRate / dspRate;
         Decimator? decimator = factor > 1 ? new Decimator(_capture.SampleRate, factor) : null;
         var pcm = new short[_capture.SampleRate / 10]; // 100 ms blocks
         var floats = new float[pcm.Length];
         var dsp = new float[decimator?.MaxOutput(pcm.Length) ?? pcm.Length];
-        try
+        while (!_stopping.IsCancellationRequested)
         {
-            while (!_stopping.IsCancellationRequested)
+            int got = _capture.Read(pcm);
+            if (got <= 0)
             {
-                int got = _capture.Read(pcm);
-                if (got <= 0)
+                // End of stream (test sources); idle briefly rather than spin.
+                if (_stopping.Token.WaitHandle.WaitOne(20))
                 {
-                    // End of stream (test sources); idle briefly rather than spin.
-                    if (_stopping.Token.WaitHandle.WaitOne(20))
-                    {
-                        return;
-                    }
-
-                    continue;
+                    return;
                 }
 
-                for (int i = 0; i < got; i++)
-                {
-                    floats[i] = pcm[i] / 32768f;
-                }
+                continue;
+            }
 
-                if (decimator is null)
-                {
-                    _channel.ProcessReceive(floats.AsSpan(0, got));
-                }
-                else
-                {
-                    int produced = decimator.Process(floats.AsSpan(0, got), dsp);
-                    _channel.ProcessReceive(dsp.AsSpan(0, produced));
-                }
+            for (int i = 0; i < got; i++)
+            {
+                floats[i] = pcm[i] / 32768f;
+            }
+
+            if (decimator is null)
+            {
+                _channel.ProcessReceive(floats.AsSpan(0, got));
+            }
+            else
+            {
+                int produced = decimator.Process(floats.AsSpan(0, got), dsp);
+                _channel.ProcessReceive(dsp.AsSpan(0, produced));
             }
         }
-        catch (Exception) when (_stopping.IsCancellationRequested)
-        {
-            // Disposal races (capture closed under us) are expected on the way out.
-        }
     }
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "{Endpoint}: {Reason}; PTT released, restarting the port")]
+    private static partial void LogFaulted(ILogger logger, string endpoint, string reason);
 
     /// <summary>The DSP rate a mode's demod/mod chain runs at, from the shared
     /// <see cref="ModemCatalog"/> so it can never disagree with the modem the transport builds

@@ -1459,6 +1459,10 @@ Most recent first. Format:
 What changed, why, where to look for details.
 ```
 
+### 2026-12-22 - Transmit safety on sound-card ports (#1112, #1113)
+
+A sound-card fault no longer ends the node or leaves the radio keyed. A failed receive pump, a transmit loop that ends by itself, a PTT that will not unkey and a key-up past its limit release the PTT and fault that port only, through the listener's existing stopped-pump path, so the supervisor retries it; ARDOP and paging stop until the next config change. The PTT is opened before the audio. PTT failures are logged. The key-up limit is fixed, with no setting: 30 s for `ofdm-fm`, 10 minutes for everything else, because one key-up carries every queued frame and a long window on a slow mode runs to minutes. Tested with fake devices and clock; no hardware run.
+
 ### 2026-12-20 - The node takes pdn-soundmodem 0.121.0 and M0LTE.OfdmFm 0.8.4
 
 Version bump only: pdn-soundmodem 0.120.0 -> 0.121.0 and M0LTE.OfdmFm 0.8.3 -> 0.8.4, one M0LTE.OfdmFm version for every project. The OFDM-FM library 0.8.4 holds back a rate that has never worked after it fails instead of retrying it every few bursts (M0LTE/M0LTE.OfdmFm#135). On the Tait pair's weak path lost bursts fell from 21 to 18 and failed faster tries from 8 to 5 over six legs, transfer times unchanged. No node code change.

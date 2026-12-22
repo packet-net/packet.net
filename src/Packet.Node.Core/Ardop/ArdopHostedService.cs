@@ -26,6 +26,7 @@ public sealed partial class ArdopHostedService : IHostedService, IAsyncDisposabl
     private ArdopConfig? _running;
     private SoundModemChannelHost? _host;
     private ArdopHostServer? _server;
+    private volatile bool _disposed;
 
     public ArdopHostedService(IConfigProvider config, ILoggerFactory? loggerFactory = null)
     {
@@ -67,7 +68,8 @@ public sealed partial class ArdopHostedService : IHostedService, IAsyncDisposabl
 
                 _host = await SoundModemChannelHost.OpenAsync(
                     next.Device, ArdopModulator.SampleRate, next.CaptureRate, next.Ptt, next.Flex,
-                    SoundModemFlexDevice.ArdopBuffer, CancellationToken.None).ConfigureAwait(false);
+                    SoundModemFlexDevice.ArdopBuffer, CancellationToken.None, logger: _logger).ConfigureAwait(false);
+                WatchForFault(_host, next.Device);
 
                 // ARDOP owns the channel's timing (single ARQ session): its bursts wait on neither
                 // the packet p-persistent CSMA roll nor another transmitter's turnaround hold. One
@@ -122,6 +124,37 @@ public sealed partial class ArdopHostedService : IHostedService, IAsyncDisposabl
         }
     }
 
+    // The device failed: the host has released the PTT. Stop the service; the next config change
+    // starts it again.
+    private void WatchForFault(SoundModemChannelHost host, string device) =>
+        host.Faulted.Register(() =>
+        {
+            LogFaulted(device, host.FaultReason!);
+            _ = StopFaultedAsync(host);
+        });
+
+    private async Task StopFaultedAsync(SoundModemChannelHost host)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        await _reconcileGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (ReferenceEquals(_host, host))
+            {
+                await TearDownAsync().ConfigureAwait(false);
+                _running = null;
+            }
+        }
+        finally
+        {
+            _reconcileGate.Release();
+        }
+    }
+
     private async Task TearDownAsync()
     {
         // Host first: stopping the channel's RX pump + transmitter severs the channel→TNC receive
@@ -145,14 +178,31 @@ public sealed partial class ArdopHostedService : IHostedService, IAsyncDisposabl
     {
         _subscription?.Dispose();
         _subscription = null;
-        await TearDownAsync().ConfigureAwait(false);
+        if (_disposed)
+        {
+            return; // the host disposes this more than once, and the gate is gone after the first
+        }
+
+        await _reconcileGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+        try
+        {
+            await TearDownAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _reconcileGate.Release();
+        }
     }
 
     /// <inheritdoc/>
     public async ValueTask DisposeAsync()
     {
         await StopAsync(CancellationToken.None).ConfigureAwait(false);
-        _reconcileGate.Dispose();
+        if (!_disposed)
+        {
+            _disposed = true;
+            _reconcileGate.Dispose();
+        }
     }
 
     [LoggerMessage(Level = LogLevel.Information,
@@ -164,4 +214,7 @@ public sealed partial class ArdopHostedService : IHostedService, IAsyncDisposabl
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "ARDOP transmission refused")]
     private partial void LogTransmitRefused(Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "ARDOP on {Device}: {Reason}; PTT released, stopped until the next config change")]
+    private partial void LogFaulted(string device, string reason);
 }

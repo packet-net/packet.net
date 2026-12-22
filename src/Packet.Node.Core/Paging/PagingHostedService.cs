@@ -27,6 +27,7 @@ public sealed partial class PagingHostedService : IHostedService, IAsyncDisposab
     private PagingConfig? _running;
     private SoundModemChannelHost? _host;
     private PagingTcpServer? _server;
+    private volatile bool _disposed;
 
     public PagingHostedService(IConfigProvider config, ILoggerFactory? loggerFactory = null)
     {
@@ -71,7 +72,8 @@ public sealed partial class PagingHostedService : IHostedService, IAsyncDisposab
 
                 _host = await SoundModemChannelHost.OpenAsync(
                     next.Device, DspRate, next.CaptureRate, next.Ptt, next.Flex,
-                    SoundModemFlexDevice.PacketBuffer, CancellationToken.None).ConfigureAwait(false);
+                    SoundModemFlexDevice.PacketBuffer, CancellationToken.None, logger: _logger).ConfigureAwait(false);
+                WatchForFault(_host, next.Device);
                 _server = new PagingTcpServer(_host.Channel, next.Port, next.Baud, polarity, bind);
                 _server.Start();
                 LogListening(next.Bind, _server.LocalPort, _server.Mode);
@@ -81,6 +83,37 @@ public sealed partial class PagingHostedService : IHostedService, IAsyncDisposab
                 // A device open or bind clash must not crash the node - log and run without paging.
                 LogStartFailed(ex, next.Device, next.Port);
                 await TearDownAsync().ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            _reconcileGate.Release();
+        }
+    }
+
+    // The device failed: the host has released the PTT. Stop the service; the next config change
+    // starts it again.
+    private void WatchForFault(SoundModemChannelHost host, string device) =>
+        host.Faulted.Register(() =>
+        {
+            LogFaulted(device, host.FaultReason!);
+            _ = StopFaultedAsync(host);
+        });
+
+    private async Task StopFaultedAsync(SoundModemChannelHost host)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        await _reconcileGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (ReferenceEquals(_host, host))
+            {
+                await TearDownAsync().ConfigureAwait(false);
+                _running = null;
             }
         }
         finally
@@ -111,14 +144,31 @@ public sealed partial class PagingHostedService : IHostedService, IAsyncDisposab
     {
         _subscription?.Dispose();
         _subscription = null;
-        await TearDownAsync().ConfigureAwait(false);
+        if (_disposed)
+        {
+            return; // the host disposes this more than once, and the gate is gone after the first
+        }
+
+        await _reconcileGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+        try
+        {
+            await TearDownAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _reconcileGate.Release();
+        }
     }
 
     /// <inheritdoc/>
     public async ValueTask DisposeAsync()
     {
         await StopAsync(CancellationToken.None).ConfigureAwait(false);
-        _reconcileGate.Dispose();
+        if (!_disposed)
+        {
+            _disposed = true;
+            _reconcileGate.Dispose();
+        }
     }
 
     [LoggerMessage(Level = LogLevel.Information, Message = "POCSAG paging listening on {Bind}:{Port} ({Mode})")]
@@ -126,4 +176,7 @@ public sealed partial class PagingHostedService : IHostedService, IAsyncDisposab
 
     [LoggerMessage(Level = LogLevel.Error, Message = "POCSAG paging failed to start on {Device} port {Port}")]
     private partial void LogStartFailed(Exception exception, string device, int port);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "POCSAG paging on {Device}: {Reason}; PTT released, stopped until the next config change")]
+    private partial void LogFaulted(string device, string reason);
 }

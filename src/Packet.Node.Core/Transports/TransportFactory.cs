@@ -254,7 +254,8 @@ public sealed class TransportFactory : ITransportFactory
                 // In-process soundcard modem (pdn-soundmodem engine): native carrier
                 // sense, sample-accurate TX-complete, modem-side p-persistent CSMA. OpenAsync
                 // resolves the device backend (ALSA, or a flex: FlexRadio slice).
-                return await SoundModemFrameTransport.OpenAsync(sm, timeProvider, cancellationToken);
+                return await SoundModemFrameTransport.OpenAsync(
+                    sm, timeProvider, loggerFactory?.CreateLogger<SoundModemFrameTransport>(), cancellationToken);
 
             case OfdmFmTransportConfig fm:
                 // In-process adaptive OFDM-FM station: the modem owns channel access, so the
