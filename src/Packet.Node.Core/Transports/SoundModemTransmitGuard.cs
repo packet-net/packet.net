@@ -39,8 +39,16 @@ internal sealed partial class SoundModemTransmitGuard : IPttControl
     /// also covers.</summary>
     internal static readonly TimeSpan OfdmFmKeyUpLimit = TimeSpan.FromSeconds(35);
 
-    /// <summary>The key-up limit where the airtime of a frame is not known: ARDOP and paging, and
-    /// a mode whose modem will not render one.</summary>
+    /// <summary>The key-up limit of the ARDOP service: one key-up is one burst of a few seconds,
+    /// as the TNC waits for each.</summary>
+    internal static readonly TimeSpan ArdopKeyUpLimit = TimeSpan.FromSeconds(60);
+
+    /// <summary>The key-up limit of the paging service: queued pages share a key-up, and the
+    /// longest page is about 8 s at 512 baud.</summary>
+    internal static readonly TimeSpan PagingKeyUpLimit = TimeSpan.FromMinutes(10);
+
+    /// <summary>The key-up limit of a mode whose modem will not render a frame of any length, and
+    /// of a channel host given no limit.</summary>
     internal static readonly TimeSpan FallbackKeyUpLimit = TimeSpan.FromHours(2);
 
     /// <summary>The least a limit worked out from airtime comes to.</summary>
@@ -54,26 +62,48 @@ internal sealed partial class SoundModemTransmitGuard : IPttControl
     /// largest window the configuration allows, plus a quarter, and at least
     /// <see cref="KeyUpFloor"/>. One key-up carries every queued frame, and on the slowest modes a
     /// window at default settings already runs to half an hour, so no one figure suits all modes.
-    /// <paramref name="modulate"/> renders a frame as the port's modem would; if it cannot, the
-    /// limit is <see cref="FallbackKeyUpLimit"/>.
+    /// <paramref name="modulate"/> renders a frame as the port's modem would. A mode that cannot
+    /// carry the full length (FX.25) is given half of it, and half again, and the airtime of the
+    /// first that renders is scaled up by length. If none renders, the limit is
+    /// <see cref="FallbackKeyUpLimit"/>.
     /// </summary>
     internal static TimeSpan KeyUpLimitFor(Func<byte[], float[]> modulate, int sampleRate)
     {
-        try
+        byte[] longest = LongestFrame();
+        for (int length = longest.Length; length >= ShortestFrame; length /= 2)
         {
-            double frame = modulate(LongestFrame()).Length / (double)sampleRate;
-            if (frame > 0)
+            try
             {
-                var limit = TimeSpan.FromSeconds(frame * LargestWindow * 1.25);
-                return limit > KeyUpFloor ? limit : KeyUpFloor;
+                byte[] frame = length == longest.Length ? longest : ShortFrame(length);
+                double airtime = modulate(frame).Length / (double)sampleRate * longest.Length / length;
+                if (airtime > 0)
+                {
+                    var limit = TimeSpan.FromSeconds(airtime * LargestWindow * 1.25);
+                    return limit > KeyUpFloor ? limit : KeyUpFloor;
+                }
             }
-        }
-        catch (Exception)
-        {
-            // Whatever a modem (or a plugin) objects to, the port still opens, on the fallback.
+            catch (Exception)
+            {
+                // Whatever a modem (or a plugin) objects to, the port still opens: try a shorter
+                // frame, then the fallback.
+            }
         }
 
         return FallbackKeyUpLimit;
+    }
+
+    // Two addresses, two control octets and PID, with no information.
+    private const int ShortestFrame = (2 * 7) + 3;
+
+    // As LongestFrame, without the digipeaters.
+    private static byte[] ShortFrame(int length)
+    {
+        var frame = new byte[length];
+        LongestFrame().AsSpan(0, 2 * 7).CopyTo(frame);
+        frame[13] = 0x61; // last address
+        frame[16] = 0xF0;
+        frame.AsSpan(ShortestFrame).Fill(0xFF);
+        return frame;
     }
 
     // Eight digipeaters, two control octets, PID and 256 octets of information. All ones in the

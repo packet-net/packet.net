@@ -482,6 +482,77 @@ public sealed class SoundModemTransmitSafetyTests(ITestOutputHelper output)
         => SoundModemTransmitGuard.KeyUpLimitFor(_ => throw new NotSupportedException(), Rate)
             .Should().Be(TimeSpan.FromHours(2));
 
+    [Fact]
+    public void A_mode_that_will_not_carry_the_longest_frame_is_scaled_up_from_a_shorter_one()
+    {
+        // 100 samples an octet, nothing over 200 octets: 329 is refused, 164 renders.
+        var lengths = new List<int>();
+        TimeSpan limit = SoundModemTransmitGuard.KeyUpLimitFor(
+            frame =>
+            {
+                lengths.Add(frame.Length);
+                return frame.Length > 200 ? throw new ArgumentException("too long") : new float[frame.Length * 100];
+            },
+            Rate);
+
+        lengths.Should().Equal(329, 164);
+        limit.TotalSeconds.Should().BeApproximately(329 * 100.0 / Rate * 127 * 1.25, 0.001);
+    }
+
+    // Each against its plain mode: framing and error correction cost airtime, but not another order
+    // of it. afsk1200-fx25 is the one that cannot carry the longest frame.
+    [Theory]
+    [InlineData("afsk1200-fx25", "afsk1200")]
+    [InlineData("afsk300-il2p", "afsk300")]
+    public async Task A_mode_with_more_framing_gets_a_limit_near_its_plain_mode(string mode, string plain)
+    {
+        TimeSpan limit = await LimitOf(mode);
+        TimeSpan reference = await LimitOf(plain);
+
+        output.WriteLine($"{mode}: {limit.TotalSeconds:0} s");
+        limit.Should().BeGreaterThan(reference * 0.8).And.BeLessThan(reference * 2.5);
+    }
+
+    [Theory]
+    [InlineData(true, 60)]
+    [InlineData(false, 600)]
+    public async Task A_service_has_its_own_key_up_limit(bool ardop, int seconds)
+    {
+        using var input = new FakeInput(Rate);
+        using var sink = new FakeOutput(Rate);
+        SoundModemChannelHost.DeviceEndpoints = (_, _, _) => (input, sink, new FakePtt());
+        try
+        {
+            var config = new TestConfigProvider(new NodeConfig
+            {
+                Identity = new Identity { Callsign = "NODE-1" },
+                Paging = new PagingConfig { Enabled = !ardop, Device = "test", Port = 0 },
+                Ardop = new ArdopConfig { Enabled = ardop, Device = "test", Port = 0 },
+            });
+            var log = new SignalLog();
+            await using var paging = new PagingHostedService(config, log, new FakeTimeProvider());
+            await using var ardopService = new ArdopHostedService(config, log, new FakeTimeProvider());
+            IHostedService service = ardop ? ardopService : paging;
+
+            await service.StartAsync(CancellationToken.None);
+
+            (ardop ? ardopService.KeyUpLimit : paging.KeyUpLimit).Should().Be(TimeSpan.FromSeconds(seconds));
+        }
+        finally
+        {
+            SoundModemChannelHost.DeviceEndpoints = null;
+        }
+    }
+
+    private static async Task<TimeSpan> LimitOf(string mode)
+    {
+        SoundModemTransportConfig config = Config("card") with { Mode = mode, CaptureRate = 48_000 };
+        await using var transport = new SoundModemFrameTransport(
+            config, new FakeCapture(48_000), new FakeOutput(Packet.SoundModem.Modems.ModemCatalog.DspRateFor(mode)),
+            new FakePtt(), new FakeTimeProvider());
+        return transport.KeyUpLimit;
+    }
+
     // The second figure is one window at default settings (32 frames), measured on these modems.
     [Theory]
     [InlineData("afsk1200", 60)]
