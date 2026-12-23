@@ -40,6 +40,9 @@ public sealed partial class PagingHostedService : IHostedService, IAsyncDisposab
         _logger = (loggerFactory ?? NullLoggerFactory.Instance).CreateLogger<PagingHostedService>();
     }
 
+    /// <summary>The key-up limit of the open device, or null when not running. Test seam.</summary>
+    internal TimeSpan? KeyUpLimit => _host?.KeyUpLimit;
+
     /// <summary>The bound paging server port, or 0 when not running. Diagnostic / test seam.</summary>
     internal int LocalPort => _server?.LocalPort ?? 0;
 
@@ -109,7 +112,8 @@ public sealed partial class PagingHostedService : IHostedService, IAsyncDisposab
 
             _host = await SoundModemChannelHost.OpenAsync(
                 next.Device, DspRate, next.CaptureRate, next.Ptt, next.Flex,
-                SoundModemFlexDevice.PacketBuffer, CancellationToken.None, time: _time, logger: _logger).ConfigureAwait(false);
+                SoundModemFlexDevice.PacketBuffer, CancellationToken.None, time: _time, logger: _logger,
+                keyUpLimit: SoundModemTransmitGuard.PagingKeyUpLimit).ConfigureAwait(false);
             WatchForFault(_host, next.Device);
             _server = new PagingTcpServer(_host.Channel, next.Port, next.Baud, polarity, bind);
             _server.Start();

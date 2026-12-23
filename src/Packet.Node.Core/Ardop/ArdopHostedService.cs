@@ -39,6 +39,9 @@ public sealed partial class ArdopHostedService : IHostedService, IAsyncDisposabl
         _logger = (loggerFactory ?? NullLoggerFactory.Instance).CreateLogger<ArdopHostedService>();
     }
 
+    /// <summary>The key-up limit of the open device, or null when not running. Test seam.</summary>
+    internal TimeSpan? KeyUpLimit => _host?.KeyUpLimit;
+
     /// <summary>The bound command-socket port, or 0 when not running. Diagnostic / test seam.</summary>
     internal int LocalCommandPort => _server?.LocalCommandPort ?? 0;
 
@@ -105,7 +108,8 @@ public sealed partial class ArdopHostedService : IHostedService, IAsyncDisposabl
 
             _host = await SoundModemChannelHost.OpenAsync(
                 next.Device, ArdopModulator.SampleRate, next.CaptureRate, next.Ptt, next.Flex,
-                SoundModemFlexDevice.ArdopBuffer, CancellationToken.None, time: _time, logger: _logger).ConfigureAwait(false);
+                SoundModemFlexDevice.ArdopBuffer, CancellationToken.None, time: _time, logger: _logger,
+                keyUpLimit: SoundModemTransmitGuard.ArdopKeyUpLimit).ConfigureAwait(false);
             WatchForFault(_host, next.Device);
 
             // ARDOP owns the channel's timing (single ARQ session): its bursts wait on neither

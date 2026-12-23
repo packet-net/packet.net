@@ -50,6 +50,9 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
     /// <summary>Cancelled, once, when the device has failed. The PTT is already released.</summary>
     public CancellationToken Faulted => _guard.Faulted;
 
+    /// <summary>The longest one key-up may run.</summary>
+    internal TimeSpan KeyUpLimit => _guard.Limit;
+
     /// <summary>What failed, once <see cref="Faulted"/> is cancelled.</summary>
     public string? FaultReason => _guard.FaultReason;
 
@@ -138,10 +141,11 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
         int flexPacketBuffer,
         CancellationToken cancellationToken,
         TimeProvider? time = null,
-        ILogger? logger = null)
+        ILogger? logger = null,
+        TimeSpan? keyUpLimit = null)
         => OpenCoreAsync(
             device, dspRate, captureRate, pttSpec, flex, flexPacketBuffer, start: true, time: time,
-            DefaultReceiveBlockMilliseconds, busySource: null, logger, keyUpLimit: null,
+            DefaultReceiveBlockMilliseconds, busySource: null, logger, keyUpLimit,
             cancellationToken: cancellationToken);
 
     /// <summary>
