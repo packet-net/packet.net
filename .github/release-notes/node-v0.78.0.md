@@ -1,6 +1,7 @@
 **Breaking**
 
 - The eight fixed OFDM-FM sound-modem modes are removed: `ofdm-fm-narrow`, `ofdm-fm-6k`, `ofdm-fm-6k-fast`, `ofdm-fm-8k`, `ofdm-fm-8k-r56`, `ofdm-fm-8k-r78`, `ofdm-fm-8k-follow` and `ofdm-fm-8k-adaptive`. A `soundmodem` port still naming one stays down with `mode "..." was removed; use an ofdm-fm port`, the rest of the node starts, and no other config change is accepted until it is fixed. Change the port to `kind: ofdm-fm` (the adaptive modem, unaffected by this release) or to another mode. Both ends of a link need the same change.
+- With two or more ports on removed modes, fix them all in one save, in the raw config editor: each save validates the whole config.
 
 **Fixed**
 

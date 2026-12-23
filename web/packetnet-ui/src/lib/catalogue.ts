@@ -107,6 +107,13 @@ export const KIND_USES_KISS: Record<string, boolean> = {
 // KnownModes (ModemCatalog.KnownModes minus bpsk1200-multi). The bpsk*/qpsk* modes expose the
 // diversity-bank + PSK-detector knobs; bpsk300 is the differential frequency-diversity bank,
 // bpsk1200 stays the legacy single-carrier modem.
+// The fixed OFDM-FM modes removed in pdn-soundmodem 0.124.0 (server: RemovedSoundModemModes). A
+// stored port may still name one; the editor shows it for what it is.
+export const REMOVED_SOUNDMODEM_MODES: string[] = [
+  "ofdm-fm-narrow", "ofdm-fm-6k", "ofdm-fm-6k-fast", "ofdm-fm-8k", "ofdm-fm-8k-r56",
+  "ofdm-fm-8k-r78", "ofdm-fm-8k-follow", "ofdm-fm-8k-adaptive",
+];
+
 export const SOUNDMODEM_MODES: string[] = [
   "afsk1200", "afsk1200-fx25", "afsk1200-fx25rx", "afsk1200-multi", "afsk1200-il2p", "afsk1200-il2p-nocrc",
   "afsk300", "afsk300-il2p", "afsk300-il2pc",
