@@ -45,6 +45,13 @@ public sealed class PortConfigValidator : AbstractValidator<PortConfig>
         When(p => p.Transport is OfdmFmTransportConfig, () =>
             RuleFor(p => (OfdmFmTransportConfig)p.Transport).SetValidator(new OfdmFmValidator()));
 
+        // Said here rather than by SoundModemValidator so that the line names the port.
+        When(p => p.Transport is SoundModemTransportConfig sm && RemovedSoundModemModes.Contains(sm.Mode), () =>
+            RuleFor(p => p.Transport)
+                .Must(_ => false)
+                .WithMessage(p =>
+                    $"port {p.Id}: {RemovedSoundModemModes.Refusal(((SoundModemTransportConfig)p.Transport).Mode)}"));
+
         When(p => p.Ax25 is not null, () =>
             RuleFor(p => p.Ax25!).SetValidator(new Ax25ParamsValidator()));
 
@@ -690,7 +697,8 @@ public sealed class SoundModemValidator : AbstractValidator<SoundModemTransportC
             .WithMessage("soundmodem transport requires `device` (an ALSA device such as `default` or `plughw:1,0`, or a `flex:<radio>[:slice][@station]` FlexRadio device).");
 
         RuleFor(t => t.Mode)
-            .Must(mode => KnownModes.Contains(mode, StringComparer.OrdinalIgnoreCase))
+            .Must(mode => KnownModes.Contains(mode, StringComparer.OrdinalIgnoreCase)
+                || RemovedSoundModemModes.Contains(mode)) // refused by PortConfigValidator
             .WithMessage(t =>
                 $"soundmodem `mode` '{t.Mode}' is not one of: {string.Join(", ", KnownModes)}.");
 

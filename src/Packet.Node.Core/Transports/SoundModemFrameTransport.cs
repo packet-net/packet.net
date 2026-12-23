@@ -163,6 +163,7 @@ public sealed partial class SoundModemFrameTransport : IAx25Transport, ICarrierS
         SoundModemTransportConfig config, TimeProvider? timeProvider = null, ILogger? logger = null)
     {
         ArgumentNullException.ThrowIfNull(config);
+        ThrowIfRemoved(config);
         int dspRate = DspRate(config.Mode);
         (IPttControl ptt, ISoundModemCapture capture, IAudioOutput output) = SoundModemDevices.Open(
             config.Ptt,
@@ -200,6 +201,7 @@ public sealed partial class SoundModemFrameTransport : IAx25Transport, ICarrierS
             return Open(config, timeProvider, logger);
         }
 
+        ThrowIfRemoved(config);
         int dspRate = DspRate(config.Mode);
         FlexRuntime? flex = null;
         try
@@ -221,6 +223,15 @@ public sealed partial class SoundModemFrameTransport : IAx25Transport, ICarrierS
             }
 
             throw;
+        }
+    }
+
+    // A stored config the validator now rejects is still started on, so the port says it too.
+    private static void ThrowIfRemoved(SoundModemTransportConfig config)
+    {
+        if (RemovedSoundModemModes.Contains(config.Mode))
+        {
+            throw new NotSupportedException(RemovedSoundModemModes.Refusal(config.Mode));
         }
     }
 

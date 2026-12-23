@@ -1,4 +1,5 @@
 using Packet.Node.Core.Configuration;
+using Packet.Node.Core.Transports;
 
 namespace Packet.Node.Tests.Configuration;
 
@@ -150,6 +151,33 @@ public class SoundModemConfigTests
         // 48000 is a valid capture rate for every mode's DSP rate (12000 or 48000).
         Validator.Validate(Valid(new SoundModemTransportConfig { Mode = mode, CaptureRate = 48000 }))
             .IsValid.Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData("ofdm-fm-narrow")]
+    [InlineData("ofdm-fm-6k")]
+    [InlineData("ofdm-fm-6k-fast")]
+    [InlineData("ofdm-fm-8k")]
+    [InlineData("ofdm-fm-8k-r56")]
+    [InlineData("ofdm-fm-8k-r78")]
+    [InlineData("ofdm-fm-8k-follow")]
+    [InlineData("ofdm-fm-8k-adaptive")]
+    public void A_removed_fixed_ofdm_fm_mode_is_refused_with_one_line_naming_the_port(string mode)
+    {
+        var result = Validator.Validate(Valid(new SoundModemTransportConfig { Mode = mode }));
+
+        result.Errors.Select(e => e.ErrorMessage).Should().Equal(
+            $"port sm: mode \"{mode}\" was removed; use an ofdm-fm port");
+    }
+
+    // A node upgraded with such a port in its stored config still starts; the port says why it is down.
+    [Fact]
+    public async Task A_port_on_a_removed_mode_does_not_open_and_says_why()
+    {
+        Func<Task> open = () => SoundModemFrameTransport.OpenAsync(new SoundModemTransportConfig { Mode = "ofdm-fm-8k" });
+
+        await open.Should().ThrowAsync<NotSupportedException>()
+            .WithMessage("mode \"ofdm-fm-8k\" was removed; use an ofdm-fm port");
     }
 
     [Fact]
