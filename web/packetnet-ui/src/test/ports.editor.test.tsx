@@ -86,6 +86,23 @@ async function saveAndApply(): Promise<void> {
   fireEvent.click(screen.getByRole("button", { name: /^Apply( anyway)?$/i }));
 }
 
+// A port stored before pdn-soundmodem 0.124.0 on one of the removed fixed modes.
+const REMOVED_MODE: PortConfig = {
+  id: "ofdm", enabled: true,
+  transport: { kind: "soundmodem", device: "default", captureRate: 48000, mode: "ofdm-fm-8k", frequency: 0, ptt: "" },
+  profile: null, ax25: null, kiss: null, beacon: null,
+};
+
+describe("a soundmodem port on a removed mode", () => {
+  it("shows the stored mode and why it is refused, not the first mode in the list", async () => {
+    seedConfig(REMOVED_MODE);
+    await mountPorts();
+    await openEditor("ofdm");
+
+    expect(screen.getByDisplayValue("ofdm-fm-8k: removed; use an ofdm-fm port")).toBeInTheDocument();
+  });
+});
+
 beforeEach(() => localStorage.clear());
 afterEach(() => {
   localStorage.clear();

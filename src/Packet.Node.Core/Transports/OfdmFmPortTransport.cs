@@ -421,6 +421,7 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
             MorseIdentificationInterval = TimeSpan.Zero,
             TimeProvider = time,
             OccupiedBandwidthKhz = options.OccupiedBandwidthKhz,
+            RunLogFile = options.RunLogFile,
         };
     }
 

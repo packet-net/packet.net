@@ -124,6 +124,7 @@ jobs:
           flock -s /tmp/pdn-ci-heavy.lock \
           dotnet test tests/${{ matrix.project }}/${{ matrix.project }}.csproj \
             --configuration Release \
+            --blame-hang --blame-hang-timeout 10m --blame-hang-dump-type mini \
             --logger "trx;LogFileName=test-results.trx" \
             --filter "Category!=HardwareLoop&Category!=Interop"
 
@@ -133,7 +134,10 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: test-results-${{ matrix.project }}
-          path: 'tests/${{ matrix.project }}/TestResults/*.trx'
+          path: |
+            tests/${{ matrix.project }}/TestResults/*.trx
+            tests/${{ matrix.project }}/TestResults/*/Sequence_*.xml
+            tests/${{ matrix.project }}/TestResults/*/*.dmp
           # Short retention: these only upload on failure and are for immediate
           # triage; long retention just accumulates against the ~500 MB Actions
           # artifact quota (the same one that bit publish-node — see its header).

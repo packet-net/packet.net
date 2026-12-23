@@ -23,7 +23,7 @@ import type {
   TaitProgramBandwidth, TaitProgramPower, TaitProgramProfile, TaitTestTxResult, TaitTestTxVerdict,
 } from "@/lib/types";
 import {
-  RADIO_PROFILES, NINO_MODES, ninoModeLabel, SOUNDMODEM_MODES, CHANNEL_MODES,
+  RADIO_PROFILES, NINO_MODES, ninoModeLabel, SOUNDMODEM_MODES, REMOVED_SOUNDMODEM_MODES, CHANNEL_MODES,
   LINK_DIFFICULTY, PARAM_HELP,
   LINK_DIAL_OPTIONS, LINK_DIAL_HELP, LINK_XID_OPTIONS, LINK_XID_HELP,
   KIND_LABEL, KIND_USES_KISS, persistPct, pctToPersist, tenMsToMs, msToTenMs,
@@ -1080,6 +1080,12 @@ function PortEditor({ draft, onClose, onSave, onPreview, statusById }: {
                   </Field>
                   <Field label="Mode" info="The soundmodem modem mode — the NinoTNC-compatible AFSK/BPSK/QPSK/FSK modes, the C4FSK modes, the FreeDV HF OFDM modes, and the MIL-STD-188-110D App-D modes." className="col-span-2">
                     <Select value={t.mode} onChange={(e) => setT({ mode: e.target.value })}>
+                      {/* Without this a stored mode with no option would read as the first one. */}
+                      {!SOUNDMODEM_MODES.includes(t.mode) && (
+                        <option value={t.mode}>
+                          {t.mode}: {REMOVED_SOUNDMODEM_MODES.includes(t.mode) ? "removed; use an ofdm-fm port" : "not a supported mode"}
+                        </option>
+                      )}
                       {SOUNDMODEM_MODES.map((m) => <option key={m} value={m}>{m}</option>)}
                     </Select>
                   </Field>

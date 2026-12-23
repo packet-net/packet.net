@@ -137,8 +137,10 @@ internal sealed partial class SoundModemTransmitGuard : IPttControl
     /// <summary>How many times in a row an unkey is attempted before it is left.</summary>
     internal const int UnkeyAttempts = 5;
 
-    /// <summary>How long stopping waits for the transmit loop once the PTT is released.</summary>
-    internal static readonly TimeSpan TransmitterStopWait = TimeSpan.FromSeconds(3);
+    /// <summary>How long stopping waits for the transmit loop once the PTT is released. The
+    /// channel writes up to 5 s of audio in one call and only then sees the stop, so anything
+    /// shorter calls a healthy output stuck.</summary>
+    internal static readonly TimeSpan TransmitterStopWait = TimeSpan.FromSeconds(7);
 
     private readonly IPttControl _inner;
     private readonly TimeProvider _time;
