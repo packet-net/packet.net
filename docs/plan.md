@@ -1459,6 +1459,10 @@ Most recent first. Format:
 What changed, why, where to look for details.
 ```
 
+### 2026-12-22 - Transmit safety on sound-card ports (#1112, #1113)
+
+A sound-card fault no longer ends the node or leaves the radio keyed. A failed receive pump, a transmit loop that ends by itself, a PTT that will not unkey and a key-up past its limit release the PTT and fault that port only, through the listener's existing stopped-pump path, so the supervisor retries it; ARDOP and paging reopen themselves with the same backoff (5 s doubling to 60 s). The PTT is opened before the audio. Each device is closed separately, so one that throws is logged and the rest still close, and a port teardown that throws still ends in a retry without stopping supervision of the others. A `Key` call that throws is followed by an unkey, and an unkey still owed keeps the PTT open until it succeeds or the attempts run out. The key-up limit has no setting: 35 s for `ofdm-fm` (the host bounds a burst at 30 s and the timer also covers the drain); for a `soundmodem` port the airtime of one maximum-length frame in its mode, times the largest window the configuration allows (127), plus a quarter, at least 60 s, because one key-up carries every queued frame and on the slowest modes a default window already runs to half an hour; 2 hours for ARDOP, paging and a mode that will not render a frame. Stopping waits up to 5 s for an unkey still owed, so a node shutting down does not abandon it. Tested with fake devices and clock; no hardware run.
+
 ### 2026-12-20 - The node takes pdn-soundmodem 0.121.0 and M0LTE.OfdmFm 0.8.4
 
 Version bump only: pdn-soundmodem 0.120.0 -> 0.121.0 and M0LTE.OfdmFm 0.8.3 -> 0.8.4, one M0LTE.OfdmFm version for every project. The OFDM-FM library 0.8.4 holds back a rate that has never worked after it fails instead of retrying it every few bursts (M0LTE/M0LTE.OfdmFm#135). On the Tait pair's weak path lost bursts fell from 21 to 18 and failed faster tries from 8 to 5 over six legs, transfer times unchanged. No node code change.

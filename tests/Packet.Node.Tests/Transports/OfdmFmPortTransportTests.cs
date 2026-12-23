@@ -1044,12 +1044,14 @@ public class OfdmFmPortTransportTests
         {
             lock (_gate)
             {
-                while (_pending.Count == 0 && !_closed)
+                // Never blocks for good: a port being disposed waits, on its own clock, for the
+                // pump to come back from the read and see the stop.
+                if (_pending.Count == 0 && !_closed)
                 {
-                    Monitor.Wait(_gate);
+                    Monitor.Wait(_gate, 200);
                 }
 
-                if (_closed)
+                if (_closed || _pending.Count == 0)
                 {
                     return 0;
                 }

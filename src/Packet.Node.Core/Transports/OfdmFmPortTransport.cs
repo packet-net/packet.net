@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Microsoft.Extensions.Logging;
 using M0LTE.OfdmFm;
 using M0LTE.Radio.Audio;
@@ -142,7 +143,8 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
         : this(
             SoundModemChannelHost.Prepare(
                 SampleRate, input, output, ptt, timeProvider,
-                SoundModemChannelHost.ShortReceiveBlockMilliseconds, carrier),
+                SoundModemChannelHost.ShortReceiveBlockMilliseconds, carrier,
+                logger, EndpointFor(TestDevice), SoundModemTransmitGuard.OfdmFmKeyUpLimit),
             carrier,
             timeProvider,
             options,
@@ -250,6 +252,7 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
         _frames.BurstNotDecodedReported += OnBurstNotDecoded;
         _frames.BurstNotDecodedActed += OnBurstNotDecoded;
         _host.Trace += OnTrace;
+        _channelHost.Faulted.Register(OnDeviceFaulted);
     }
 
     /// <summary>
@@ -295,7 +298,9 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
                     token,
                     timeProvider,
                     SoundModemChannelHost.ShortReceiveBlockMilliseconds,
-                    carrier),
+                    carrier,
+                    logger,
+                    SoundModemTransmitGuard.OfdmFmKeyUpLimit),
             cancellationToken);
     }
 
@@ -571,8 +576,48 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
         => _frames.SendAwaitingCompletionAsync(ax25, timeout, cancellationToken);
 
     /// <inheritdoc />
-    public IAsyncEnumerable<Ax25InboundFrame> ReceiveAsync(CancellationToken cancellationToken = default)
-        => _frames.ReceiveAsync(cancellationToken);
+    /// <remarks>Ends with an <see cref="IOException"/> when the audio device or the PTT fails, which
+    /// is how the listener, and so the port supervisor, learns that the port needs restarting.</remarks>
+    public async IAsyncEnumerable<Ax25InboundFrame> ReceiveAsync(
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        using var ends = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _channelHost.Faulted);
+        await using IAsyncEnumerator<Ax25InboundFrame> frames =
+            _frames.ReceiveAsync(ends.Token).GetAsyncEnumerator(ends.Token);
+        while (true)
+        {
+            bool more;
+            try
+            {
+                more = await frames.MoveNextAsync().ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+                when (_channelHost.FaultReason is not null && !cancellationToken.IsCancellationRequested)
+            {
+                more = false;
+            }
+
+            if (_channelHost.FaultReason is { } reason && !cancellationToken.IsCancellationRequested)
+            {
+                throw new IOException(reason);
+            }
+
+            if (!more)
+            {
+                yield break;
+            }
+
+            yield return frames.Current;
+        }
+    }
+
+    private void OnDeviceFaulted()
+    {
+        if (_logger is not null)
+        {
+            LogFaulted(_logger, _endpoint, _channelHost.FaultReason!);
+        }
+    }
 
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
@@ -608,6 +653,9 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
         await _channelHost.DisposeAsync().ConfigureAwait(false);
         _rawCapture?.Dispose();
     }
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "{Endpoint}: {Reason}; PTT released, restarting the port")]
+    private static partial void LogFaulted(ILogger logger, string endpoint, string reason);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "{Endpoint}: refused a frame: {Reason}")]
     private static partial void LogRefused(ILogger logger, string endpoint, string reason);

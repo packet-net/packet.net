@@ -457,15 +457,23 @@ public sealed partial class PortSupervisor : IPortHealthView
                 return;
             }
 
-            if (!running.Listener.IsRunning)
+            // One port's failure must not stop the others being watched.
+            try
             {
-                await FaultDeadPortAsync(id, running, ct).ConfigureAwait(false);
-                continue;
-            }
+                if (!running.Listener.IsRunning)
+                {
+                    await FaultDeadPortAsync(id, running, ct).ConfigureAwait(false);
+                    continue;
+                }
 
-            // The transport chain is self-healing on networked ports, so a reconnect is a
-            // degradation, not a fault: the listener is alive and the port recovers on its own.
-            UpdateTransportDegradation(id, reconnecting);
+                // The transport chain is self-healing on networked ports, so a reconnect is a
+                // degradation, not a fault: the listener is alive and the port recovers on its own.
+                UpdateTransportDegradation(id, reconnecting);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                LogSupervisionPassFaulted(ex, id);
+            }
         }
     }
 
@@ -528,7 +536,16 @@ public sealed partial class PortSupervisor : IPortHealthView
             }
 
             LogPortDied(id, Reason);
-            await TearDownAsync(id, TeardownReason.Fault).ConfigureAwait(false);
+            try
+            {
+                await TearDownAsync(id, TeardownReason.Fault).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                // The port still has to reach Faulted and be retried.
+                LogPortTeardownFaulted(ex, id);
+            }
+
             SetState(id, PortState.Faulted, "listener died", lastError: Reason, degraded: []);
         }
         finally
@@ -757,6 +774,12 @@ public sealed partial class PortSupervisor : IPortHealthView
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Port {Id} died while running ({Reason}); tearing it down and retrying.")]
     private partial void LogPortDied(string id, string reason);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Port {Id}: teardown failed; retrying the port anyway.")]
+    private partial void LogPortTeardownFaulted(Exception ex, string id);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Port {Id}: supervision failed this pass; trying again on the next.")]
+    private partial void LogSupervisionPassFaulted(Exception ex, string id);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "The port running-state watchdog faulted and has stopped; ports that die will no longer be noticed until the node restarts.")]
     private partial void LogSupervisionLoopFaulted(Exception ex);
