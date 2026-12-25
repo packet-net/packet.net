@@ -1459,6 +1459,10 @@ Most recent first. Format:
 What changed, why, where to look for details.
 ```
 
+### 2026-12-25 - packet.net takes M0LTE.OfdmFm 0.9.0
+
+The M0LTE.OfdmFm pin moves 0.8.4 -> 0.9.0, which makes the format number eleven bits (2048 formats, a low edge, a top edge and a rate step) and the header version 1 at 55 bits; it is not on-air compatible with 0.8.4. The node's ofdm-fm port names no format and shows no band number, so no UI or config change: the station keeps choosing the format itself and the status shows rates, not bands. `ModemFramePort` now treats an `ArgumentException` from a modem's `Send` (the library's bandwidth-cap refusal) as a refused send, faulting the task with the library's one-line message instead of throwing out of the caller; a `NoLongerFits` drop still faults the send and raises `Refused`. The node sends no Morse (its ofdm-fm port forces in-band identification only), so there is no tone to hold to `Station.LoudestToneDbfs`. pdn-soundmodem stays at 0.124.0 (its 0.125.0, built on M0LTE.OfdmFm 0.9.0, is not published yet) and is the pin still to move.
+
 ### 2026-12-23 - pdn-soundmodem 0.124.0, and the node-v0.78.0 release (#1114, #1116)
 
 The arc to be tagged `node-v0.78.0`. #1114 made the sound-card paths transmit-safe (a device fault releases the PTT and faults that port only, and a key-up is time limited); #1116 shortened the limit for `afsk1200-fx25`, ARDOP and paging. This bump takes pdn-soundmodem 0.121.0 -> 0.124.0 (M0LTE.OfdmFm stays 0.8.4). 0.124.0 removes the eight fixed `ofdm-fm-*` sound-modem modes: a `soundmodem` port naming one is refused with `port <id>: mode "<mode>" was removed; use an ofdm-fm port`. A node whose stored config still has one starts, logs that line and leaves that port down. The adaptive `ofdm-fm` port kind is unaffected. Also: the OFDM-FM options copy carries the new `RunLogFile`, and stopping waits 7 s rather than 3 s for the transmit loop, since the channel writes up to 5 s in one call. No `lib-v*` tag is needed first, the node building from project references; the libraries have changed since `lib-v0.58.0` and are due one of their own.

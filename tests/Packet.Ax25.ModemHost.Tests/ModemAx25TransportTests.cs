@@ -524,4 +524,27 @@ public class ModemAx25TransportTests
         rig.Modem.Sends.Should().ContainSingle();
         rig.Transport.Describe().Should().Contain("outstanding=0");
     }
+
+    [Fact]
+    public async Task A_cap_refusal_faults_the_send_and_raises_Refused_with_the_library_one_line_message()
+    {
+        const string LibraryMessage = "Format 512 (8 kHz) does not fit the 11 kHz cap: name one of 3 kHz or less, or none.";
+        await using var rig = new Rig(modem => modem.SendException = new ArgumentException(LibraryMessage, "format"));
+        var reasons = new List<string>();
+        var refused = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Transport.Refused += reason =>
+        {
+            reasons.Add(reason);
+            refused.TrySetResult(reason);
+        };
+
+        Task<TxCompletion> sent = rig.Transport.SendAwaitingCompletionAsync(Rig.DataFrame(0));
+
+        Exception fault = await FaultAsync(sent);
+        fault.Should().BeOfType<InvalidOperationException>();
+        fault.Message.Should().Be(LibraryMessage);
+        await refused.Task.WaitAsync(Guard);
+        reasons.Should().Equal([LibraryMessage]);
+        rig.Transport.Describe().Should().Contain("outstanding=0");
+    }
 }

@@ -86,6 +86,30 @@ public class ModemAx25TransportCompletionTests
     }
 
     [Fact]
+    public async Task A_NoLongerFits_drop_faults_the_send_with_the_ports_one_line_and_raises_Refused()
+    {
+        var modem = new FakePacketModem();
+        using var port = ModemFramePort.Attach(modem);
+        await using var transport = new ModemAx25Transport(port, modem, new FakeTimeProvider(Start));
+        var refusals = new List<string>();
+        var refused = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        transport.Refused += reason =>
+        {
+            refusals.Add(reason);
+            refused.TrySetResult(reason);
+        };
+
+        Task<TxCompletion> sent = transport.SendAwaitingCompletionAsync(Frame(0));
+        modem.RaiseDropped(new DroppedEvent(new HostTag(1), DropReason.NoLongerFits));
+
+        Exception fault = await sent.Awaiting(t => t.WaitAsync(Guard)).Should().ThrowAsync<InvalidOperationException>().ContinueWith(t => t.Result.Which);
+        fault.Message.Should().Be("frame no longer fits one burst at the link's present format");
+        await refused.Task.WaitAsync(Guard);
+        refusals.Should().Equal([fault.Message]);
+        transport.Describe().Should().Contain("outstanding=0");
+    }
+
+    [Fact]
     public async Task Without_reply_wait_a_completion_carries_no_reply_wait()
     {
         var modem = new FakePacketModem { Capabilities = ModemCapabilities.AdaptiveModem with { ReplyWait = false } };

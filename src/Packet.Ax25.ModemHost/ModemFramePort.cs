@@ -276,6 +276,12 @@ public sealed class ModemFramePort : IDisposable
         {
             result = _modem.Send(frame, plan.To, plan.From, LinkProtocol.Ax25Frame, new HostTag(tag), reportWanted: false, priority);
         }
+        catch (ArgumentException e)
+        {
+            // A bandwidth-cap refusal from the modem library is a failed send, not a fault in the caller: fault the task with the library's one-line message.
+            Forget(tag);
+            return Task.FromException<TransmittedEvent?>(new InvalidOperationException(OneLine(e)));
+        }
         catch
         {
             Forget(tag);
@@ -318,6 +324,21 @@ public sealed class ModemFramePort : IDisposable
     }
 
     private static string Name(LinkAddress address) => address.IsEveryone ? "everyone" : System.Text.Encoding.ASCII.GetString(address.Bytes);
+
+    private static string OneLine(ArgumentException exception)
+    {
+        string message = exception.Message;
+        if (exception.ParamName is not null)
+        {
+            string suffix = $" (Parameter '{exception.ParamName}')";
+            if (message.EndsWith(suffix, StringComparison.Ordinal))
+            {
+                message = message[..^suffix.Length];
+            }
+        }
+
+        return message;
+    }
 
     private void Forget(long tag)
     {

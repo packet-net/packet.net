@@ -50,6 +50,9 @@ public sealed class FakePacketModem : IPacketModem
     /// <summary>The answer <see cref="Send"/> returns.</summary>
     public SendResult SendAnswer { get; set; } = SendResult.Accepted;
 
+    /// <summary>When set, <see cref="Send"/> throws this instead of answering.</summary>
+    public Exception? SendException { get; set; }
+
     /// <summary>The answer <see cref="SetIdentity"/> returns.</summary>
     public IdentityResult IdentityAnswer { get; set; } = IdentityResult.Accepted;
 
@@ -229,6 +232,11 @@ public sealed class FakePacketModem : IPacketModem
         bool reportWanted = false,
         SendPriority priority = SendPriority.Ordinary)
     {
+        if (SendException is { } exception)
+        {
+            throw exception;
+        }
+
         SendResult result = SendAnswer;
         calls.Add(new SendCall(datagram.ToArray(), to, from, protocol, tag, reportWanted, priority, result));
         return result;
