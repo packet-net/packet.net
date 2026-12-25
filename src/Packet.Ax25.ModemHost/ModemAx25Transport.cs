@@ -1002,7 +1002,8 @@ public sealed partial class ModemAx25Transport : ITxCompletionTransport, ILinkAd
                 }
 
                 DateTimeOffset now = _time.GetUtcNow();
-                Exception? failure = finished.Exception?.GetBaseException();
+                // Unwrap the task's AggregateException without discarding the failure's own inner exception.
+                Exception? failure = finished.Exception?.InnerException;
                 TimeSpan? replyWaitUpper = _replyWait && failure is null && finished.Result is { } report ? TimeSpan.FromSeconds(report.ReplyWaitUpperSeconds) : null;
                 foreach (Waiter waiter in waiters)
                 {

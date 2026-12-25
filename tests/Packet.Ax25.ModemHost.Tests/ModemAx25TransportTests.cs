@@ -524,4 +524,29 @@ public class ModemAx25TransportTests
         rig.Modem.Sends.Should().ContainSingle();
         rig.Transport.Describe().Should().Contain("outstanding=0");
     }
+
+    [Fact]
+    public async Task A_bad_argument_faults_the_send_and_raises_Refused_with_the_library_one_line_message_and_keeps_the_inner_exception()
+    {
+        const string LibraryMessage = "The datagram is empty.";
+        var refusal = new ArgumentException(LibraryMessage, "datagram");
+        await using var rig = new Rig(modem => modem.SendException = refusal);
+        var reasons = new List<string>();
+        var refused = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Transport.Refused += reason =>
+        {
+            reasons.Add(reason);
+            refused.TrySetResult(reason);
+        };
+
+        Task<TxCompletion> sent = rig.Transport.SendAwaitingCompletionAsync(Rig.DataFrame(0));
+
+        Exception fault = await FaultAsync(sent);
+        fault.Should().BeOfType<InvalidOperationException>();
+        fault.Message.Should().Be(LibraryMessage);
+        fault.InnerException.Should().BeSameAs(refusal);
+        await refused.Task.WaitAsync(Guard);
+        reasons.Should().Equal([LibraryMessage]);
+        rig.Transport.Describe().Should().Contain("outstanding=0");
+    }
 }

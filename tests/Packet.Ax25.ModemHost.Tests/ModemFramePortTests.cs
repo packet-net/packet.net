@@ -214,6 +214,31 @@ public class ModemFramePortTests
     }
 
     [Fact]
+    public async Task A_bad_argument_from_the_modem_faults_the_send_with_the_library_one_line_message_and_keeps_the_inner_exception()
+    {
+        const string LibraryMessage = "The datagram is empty.";
+        var refusal = new ArgumentException(LibraryMessage, "datagram");
+        var modem = new FakePacketModem { SendException = refusal };
+        using var port = ModemFramePort.Attach(modem);
+        port.SetIdentity("G4ABC").Should().Be(IdentityResult.Accepted);
+
+        Task<TransmittedEvent?> sent = port.TransmitReporting(FramePortFrames.I("M0XYZ-1", "G4ABC-1", ns: 0, nr: 0));
+
+        Exception fault = await FaultAsync(sent);
+        fault.Should().BeOfType<InvalidOperationException>();
+        fault.Message.Should().Be(LibraryMessage);
+        fault.InnerException.Should().BeSameAs(refusal);
+        port.Outstanding.Should().Be(0);
+        port.OrdinaryWaiting.Should().Be(0);
+
+        modem.SendException = null;
+        Task<TransmittedEvent?> next = port.TransmitReporting(FramePortFrames.I("M0XYZ-1", "G4ABC-1", ns: 1, nr: 0));
+        modem.Sends.Should().ContainSingle().Which.Tag.Value.Should().Be(2L, "the refused frame took its tag and released its place");
+        modem.RaiseTransmitted(new TransmittedEvent(new HostTag(2), LinkAddress.FromAscii("M0XYZ-1"), 1, null, 0, 0, 1, 0, 0));
+        await next;
+    }
+
+    [Fact]
     public async Task A_send_the_modem_refuses_releases_its_place_in_the_order()
     {
         var modem = new FakePacketModem();

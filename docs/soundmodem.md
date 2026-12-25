@@ -135,7 +135,9 @@ transport:
 ## An OFDM-FM port
 
 The `ofdm-fm` transport runs the adaptive OFDM-FM station from pdn-soundmodem in
-process over one audio device, at a fixed 48 kHz. The station chooses the format,
+process over one audio device, at a fixed 48 kHz. From this release the OFDM-FM port
+uses a new on-air format that does not work with earlier releases, so both ends of a
+link must be upgraded together. The station chooses the format,
 rate, burst length and window for each link itself, so the port carries only three
 settings, plus an optional raw capture block for bench recordings:
 
