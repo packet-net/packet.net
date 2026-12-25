@@ -526,10 +526,11 @@ public class ModemAx25TransportTests
     }
 
     [Fact]
-    public async Task A_cap_refusal_faults_the_send_and_raises_Refused_with_the_library_one_line_message()
+    public async Task A_bad_argument_faults_the_send_and_raises_Refused_with_the_library_one_line_message_and_keeps_the_inner_exception()
     {
-        const string LibraryMessage = "Format 512 (8 kHz) does not fit the 11 kHz cap: name one of 3 kHz or less, or none.";
-        await using var rig = new Rig(modem => modem.SendException = new ArgumentException(LibraryMessage, "format"));
+        const string LibraryMessage = "The datagram is empty.";
+        var refusal = new ArgumentException(LibraryMessage, "datagram");
+        await using var rig = new Rig(modem => modem.SendException = refusal);
         var reasons = new List<string>();
         var refused = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         rig.Transport.Refused += reason =>
@@ -543,6 +544,7 @@ public class ModemAx25TransportTests
         Exception fault = await FaultAsync(sent);
         fault.Should().BeOfType<InvalidOperationException>();
         fault.Message.Should().Be(LibraryMessage);
+        fault.InnerException.Should().BeSameAs(refusal);
         await refused.Task.WaitAsync(Guard);
         reasons.Should().Equal([LibraryMessage]);
         rig.Transport.Describe().Should().Contain("outstanding=0");

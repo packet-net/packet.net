@@ -278,9 +278,9 @@ public sealed class ModemFramePort : IDisposable
         }
         catch (ArgumentException e)
         {
-            // A bandwidth-cap refusal from the modem library is a failed send, not a fault in the caller: fault the task with the library's one-line message.
+            // A modem may reject bad arguments (an empty datagram or a bad address, say): report that as a failed send with the library's one-line message and the caught exception as the inner one.
             Forget(tag);
-            return Task.FromException<TransmittedEvent?>(new InvalidOperationException(OneLine(e)));
+            return Task.FromException<TransmittedEvent?>(new InvalidOperationException(OneLine(e), e));
         }
         catch
         {

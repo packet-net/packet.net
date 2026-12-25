@@ -214,10 +214,11 @@ public class ModemFramePortTests
     }
 
     [Fact]
-    public async Task A_cap_refusal_from_the_modem_faults_the_send_with_the_library_one_line_message()
+    public async Task A_bad_argument_from_the_modem_faults_the_send_with_the_library_one_line_message_and_keeps_the_inner_exception()
     {
-        const string LibraryMessage = "Format 512 (8 kHz) does not fit the 11 kHz cap: name one of 3 kHz or less, or none.";
-        var modem = new FakePacketModem { SendException = new ArgumentException(LibraryMessage, "format") };
+        const string LibraryMessage = "The datagram is empty.";
+        var refusal = new ArgumentException(LibraryMessage, "datagram");
+        var modem = new FakePacketModem { SendException = refusal };
         using var port = ModemFramePort.Attach(modem);
         port.SetIdentity("G4ABC").Should().Be(IdentityResult.Accepted);
 
@@ -226,6 +227,7 @@ public class ModemFramePortTests
         Exception fault = await FaultAsync(sent);
         fault.Should().BeOfType<InvalidOperationException>();
         fault.Message.Should().Be(LibraryMessage);
+        fault.InnerException.Should().BeSameAs(refusal);
         port.Outstanding.Should().Be(0);
         port.OrdinaryWaiting.Should().Be(0);
 
