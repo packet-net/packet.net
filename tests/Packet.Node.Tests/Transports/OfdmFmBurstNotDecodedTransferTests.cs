@@ -79,7 +79,9 @@ public class OfdmFmBurstNotDecodedTransferTests
     /// Like the shared pump, but deterministic under load. Before each 20 ms read it waits out any
     /// transmission the channel is staging or keying, because rendering and writing a burst happen
     /// in real time while the channel counts receive blocks as keyed; letting the fake clock advance
-    /// then made the burst's apparent airtime depend on how fast the box was. After the read it
+    /// then made the burst's apparent airtime depend on how fast the box was. Each read lets each
+    /// receiver hear exactly 20 ms, from a paced pipe: a burst takes its airtime on the clock, and
+    /// none of it is left queued to make everything after it late. After the read it
     /// waits for both stacks to be at rest, so every decoded frame, failed-burst report and early T1
     /// expiry has been acted on before the clock moves again.
     /// </summary>
@@ -94,8 +96,8 @@ public class OfdmFmBurstNotDecodedTransferTests
                 await WaitForTransmittersAsync(a, aAir, b, bAir);
                 Task aProcessed = a.NextBlockProcessed();
                 Task bProcessed = b.NextBlockProcessed();
-                aAudio.Feed(Silence);
-                bAudio.Feed(Silence);
+                aAudio.FeedBlock(Silence);
+                bAudio.FeedBlock(Silence);
                 clock.Advance(ReadTime);
                 await Task.WhenAll(aProcessed, bProcessed).WaitAsync(TestWait.DefaultBudget);
                 await SettleStacksAsync(a, b);
@@ -158,8 +160,8 @@ public class OfdmFmBurstNotDecodedTransferTests
     private static async Task<Outcome> RunAsync(bool garble, bool report, bool garbleAcknowledgement = false)
     {
         var clock = new FakeTimeProvider();
-        var aAudio = new Pipe();
-        var bAudio = new Pipe();
+        var aAudio = new Pipe(paced: true);
+        var bAudio = new Pipe(paced: true);
         using var aAir = new Air(bAudio);
         using var bAir = new Air(aAudio);
         var options = new OfdmFmStationHostOptions { RunJobsInline = true, LastIdentification = clock.GetUtcNow(), MorseIdentificationInterval = TimeSpan.Zero };
