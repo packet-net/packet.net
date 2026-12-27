@@ -1013,19 +1013,23 @@ public class OfdmFmPortTransportTests
     /// writes samples. Deliberately unbounded: a write that waited for room would block the
     /// transmitter until the receiving station's own thread had drained the queue, so a starved
     /// receive pump could hold up a burst or the test's own feeder. The air is a wire here, not a
-    /// sound card; the pump paces on processed blocks instead, so nothing accumulates beyond the
-    /// audio in flight.
+    /// sound card. By default a burst is readable as soon as it is written, so the receiver reads it as
+    /// fast as the machine allows while the test's clock stands still or moves one block at a time;
+    /// what it has not read by the next feed stays queued, and later audio is heard that much late. A test that
+    /// measures time on its clock uses a paced pipe and <see cref="FeedBlock"/>.
     /// </summary>
-    internal sealed class Pipe : IAudioInput, IDisposable
+    /// <param name="paced">True: written audio waits on the air, and only <see cref="FeedBlock"/> makes it readable.</param>
+    internal sealed class Pipe(bool paced = false) : IAudioInput, IDisposable
     {
         private readonly object _gate = new();
         private readonly Queue<float[]> _pending = new();
+        private readonly Queue<float> _onAir = new();
         private int _offset;
         private bool _closed;
 
         public int SampleRate => Rate;
 
-        /// <summary>Queues samples for the receive pump; never blocks.</summary>
+        /// <summary>Queues samples for the receive pump, or puts them on the air of a paced pipe; never blocks.</summary>
         public void Feed(ReadOnlySpan<float> samples)
         {
             lock (_gate)
@@ -1035,7 +1039,38 @@ public class OfdmFmPortTransportTests
                     return;
                 }
 
+                if (paced)
+                {
+                    foreach (float sample in samples)
+                    {
+                        _onAir.Enqueue(sample);
+                    }
+
+                    return;
+                }
+
                 _pending.Enqueue(samples.ToArray());
+                Monitor.PulseAll(_gate);
+            }
+        }
+
+        /// <summary>Lets a paced pipe's receiver hear one block: what is on the air, then <paramref name="quiet"/> for the rest. Called once for each block's length the clock moves, so a burst takes its airtime to arrive.</summary>
+        public void FeedBlock(ReadOnlySpan<float> quiet)
+        {
+            lock (_gate)
+            {
+                if (_closed)
+                {
+                    return;
+                }
+
+                float[] block = quiet.ToArray();
+                for (int i = 0; i < block.Length && _onAir.Count > 0; i++)
+                {
+                    block[i] = _onAir.Dequeue();
+                }
+
+                _pending.Enqueue(block);
                 Monitor.PulseAll(_gate);
             }
         }
