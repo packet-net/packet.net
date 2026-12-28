@@ -154,6 +154,17 @@ public sealed partial class NetRomService : INetRomRoutingView, IDisposable, IAs
     // Sessions we have already tapped for inbound 0xCF (so we attach the tap once).
     private readonly ConcurrentDictionary<Ax25Session, byte> tapped = new();
 
+    // Inbound NET/ROM datagrams lifted off the AX.25 session's dispatch thread. A session
+    // signal is raised inside Ax25Session's dispatchGate; forwarding or answering from the
+    // handler would take a second session's gate while holding the first, and two directions
+    // doing that at once deadlock (AB-BA on the two dispatchGate locks; hang dump from run
+    // 52399833161). The tap queues the datagram and returns, and one drain at a time processes
+    // the queue in arrival order outside every session gate.
+    private readonly ConcurrentQueue<InboundInterlinkData> inboundInterlinkData = new();
+    private int inboundDrainScheduled;
+
+    private readonly record struct InboundInterlinkData(string PortId, Callsign FromNeighbour, byte[] Info);
+
     // Our node callsign (set on first attach; all ports share the node identity).
     private Callsign nodeCall;
     private bool nodeCallSet;
@@ -1160,7 +1171,7 @@ public sealed partial class NetRomService : INetRomRoutingView, IDisposable, IAs
                 {
                     interlinks.TryAdd(key, new Interlink(listener, session));
                 }
-                OnInterlinkData(portId, session, di.Info);
+                EnqueueInterlinkData(portId, session.Context.Remote, di.Info);
             }
             else if (sig is DataLinkDisconnectIndication or DataLinkDisconnectConfirm)
             {
@@ -1176,9 +1187,58 @@ public sealed partial class NetRomService : INetRomRoutingView, IDisposable, IAs
         session.DataLinkSignalEmitted += tap;
     }
 
-    private void OnInterlinkData(string portId, Ax25Session session, ReadOnlyMemory<byte> info)
+    private void EnqueueInterlinkData(string portId, Callsign fromNeighbour, ReadOnlyMemory<byte> info)
     {
-        var fromNeighbour = session.Context.Remote;
+        if (Volatile.Read(ref disposed) != 0)
+        {
+            return;
+        }
+
+        // Copy: the signal's Info points into the transport's receive buffer, which is reused
+        // after the session's dispatch returns.
+        inboundInterlinkData.Enqueue(new InboundInterlinkData(portId, fromNeighbour, info.ToArray()));
+        ScheduleInboundDrain();
+    }
+
+    private void ScheduleInboundDrain()
+    {
+        if (Interlocked.CompareExchange(ref inboundDrainScheduled, 1, 0) == 0)
+        {
+            ThreadPool.UnsafeQueueUserWorkItem(
+                static state => ((NetRomService)state!).DrainInboundInterlinkData(), this, preferLocal: false);
+        }
+    }
+
+    private void DrainInboundInterlinkData()
+    {
+        try
+        {
+            while (inboundInterlinkData.TryDequeue(out InboundInterlinkData item))
+            {
+                if (Volatile.Read(ref disposed) != 0)
+                {
+                    while (inboundInterlinkData.TryDequeue(out _))
+                    {
+                    }
+                    return;
+                }
+                ProcessInterlinkData(item.PortId, item.FromNeighbour, item.Info);
+            }
+        }
+        finally
+        {
+            Volatile.Write(ref inboundDrainScheduled, 0);
+            // A datagram enqueued after the loop's last TryDequeue and before the flag cleared
+            // found the flag still set and did not schedule a drain; arm one now.
+            if (!inboundInterlinkData.IsEmpty && Volatile.Read(ref disposed) == 0)
+            {
+                ScheduleInboundDrain();
+            }
+        }
+    }
+
+    private void ProcessInterlinkData(string portId, Callsign fromNeighbour, ReadOnlyMemory<byte> info)
+    {
         try
         {
             // ── INP3 taps come FIRST, and only when the overlay is on (inp3 != null ⇔
