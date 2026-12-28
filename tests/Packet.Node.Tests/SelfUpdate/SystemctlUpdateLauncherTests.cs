@@ -9,8 +9,9 @@ namespace Packet.Node.Tests.SelfUpdate;
 /// (<c>/run/packetnet</c>, overridden here via <c>PDN_UPDATE_SPOOL</c>) BEFORE triggering the
 /// privileged oneshot - so the root <c>packetnet-update</c> dispatcher can read the runtime-resolved
 /// channel (and, for github, the validated download request) that only the running box can determine.
-/// We don't run real <c>systemctl</c> here (the host has none, so NotSupported); the assertion is on
-/// the spool the launcher writes, which is the load-bearing handoff to the helper.
+/// We don't run real <c>systemctl</c> here - on a systemd host as a normal user, starting the unit
+/// would trigger a polkit authentication prompt. The assertion is on the spool the launcher writes,
+/// which is the load-bearing handoff to the helper.
 /// </summary>
 [Trait("Category", "Node")]
 public sealed class SystemctlUpdateLauncherTests : IDisposable
@@ -32,7 +33,7 @@ public sealed class SystemctlUpdateLauncherTests : IDisposable
     [Fact]
     public async Task Writes_the_channel_file_for_a_deb_channel()
     {
-        var launcher = new SystemctlUpdateLauncher();
+        var launcher = Launcher();
         await launcher.StartUpdateAsync(new SystemUpdateRequest("apt"));
 
         File.Exists(SystemctlUpdateLauncher.ChannelFile).Should().BeTrue();
@@ -46,7 +47,7 @@ public sealed class SystemctlUpdateLauncherTests : IDisposable
     {
         // #471: the apt helper gates on /healthz too, and has no request file of its own, so
         // the node's loopback health URL rides its own one-line file for every channel.
-        var launcher = new SystemctlUpdateLauncher();
+        var launcher = Launcher();
         await launcher.StartUpdateAsync(new SystemUpdateRequest("apt", HealthUrl: "http://127.0.0.1:9090/healthz"));
         File.ReadAllText(SystemctlUpdateLauncher.HealthUrlFile).Trim().Should().Be("http://127.0.0.1:9090/healthz");
 
@@ -58,7 +59,7 @@ public sealed class SystemctlUpdateLauncherTests : IDisposable
     [Fact]
     public async Task The_github_request_health_url_is_spooled_to_the_shared_file_too()
     {
-        var launcher = new SystemctlUpdateLauncher();
+        var launcher = Launcher();
         var req = new GithubUpdateRequest("0.9.0", "amd64",
             "https://github.com/packet-net/packet.net/releases/download/node-v0.9.0/packetnet_0.9.0_amd64.deb",
             "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
@@ -70,7 +71,7 @@ public sealed class SystemctlUpdateLauncherTests : IDisposable
     [Fact]
     public async Task Writes_the_github_request_file_then_the_channel_file()
     {
-        var launcher = new SystemctlUpdateLauncher();
+        var launcher = Launcher();
         var req = new GithubUpdateRequest("0.9.0", "amd64",
             "https://github.com/packet-net/packet.net/releases/download/node-v0.9.0/packetnet_0.9.0_amd64.deb",
             "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
@@ -98,7 +99,7 @@ public sealed class SystemctlUpdateLauncherTests : IDisposable
         // An older request (or one the node could not resolve a bind for) must still produce the
         // key: the helper reads the spool with sed, and a missing key is what its fallback to
         // http://127.0.0.1:8080/healthz + `systemctl is-active` exists for.
-        var launcher = new SystemctlUpdateLauncher();
+        var launcher = Launcher();
         var req = new GithubUpdateRequest("0.9.0", "amd64",
             "https://github.com/packet-net/packet.net/releases/download/node-v0.9.0/packetnet_0.9.0_amd64.deb",
             "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
@@ -116,10 +117,29 @@ public sealed class SystemctlUpdateLauncherTests : IDisposable
         Directory.CreateDirectory(spool);
         File.WriteAllText(SystemctlUpdateLauncher.GithubRequestFile, "{\"targetVersion\":\"stale\"}");
 
-        var launcher = new SystemctlUpdateLauncher();
+        var launcher = Launcher();
         await launcher.StartUpdateAsync(new SystemUpdateRequest("apt"));
 
         File.Exists(SystemctlUpdateLauncher.GithubRequestFile).Should().BeFalse(
             "a leftover github request must never be picked up by a non-github helper");
     }
+
+    [Fact]
+    public async Task Asks_systemctl_to_start_the_update_unit_without_blocking()
+    {
+        IReadOnlyList<string>? seen = null;
+        var launcher = new SystemctlUpdateLauncher((arguments, _) =>
+        {
+            seen = arguments;
+            return Task.FromResult(UpdateLaunchResult.Started);
+        });
+
+        var result = await launcher.StartUpdateAsync(new SystemUpdateRequest("apt"));
+
+        result.Should().Be(UpdateLaunchResult.Started);
+        seen.Should().Equal("start", "--no-block", "packetnet-update.service");
+    }
+
+    private static SystemctlUpdateLauncher Launcher() =>
+        new((_, _) => Task.FromResult(UpdateLaunchResult.Started));
 }

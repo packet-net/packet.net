@@ -177,10 +177,7 @@ public sealed record TaitProgramPlan
             }
         }
 
-        // Order matters: the split-TX flag decides whether the TX frequency field is honoured at
-        // all, so set it before the frequency it governs.
         fields.SetRxFrequencyHz(0, RxFrequencyHz);
-        fields.SetSeparateTxFrequency(0, TxFrequencyHz != RxFrequencyHz);
         fields.SetTxFrequencyHz(0, TxFrequencyHz);
         fields.SetBandwidth(0, Bandwidth);
         fields.SetPowerLevel(0, Power);

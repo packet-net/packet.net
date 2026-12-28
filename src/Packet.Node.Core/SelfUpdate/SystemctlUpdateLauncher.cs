@@ -26,6 +26,24 @@ public sealed class SystemctlUpdateLauncher : ISystemUpdateLauncher
 {
     private const string UpdateUnit = "packetnet-update.service";
 
+    private static readonly string[] SystemctlArguments = ["start", "--no-block", UpdateUnit];
+
+    private readonly Func<IReadOnlyList<string>, CancellationToken, Task<UpdateLaunchResult>> startSystemctl;
+
+    /// <summary>The production launcher, which runs <c>systemctl</c>.</summary>
+    public SystemctlUpdateLauncher()
+        : this(StartSystemctlAsync)
+    {
+    }
+
+    /// <summary>Test seam: supply what starting <c>systemctl</c> returns without running it.</summary>
+    internal SystemctlUpdateLauncher(
+        Func<IReadOnlyList<string>, CancellationToken, Task<UpdateLaunchResult>> startSystemctl)
+    {
+        ArgumentNullException.ThrowIfNull(startSystemctl);
+        this.startSystemctl = startSystemctl;
+    }
+
     /// <summary>The spool dir the root oneshot reads the request from (the package ships
     /// <c>RuntimeDirectory=packetnet</c> so this exists, service-user-owned, under tmpfs).
     /// Overridable for tests via <c>PDN_UPDATE_SPOOL</c>.</summary>
@@ -62,15 +80,22 @@ public sealed class SystemctlUpdateLauncher : ISystemUpdateLauncher
             return UpdateLaunchResult.Failed($"could not stage the update request: {ex.Message}");
         }
 
+        return await startSystemctl(SystemctlArguments, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task<UpdateLaunchResult> StartSystemctlAsync(
+        IReadOnlyList<string> arguments, CancellationToken cancellationToken)
+    {
         var psi = new ProcessStartInfo("systemctl")
         {
             RedirectStandardError = true,
             RedirectStandardOutput = true,
             UseShellExecute = false,
         };
-        psi.ArgumentList.Add("start");
-        psi.ArgumentList.Add("--no-block");
-        psi.ArgumentList.Add(UpdateUnit);
+        foreach (var argument in arguments)
+        {
+            psi.ArgumentList.Add(argument);
+        }
 
         Process? proc;
         try
