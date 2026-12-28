@@ -146,7 +146,7 @@
 
     <!-- Transitive security pin (not a direct reference): IdentityModel.Tokens and SSH.NET
          ask for Microsoft.Bcl.Cryptography >= 10.0.x; keep the shared graph on the current
-         11.0.1 (added by the vulnerability scan, see §17 2026-12-10). -->
+         11.0.1 (added by the 2026-12-10 vulnerability scan, commit 41c59f00). -->
     <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="11.0.1" />
   </ItemGroup>
 

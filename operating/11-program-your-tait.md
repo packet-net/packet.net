@@ -53,19 +53,25 @@ written, and says so.
    | Profile | What it writes |
    |---|---|
    | **Don't apply one** | Nothing. The radio's data and signalling settings are left exactly as they are - use this when the radio is already provisioned and you only want to move it to a different frequency. |
-   | **pdn-basic** | Enables RSSI, PA temp, fwd/rev power, keying, carrier sense. Note: radio powers up in command mode and requires power cycle for future programming cycles. Four codeplug fields: `CCDI Mode Allowed` on, `Powerup State` = command mode, `Output Progress Messages` on, and the command-mode baud set to **28800**. |
-   | **pdn-extra** | Everything in pdn-basic, plus enables the radio's own FFSK and SDM modems for experimental features. Seven more fields: transparent mode on (the [TNC-less link](06-tnc-less-tait-links.md)), `Ignore Escape Sequence` **off**, `Ignore DCS/CTCSS` on the data path, the FFSK transparent baud at 28800 on the wire, the **FFSK over-air rate at 2400 baud**, and SDM on for the side channel [deviation tuning](04-tune-your-link.md) and station hail use. |
+   | **pdn-basic** | Enables RSSI, PA temp, fwd/rev power, keying, carrier sense. Note: radio powers up in command mode and requires power cycle for future programming cycles. Five data fields: `CCDI Mode Allowed` on, `Powerup State` = command mode, `Output Progress Messages` on, the command-mode baud set to **28800**, and the data port on Mic. It also wires the modem to the auxiliary connector: audio taps R2 (receive) and T12 (transmit), AUX_GPI1 as External PTT 1 input, External PTT 1 transmitting Data from Audio Tap In, F1 as Squelch Override and the network Tx timer at 250 s. |
+   | **pdn-extra** | Everything in pdn-basic (including the same audio, PTT, F1 and Tx-timer wiring), plus enables the radio's own FFSK and SDM modems for experimental features. Seven more data fields: transparent mode on (the [TNC-less link](06-tnc-less-tait-links.md)), `Ignore Escape Sequence` **off**, `Ignore DCS/CTCSS` on the data path, the FFSK transparent baud at 28800 on the wire, the **FFSK over-air rate at 2400 baud**, SDM enabled, and `Output SDMs Automatically` for the side channel [deviation tuning](04-tune-your-link.md) and station hail use. |
 
-   Neither profile touches frequencies, channels, power or the radio's audio
-   wiring, so you can lay one onto a radio that is already right for its site.
+   Neither profile touches frequencies, channels or power, so you can lay one onto
+   a radio that is already right for its site. Both profiles **do** rewire the
+   radio's audio and PTT: they move the modem to the auxiliary connector's R2/T12
+   taps (from the older R1/T13 taps), set AUX_GPI1 as External PTT 1 input and
+   External PTT 1 to transmit Data from Audio Tap In, program F1 to Squelch
+   Override and set the Tx timer to 250 s. R2/T12 changes the receive level and the
+   transmit level the radio needs, so re-check the audio level after programming a
+   radio that was on the old taps.
 
-   Two things worth knowing before you apply one to a working radio: **pdn-basic
-   forces the command baud to 28800 and the power-up state to command mode**, so a
-   radio deliberately set to something else (or a PDN port whose config says a
-   different baud) will stop matching. And **pdn-extra's SDM switch drags the
-   radio's SDM auto-acknowledgements on with it**, which is a transmit behaviour,
-   and fixes the over-air FFSK rate at 2400 baud - both ends of a TNC-less link
-   have to agree on that.
+   Two more things worth knowing before you apply one to a working radio:
+   **pdn-basic forces the command baud to 28800 and the power-up state to command
+   mode**, so a radio deliberately set to something else (or a PDN port whose
+   config says a different baud) will stop matching. And **pdn-extra's SDM switch
+   drags the radio's SDM auto-acknowledgements on with it**, which is a transmit
+   behaviour, and fixes the over-air FFSK rate at 2400 baud - both ends of a
+   TNC-less link have to agree on that.
 
 6. Press **Program radio** and confirm.
 7. When the panel says **"Power-cycle the radio now"**, switch the radio off and
@@ -92,11 +98,14 @@ Exactly this, and nothing else:
 - **Any CTCSS or DCS on that channel is cleared.** A packet channel is
   carrier-squelch. An inherited receive tone would silently mute every frame from a
   peer that does not send it, with no error anywhere - a horrible fault to chase.
-- **The profile you chose**, if any, applied to the radio's data record.
+- **The profile you chose**, if any, applied to the radio's data record and its
+  profile blocks: the audio tap block (0x3B), PTT table (0x19), digital I/O line
+  table (0x37), front-panel key and function tables (0x0F, 0x03, 0x18) and the
+  network Tx timer (0x15).
 
-Everything else in the codeplug - the radio's identity, its audio routing, its GPS
-and customer-data blocks, its squelch tightness - is read, kept and written back
-untouched.
+Apart from that profile's writes, everything else in the codeplug - the radio's
+identity, its GPS and customer-data blocks, its squelch tightness, any other audio,
+PTT or I/O settings - is read, kept and written back untouched.
 
 ## Safety net
 
