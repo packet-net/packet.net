@@ -151,20 +151,18 @@ public sealed class TaitProgramPlanTests
 
         fields.ChannelCount.Should().Be(1);
         fields.GetRxFrequencyHz(0).Should().Be(TwoMetres);
-        fields.GetTxFrequencyHz(0).Should().Be(TwoMetres);
-        fields.GetSeparateTxFrequency(0).Should().BeFalse("a simplex channel has no separate TX");
+        fields.GetTxFrequencyHz(0).Should().Be(TwoMetres, "a simplex channel transmits where it receives");
         fields.GetBandwidth(0).Should().Be(Bandwidth.Narrow);
         fields.GetPowerLevel(0).Should().Be(PowerLevel.High);
     }
 
     [Fact]
-    public void A_split_plan_sets_the_separate_tx_flag()
+    public void A_split_plan_writes_the_separate_rx_and_tx_frequencies()
     {
         var fields = Codeplug();
 
         Plan(145_625_000, tx: 145_025_000).ApplyTo(fields);
 
-        fields.GetSeparateTxFrequency(0).Should().BeTrue();
         fields.GetRxFrequencyHz(0).Should().Be(145_625_000);
         fields.GetTxFrequencyHz(0).Should().Be(145_025_000);
     }
@@ -232,16 +230,36 @@ public sealed class TaitProgramPlanTests
         return plan;
     }
 
-    /// <summary>A minimal codeplug of the shape a real radio carries: a 181-bit-per-channel table
-    /// (0x05), the CIB channel index (0x07) and the 32-byte data/signalling record (0x09).</summary>
+    // The item index (record 0x01) entries for the items a plan or a profile touches: the channel
+    // table (0x05, 181 bits x 1), its CIB index (0x07, 15 bits x 1) and the blocks the PDN profiles
+    // write - function table (0x03), key table (0x0F), network table (0x15), programmed-key list
+    // (0x18), audio block (0x3B) and digital line table (0x37), as a real readout carries them.
+    private const string ItemIndex =
+        "05B50001000800" + "070F0001000200" + "030E0041000200" + "0F140004000100" +
+        "15140101001200" + "18160000000300" + "3B5F0004000900" + "3784000F000600";
+
+    // A factory-default TM8110 digital I/O line table (record 0x37, 15 lines, every line unassigned).
+    private const string DefaultDigitalIoTable =
+        "960134E9FCC664A8000000000000C055004D3ABF3554000000000000002B80269D5F1A2A00000000000090194093CE6F0C860A0000000000006805D0A4F32B4305000000000000B60268D2F9CDA1020000000000005C0134E9FCC65001000000000080AE009A747E73A80000000000008067004D3ABF31182A000000000000F0194093CE6F2C860A0000000000008006D0A4F31B93A102000000000000A10134E9FCC666A80000000000008068004D3ABF311A2A000000000000301A4093CE6FAC860A0000000000009006C32FB21824A202000000000000";
+
+    /// <summary>A minimal codeplug of the shape a real radio carries: the item index (0x01), the
+    /// 181-bit-per-channel table (0x05), the CIB channel index (0x07), the data/signalling record
+    /// (0x09) and the blocks the PDN profiles write, at their real sizes.</summary>
     private static CodeplugFields Codeplug(int channels = 1)
     {
         var image = new CodeplugImage(
             [new KeyValuePair<string, string>("DBVer", "0095")],
             [
+                new CodeplugRecord(0x01, 0, Convert.FromHexString(ItemIndex)),
+                new CodeplugRecord(0x03, 0, new byte[114]),
                 new CodeplugRecord(0x05, 0, new byte[23]),
                 new CodeplugRecord(0x07, 0, new byte[2]),
-                new CodeplugRecord(0x09, 0, new byte[32]),
+                new CodeplugRecord(0x09, 0, new byte[37]),
+                new CodeplugRecord(0x0F, 0, new byte[10]),
+                new CodeplugRecord(0x15, 0, new byte[25]),
+                new CodeplugRecord(0x19, 0, new byte[12]),
+                new CodeplugRecord(0x37, 0, Convert.FromHexString(DefaultDigitalIoTable)),
+                new CodeplugRecord(0x3B, 0, new byte[20]),
             ]);
         var fields = CodeplugFields.Open(image);
         while (fields.ChannelCount < channels)

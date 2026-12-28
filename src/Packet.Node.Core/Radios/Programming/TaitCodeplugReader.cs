@@ -38,7 +38,7 @@ internal static class TaitCodeplugReader
             }
 
             long rx = fields.GetRxFrequencyHz(0);
-            long tx = fields.GetSeparateTxFrequency(0) ? fields.GetTxFrequencyHz(0) : rx;
+            long tx = fields.GetTxFrequencyHz(0);
             return new TaitRadioSettings(
                 rx,
                 tx,
