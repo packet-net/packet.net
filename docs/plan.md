@@ -1455,6 +1455,12 @@ Most recent first. Format:
 What changed, why, where to look for details.
 ```
 
+### 2026-12-28 - NET/ROM: inbound interlink data is dispatched off the AX.25 session gate (#1118)
+
+Main CI run 52399833161 on 3fe4cc04 hung its `Packet.Node.Tests` job until the 10 minute blame-hang limit; the sequence file named `NetRomL3L4IntegrationTests.A_transit_node_forwards_an_L4_circuit_between_two_channels_it_bridges_without_terminating_it(throwingAppAdvertSource: true)`. The hang dump showed an AB-BA deadlock on two `Ax25Session` `dispatchGate` locks inside `NetRomService`: the interlink data tap runs inside the signal callback while its session holds `dispatchGate`, and forwarding called `Ax25Listener.SendData` on the other interlink's session, whose own pump was forwarding the other way and waiting on the first gate.
+
+`NetRomService` now copies each inbound `DataLinkDataIndication` payload onto an ordered queue in the tap and returns; one thread-pool drain at a time processes the queue in arrival order outside every session gate. `IngestInterlinkForTest` shares the same processing path. New integration test `A_bridge_forwards_off_the_inbound_session_gate` holds the p2 session gate and asserts p1's signal returns anyway: it fails before the fix and passes after. Node core only; no library, wire, config or TS-parity change.
+
 ### 2026-12-28 - Tait Codeplug 0.16 profile follow-ups and cleanup
 
 Follow-up to the package-upgrade PR (#1122) after adversarial review:

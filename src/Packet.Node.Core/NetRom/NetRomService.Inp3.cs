@@ -186,32 +186,7 @@ public sealed partial class NetRomService
     /// L4; INP3 off ⇒ today's parse-then-DispatchL4. <paramref name="portId"/> is the arrival
     /// port - the selected-link rule and the per-(port, neighbour) RIF ingest both need it.</summary>
     internal void IngestInterlinkForTest(string portId, Callsign fromNeighbour, ReadOnlyMemory<byte> info)
-    {
-        try
-        {
-            if (inp3 is not null)
-            {
-                if (DispatchInp3(portId, fromNeighbour, info, out var l4Packet))
-                {
-                    return;
-                }
-                if (l4Packet is not null)
-                {
-                    DispatchL4(l4Packet, fromNeighbour, portId);
-                }
-                return;
-            }
-            if (circuits is null || !NetRomPacket.TryParse(info.Span, out var packet))
-            {
-                return;
-            }
-            DispatchL4(packet!, fromNeighbour, portId);
-        }
-        catch (Exception ex)
-        {
-            LogInterlinkFault(ex, fromNeighbour.ToString());
-        }
-    }
+        => ProcessInterlinkData(portId, fromNeighbour, info);
 
     /// <summary>Drive one INP3 host tick (engine → scheduler → clear-withdrawn → refresh-capable)
     /// in the locked order (design §6.4), for a FakeTimeProvider-based node test. No-op when off.</summary>

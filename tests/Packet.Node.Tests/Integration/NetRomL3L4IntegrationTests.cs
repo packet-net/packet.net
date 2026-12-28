@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging.Abstractions;
+using Packet.Ax25;
 using Packet.Ax25.Session;
 using Packet.Core;
 using Packet.Ax25.Transport;
@@ -845,6 +846,139 @@ public sealed class NetRomL3L4IntegrationTests
             "the best route is tried first, then it fails over to the alternate once nb1 is marked down");
         a.NetRom.Snapshot().ResolveDestination(CNodeCall.ToString())
             .Should().BeNull("both dead next hops were marked down, so the destination has no routes left");
+    }
+
+    /// <summary>
+    /// A bridge forwards a datagram between two interlinks. The tap that receives it runs inside
+    /// the inbound session's Ax25Session dispatchGate, so forwarding there would take the other
+    /// session's gate while holding the first; two directions doing that at once deadlock
+    /// (AB-BA; the hang dump from main CI run 52399833161). Hold the outbound session's gate and
+    /// prove the inbound session still discharges its signal: the forward runs off its thread.
+    /// </summary>
+    [Fact]
+    public async Task A_bridge_forwards_off_the_inbound_session_gate()
+    {
+        var ch1 = new SharedRadioBus();
+        var ch2 = new SharedRadioBus();
+        var acceptable = TimeSpan.FromSeconds(60);
+
+        await using var aRemote = new Ax25Listener(
+            ch1.Attach(),
+            new Ax25ListenerOptions { MyCall = ANodeCall, N2 = TestAx25Timing.StationN2 },
+            TimeProvider.System);
+        await using var cRemote = new Ax25Listener(
+            ch2.Attach(),
+            new Ax25ListenerOptions { MyCall = CNodeCall, N2 = TestAx25Timing.StationN2 },
+            TimeProvider.System);
+        await aRemote.StartAsync();
+        await cRemote.StartAsync();
+        aRemote.AcceptIncoming = false;
+        cRemote.AcceptIncoming = false;
+
+        await using var b = await StartBridgeNodeAsync(BNodeCall, "BNODE", ("p1", 1, ch1.Attach()), ("p2", 2, ch2.Attach()));
+        var p1 = b.Supervisor.GetPort("p1")!.Listener;
+        var p2 = b.Supervisor.GetPort("p2")!.Listener;
+
+        var p2Entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseP2 = new ManualResetEventSlim(false);
+        var holdP2 = 0;
+        var bP2Session = new TaskCompletionSource<Ax25Session>(TaskCreationOptions.RunContinuationsAsynchronously);
+        p2.SessionAccepted += (_, e) =>
+        {
+            bP2Session.TrySetResult(e.Session);
+            e.Session.DataLinkSignalEmitted += (_, sig) =>
+            {
+                if (sig is DataLinkDataIndication { Pid: Ax25Frame.PidNetRom } && Volatile.Read(ref holdP2) == 1)
+                {
+                    p2Entered.TrySetResult();
+                    releaseP2.Wait(TimeSpan.FromSeconds(10));
+                }
+            };
+        };
+
+        var p1Signal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        p1.SessionAccepted += (_, e) =>
+        {
+            e.Session.DataLinkSignalEmitted += (_, sig) =>
+            {
+                if (sig is DataLinkDataIndication { Pid: Ax25Frame.PidNetRom })
+                {
+                    p1Signal.TrySetResult();
+                }
+            };
+        };
+
+        Ax25Session aSession = await aRemote.ConnectAsync(BNodeCall);
+        Ax25Session cSession = await cRemote.ConnectAsync(BNodeCall);
+
+        // Teach the bridge a route to D via C on p2, then register C's session as that
+        // interlink by carrying one NET/ROM datagram.
+        foreach (byte[] info in NodesBroadcastBuilder.Build(
+            "CNODE",
+            [new NodesBroadcastBuilder.Entry(DNodeCall, "DNODE", CNodeCall, Quality: 200)]))
+        {
+            await cRemote.SendUiAsync(new Callsign(NodesBroadcast.NodesDestination, 0), info, Ax25Frame.PidNetRom);
+        }
+        await Wait.ForAsync(
+            () => b.NetRom.Snapshot().ResolveDestination("DNODE") is not null,
+            "the bridge learns D via C on p2",
+            acceptable);
+
+        var hello = new NetRomPacket
+        {
+            Network = new NetRomNetworkHeader { Origin = CNodeCall, Destination = BNodeCall, TimeToLive = 25 },
+            Transport = new NetRomTransportHeader
+            {
+                CircuitIndex = 1,
+                CircuitId = 1,
+                TxSequence = 0,
+                RxSequence = 0,
+                Opcode = NetRomOpcode.Information,
+                Flags = NetRomTransportFlags.None,
+            },
+        };
+        cRemote.SendData(cSession, hello.ToBytes(), Ax25Frame.PidNetRom);
+        await Wait.ForAsync(
+            () => bP2Session.Task.IsCompleted && b.NetRom.UsesAsInterlink("p2", bP2Session.Task.Result),
+            "C's session becomes an interlink",
+            acceptable);
+
+        // Hold p2's session gate: a data frame whose signal handler waits inside it.
+        Volatile.Write(ref holdP2, 1);
+        cRemote.SendData(cSession, new byte[] { 0x42 }, Ax25Frame.PidNetRom);
+        await p2Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        bool p1Returned;
+        try
+        {
+            var forwarded = new NetRomPacket
+            {
+                Network = new NetRomNetworkHeader { Origin = ANodeCall, Destination = DNodeCall, TimeToLive = 25 },
+                Transport = new NetRomTransportHeader
+                {
+                    CircuitIndex = 2,
+                    CircuitId = 3,
+                    TxSequence = 0,
+                    RxSequence = 0,
+                    Opcode = NetRomOpcode.Information,
+                    Flags = NetRomTransportFlags.None,
+                },
+                Payload = new byte[] { 1, 2, 3 },
+            };
+            aRemote.SendData(aSession, forwarded.ToBytes(), Ax25Frame.PidNetRom);
+            Task completed = await Task.WhenAny(p1Signal.Task, Task.Delay(TimeSpan.FromSeconds(5)));
+            p1Returned = completed == p1Signal.Task;
+        }
+        finally
+        {
+            releaseP2.Set();
+        }
+
+        p1Returned.Should().BeTrue("p1's session signal returns without waiting for p2's session gate");
+        await Wait.ForAsync(
+            () => b.NetRom.ForwardingStats.ForwardedFrames == 1,
+            "the queued datagram is forwarded",
+            acceptable);
     }
 
     private sealed class StubConnector(string portId) : IOutboundConnector
