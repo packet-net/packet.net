@@ -1455,6 +1455,10 @@ Most recent first. Format:
 What changed, why, where to look for details.
 ```
 
+### 2026-12-28 - packet.net takes pdn-soundmodem 0.128.0 and Packet.Aprs 1.4.1
+
+The pdn-soundmodem pin moves 0.127.1 -> 0.128.0 and the Packet.Aprs pin 1.4.0 -> 1.4.1, so the node, its `.deb`s and the Docker image ship on the current sibling releases. pdn-soundmodem 0.128.0 is built on Packet.* 0.59.0, carries the RtlTcp connect-failure fix and the OFDM-FM tool lost-burst fix, and keeps `M0LTE.OfdmFm` at 0.10.3. Packet.Aprs 1.4.1 is the aprs-cs release on Packet.Core/Packet.Ax25 0.59.0. No source, config, wire or TS-parity change.
+
 ### 2026-12-28 - NET/ROM: inbound interlink data is dispatched off the AX.25 session gate (#1118)
 
 Main CI run 52399833161 on 3fe4cc04 hung its `Packet.Node.Tests` job until the 10 minute blame-hang limit; the sequence file named `NetRomL3L4IntegrationTests.A_transit_node_forwards_an_L4_circuit_between_two_channels_it_bridges_without_terminating_it(throwingAppAdvertSource: true)`. The hang dump showed an AB-BA deadlock on two `Ax25Session` `dispatchGate` locks inside `NetRomService`: the interlink data tap runs inside the signal callback while its session holds `dispatchGate`, and forwarding called `Ax25Listener.SendData` on the other interlink's session, whose own pump was forwarding the other way and waiting on the first gate.
