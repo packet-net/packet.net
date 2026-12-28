@@ -63,10 +63,13 @@ internal static class TaitCodeplugReader
         image.DatabaseVersionFromRecord ?? image.DatabaseVersion;
 
     /// <summary>
-    /// Which PDN profile a codeplug already matches, decided by <b>applying</b> each profile to a
-    /// copy and seeing whether anything changed. No second copy of the profiles' field lists lives
-    /// here, so a profile that gains a field in a future <c>M0LTE.Tait.Codeplug</c> cannot leave the
-    /// detection behind. Extra is checked first because it is a superset of basic.
+    /// Which PDN profile the radio's <b>data and signalling block</b> (record 0x09) already matches,
+    /// decided by applying each profile to a copy and seeing whether that block changed. The
+    /// profile also writes wiring, PTT, digital I/O, key and timer blocks, but those are not part of
+    /// the match: the contract is the data block (so a radio provisioned by an older library, or
+    /// with customised wiring, still reports the profile its data settings hold), and the library's
+    /// own later additions to those side-effect blocks cannot hide that. Extra is checked first
+    /// because it is a superset of basic.
     /// </summary>
     /// <param name="image">The codeplug as read off the radio.</param>
     private static string DetectProfile(CodeplugImage image)
@@ -80,34 +83,20 @@ internal static class TaitCodeplugReader
     }
 
     /// <summary>
-    /// Whether applying <paramref name="apply"/> changes nothing. The comparison is made against a
-    /// snapshot of the <b>copy's own</b> record bytes rather than against the original image, so a
-    /// lossless-but-not-identical .m8p round trip cannot read as a difference. False (rather than a
-    /// throw) if the copy cannot be made or applied - profile detection is a nicety and must never
-    /// fail a run.
+    /// Whether applying <paramref name="apply"/> leaves the data and signalling block (record 0x09)
+    /// unchanged. The comparison uses the copy's own concatenated section bytes, so a lossless-but-
+    /// not-identical .m8p round trip and a block split over several records do not read as a
+    /// difference. False (rather than a throw) if the copy cannot be made or applied - profile
+    /// detection is a nicety and must never fail a run.
     /// </summary>
     private static bool Unchanged(CodeplugImage image, Action<CodeplugFields> apply)
     {
         try
         {
             CodeplugImage copy = CodeplugImage.LoadM8p(image.ToM8p());
-            List<byte[]> before = [.. copy.Records.Select(r => (byte[])r.Data.Clone())];
+            byte[] before = copy.SectionBytes(0x09);
             apply(CodeplugFields.Open(copy));
-
-            if (copy.Records.Count != before.Count)
-            {
-                return false;
-            }
-
-            for (int i = 0; i < before.Count; i++)
-            {
-                if (!copy.Records[i].Data.AsSpan().SequenceEqual(before[i]))
-                {
-                    return false;
-                }
-            }
-
-            return true;
+            return copy.SectionBytes(0x09).AsSpan().SequenceEqual(before);
         }
         catch (Exception ex) when (ex is NotSupportedException or InvalidOperationException
             or ArgumentException or FormatException)

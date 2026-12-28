@@ -396,7 +396,7 @@ These were settled during the initial planning round and have not been revisited
 | Reference plugin | [DAPPS](https://m0lte.github.io/dapps/) — out-of-tree, drives plugin API design | Existing community work |
 | CLI shape | Single `packetnet` binary with subcommands (`node`, `sdlgen`, `ctl`) | Clean install, discoverable verbs |
 | Solution format | `.slnx` (modern XML) not legacy `.sln` | .NET 10 default |
-| Test SDK pinning | `Microsoft.NET.Test.Sdk 17.14.1`, `xunit 2.9.3`, `xunit.runner.visualstudio 3.1.4`, `coverlet.collector 6.0.4` | What the `dotnet new xunit` template emits — keeps drift low |
+| Test SDK pinning | `Microsoft.NET.Test.Sdk 18.13.0`, `xunit 2.9.3`, `xunit.runner.visualstudio 4.0.2` | What the `dotnet new xunit` template emits — kept current by package upgrades; no coverage collector is referenced |
 | Conditional test skip | `Xunit.SkippableFact` for hardware-gated tests | xUnit 2 has no native skip API |
 | Interop bar | CI matrix (LinBPQ + Xrouter, KISS-TCP + AXUDP + back-to-back NinoTNCs + net-sim) + nightly 72h soak | "Bulletproof against real lossy peers" |
 | Packaging | curl\|bash + Docker + systemd (Debian/Ubuntu/RPi OS first-class); self-contained binaries cross-platform; one-click signed update | Operator-first |
@@ -1310,18 +1310,15 @@ Pinned in [`Directory.Packages.props`](../Directory.Packages.props). Versions so
 | WebAuthn | `Fido2.AspNet` | 4.0.0-beta.16 |
 | JWT | `Microsoft.IdentityModel.JsonWebTokens` | 8.5.0 |
 | Property tests | `FsCheck.Xunit` v3 | 3.1.0 |
-| Public-API snapshot (`Packet.Aprs.Tests`) | `PublicApiGenerator` | 11.4.5 |
+| Public-API snapshot (`Packet.Aprs.Tests`) | `PublicApiGenerator` | 11.5.4 |
 | ~~Mutation~~ | ~~`dotnet-stryker`~~ | Dropped 2026-08-17 (§7): the manifest and config were unused and unreferenced by any workflow |
 | Fuzzing | `SharpFuzz` | (TBD when added) |
 | Containers in tests | `Testcontainers` | 4.1.0 |
 | Conditional skips | `Xunit.SkippableFact` | 1.5.23 |
-| Logging | `Serilog` (+ sinks) | 4.2.0 / 9.0.0 |
-| Tracing (opt-in only) | `OpenTelemetry` + `Exporter.Otlp` | 1.10.0 |
-| Typed HTTP client | `Refit` | 8.0.0 |
-| Validation | `FluentValidation` | 11.11.0 |
-| YAML | `YamlDotNet` | 16.3.0 |
+| Validation | `FluentValidation` | 12.2.0 |
+| YAML | `YamlDotNet` | 18.1.2 |
 | JSON Schema (codegen lint) | `JsonSchema.Net` | 7.3.0 |
-| Serial IO | `System.IO.Ports` | 10.0.0 |
+| Serial IO | `System.IO.Ports` | 11.0.1 |
 | Mediator | none (direct calls — MediatR licensing) | — |
 | Web bundler | Vite + pnpm | (Phase 5) |
 | CSS / components | Tailwind + shadcn/ui | (Phase 5) |
@@ -1459,13 +1456,22 @@ Most recent first. Format:
 What changed, why, where to look for details.
 ```
 
+### 2026-12-28 - Tait Codeplug 0.16 profile follow-ups and cleanup
+
+Follow-up to the package-upgrade PR (#1122) after adversarial review:
+
+- `TaitCodeplugReader.DetectProfile` now compares only the data and signalling block (0x09) when applying a profile to a copy, matching `TaitRadioSettings.Profile`'s documented contract ("the radio's data block already matches") so radios provisioned by the older library, or with customised wiring/key/timer settings, still report `pdn-basic`/`pdn-extra` instead of `none`. Applying a profile still rewrites the other profile blocks; those are not part of detection.
+- The operator guide (`operating/11-program-your-tait.md`), panel hints/paragraph (`web/packetnet-ui/src/screens/ports.tsx`) and `TaitProgramCaveat.Text` now describe what the 0.16.0 profiles actually write: pdn-basic sets DataPort=Microphone; all profiles wire aux audio R2/T12, AUX_GPI1 as External PTT 1 input, External PTT 1 to Data from Audio Tap In, F1 to Squelch Override and the network Tx timer to 250 s (records 0x3B/0x19/0x37/0x0F/0x03/0x18/0x15), plus the R2/T12 level-reset warning for radios moving from the old R1/T13 taps.
+- `TaitProgramPlanTests` now asserts the expanded profile writes and adds `TaitCodeplugReader` tests for simplex/split TX frequencies and data-block-only profile detection.
+- Removed the obsolete GHSA-2m69-gcr7-jv3q `NuGetAuditSuppress` and CI scan filter (Microsoft.Data.Sqlite 11.0.1 / SQLitePCLRaw 3.0.5 carries a fixed SQLite), refreshed stale dependency rows in plan §3/§12 and corrected the Tait channel field map (the old "separate TX" bit is the birdie-killer flag; 0.16.0 removed the misnamed API). No `Packet.Ax25` wire, config or TS-parity change.
+
 ### 2026-12-28 - NuGet package upgrades (same-major layer, then the .NET 11 wave)
 
 All direct pins in `Directory.Packages.props` were brought up to date from `dotnet outdated`, in two passes. First the same-major patch/minor layer: Microsoft.Data.Sqlite 10.0.16, Dapper 2.1.100, Microsoft.IdentityModel.* 8.26.0, Microsoft.AspNetCore.Authentication.JwtBearer 10.0.16, FluentValidation 12.2.0, pdn-soundmodem 0.127.1 (M0LTE.OfdmFm stays 0.10.3), M0LTE.Rig/Hamlib/Flrig 0.3.0, M0LTE.Tait.Ccdi 0.4.0, M0LTE.Tait.Codeplug 0.16.0, Packet.Aprs 1.4.0 (source-compatible), and the test stack (Microsoft.NET.Test.Sdk 18.13.0, xunit.runner.visualstudio 4.0.2, FsCheck.Xunit 3.6.1, Testcontainers 4.17.0, AwesomeAssertions 9.6.0, Xunit.SkippableFact 1.5.85).
 
 Then the current .NET 11 servicing wave, all still targeting `net10.0` so the locked v1 runtime stays .NET 10 LTS: Microsoft.Extensions.Hosting.Abstractions and Logging.Abstractions 11.0.1 (the MCP SDK 2.5.0 floors both), ModelContextProtocol.Core/AspNetCore 2.5.0, Microsoft.Extensions.TimeProvider.Testing 11.1.0, Microsoft.Bcl.Cryptography 11.0.1, Microsoft.Data.Sqlite 11.0.1 (pulls SQLitePCLRaw 3.0.5) and System.IO.Ports 11.0.1. Added one transitive pin: `Microsoft.IdentityModel.Protocols.OpenIdConnect` 8.26.0, since JwtBearer 10.0.16 floors it at 8.19.2 while our direct Tokens/JsonWebTokens pins are 8.26.0 (Protocols and System.IdentityModel.Tokens.Jwt follow to 8.26.0). Removed the never-referenced pins for the not-yet-wired stack: Serilog/sinks, OpenTelemetry/exporter, Refit, CommandLineParser (Packet.Term moved out), coverlet.collector (no coverage collection) and Microsoft.SourceLink.GitHub (source-link works without it). `Microsoft.Bcl.Cryptography` stays as the deliberate transitive security pin from 2026-12-10. Remaining `dotnet outdated --transitive` entries are upstream-owned transitives (xunit.analyzers, FSharp.Core, dnlib, Docker.DotNet.Enhanced, SSH.NET, System.Reactive, System.IO.Hashing, and Mvc.Testing's Microsoft.Extensions.Hosting/DependencyModel) plus the phantom project-version entries `Packet.Core`/`Packet.Ax25*` that come from sibling packages pinning older NuGet releases; no direct pin is behind.
 
-M0LTE.Tait.Codeplug 0.16.0 removed the separate-TX flag: a split channel is now simply one whose TX frequency differs from its RX frequency. `TaitCodeplugReader` reads `GetTxFrequencyHz` directly, `TaitProgramPlan.ApplyTo` sets RX/TX without a flag, and the plan tests build a codeplug carrying the item index (0x01) and the blocks the profiles write (0x03, 0x0F, 0x15, 0x19, 0x37, 0x3B) at their real sizes. The `SystemctlUpdateLauncherTests` launcher now stubs the systemctl start behind an internal constructor seam rather than invoking real `systemctl start packetnet-update.service` (which raised a polkit prompt on a systemd host); a test asserts the arguments. No `Packet.Ax25` wire, config or TS-parity change.
+M0LTE.Tait.Codeplug 0.16.0 removed the old separate-TX API (that bit was actually the birdie-killer flag, not a split indicator): a split channel is now simply one whose TX frequency differs from its RX frequency. `TaitCodeplugReader` reads `GetTxFrequencyHz` directly, `TaitProgramPlan.ApplyTo` sets RX/TX without a flag, and the plan tests build a codeplug carrying the item index (0x01) and the blocks the profiles write (0x03, 0x0F, 0x15, 0x19, 0x37, 0x3B) at the record sizes the profiles expect. The `SystemctlUpdateLauncherTests` launcher now stubs the systemctl start behind an internal constructor seam rather than invoking real `systemctl start packetnet-update.service` (which raised a polkit prompt on a systemd host); a test asserts the arguments. No `Packet.Ax25` wire, config or TS-parity change. The profile expansion and detection follow-ups are recorded in the entry above.
 
 ### 2026-12-27 - packet.net takes pdn-soundmodem 0.126.0 and M0LTE.OfdmFm 0.10.3
 

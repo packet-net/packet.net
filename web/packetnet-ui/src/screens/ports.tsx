@@ -1623,26 +1623,29 @@ const POWER_OPTIONS: { id: TaitProgramPower; label: string }[] = [
   { id: "medium", label: "Medium" },
   { id: "high", label: "High" },
 ];
-// The hints say what each profile WRITES, including the two settings pdn-basic changes that can
-// break an existing setup (the command baud and the power-up state) and the auto-acknowledgement
-// the SDM switch drags in with it. An operator deciding between these needs the side effects, not
-// just the headline.
+// The hints say what each profile WRITES: the data fields that can break an existing setup (the
+// command baud and the power-up state), the auto-acknowledgement the SDM switch drags in, and the
+// audio/PTT/IO/key/timer wiring every profile rewrites. An operator deciding between these needs
+// the side effects, not just the headline.
 const PROFILE_OPTIONS: { id: TaitProgramProfile; label: string; hint: string }[] = [
   {
     id: "none",
     label: "Don't apply one",
-    hint: "Leave the radio's data and signalling settings exactly as they are.",
+    hint: "Leave the radio's data, signalling, audio, PTT, key and timer settings exactly as they are.",
   },
   {
     id: "pdn-basic",
     label: "pdn-basic",
-    hint: "Enables RSSI, PA temp, fwd/rev power, keying, carrier sense. Note: radio powers up in command " +
-      "mode and requires power cycle for future programming cycles.",
+    hint: "Enables RSSI, PA temp, fwd/rev power, keying, carrier sense; data port on Mic. Note: radio powers " +
+      "up in command mode and requires power cycle for future programming cycles. Also wires the modem " +
+      "to the aux connector (audio R2/T12, AUX_GPI1 as External PTT 1, data from Audio Tap In), sets F1 " +
+      "to Squelch Override and the Tx timer to 250 s; R2/T12 changes the audio levels.",
   },
   {
     id: "pdn-extra",
     label: "pdn-extra",
-    hint: "Everything in pdn-basic, plus enables the radio's own FFSK and SDM modems for experimental features.",
+    hint: "Everything in pdn-basic (including the same aux-connector wiring, F1 and Tx timer), plus enables " +
+      "the radio's own FFSK and SDM modems for experimental features.",
   },
 ];
 // The states a run is still working in - the panel shows progress rather than the form.
@@ -1914,8 +1917,10 @@ function RadioProgrammingSection({ portId }: { portId: string }) {
               </label>
             ))}
             <p className="text-[11px] text-muted-foreground">
-              Both profiles write only the radio's data and signalling block. Neither touches frequencies,
-              channels, power or the radio's audio wiring - the form above does that.
+              Both profiles rewrite the radio's data and signalling block and the profile wiring: audio taps
+              R2/T12, AUX_GPI1 as External PTT 1, data from Audio Tap In, F1 as Squelch Override and the Tx
+              timer at 250 s. R2/T12 changes the audio levels, so re-check them after programming. Neither
+              touches frequencies, channels or power - the form above does that.
             </p>
           </fieldset>
 
@@ -1924,9 +1929,10 @@ function RadioProgrammingSection({ portId }: { portId: string }) {
             <span>
               This <strong>stops the port</strong> for a few minutes and rewrites the radio's codeplug: channel 1
               becomes the channel above, any CTCSS/DCS on it is cleared{replaceChannels ? ", and the radio's other channels are deleted" : ""}.
-              You will be asked to <strong>power-cycle the radio</strong> to start; it restarts on the new settings by
-              itself when the write commits. The current codeplug is saved to a .m8p file on the node first, and the
-              port comes back either way.
+              A selected profile also rewires its audio, PTT, key and Tx-timer settings. You will be asked to
+              <strong>power-cycle the radio</strong> to start; it restarts on the new settings by itself when the
+              write commits. The current codeplug is saved to a .m8p file on the node first, and the port comes
+              back either way.
             </span>
           </div>
 

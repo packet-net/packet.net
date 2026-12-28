@@ -230,10 +230,14 @@ public static class TaitProgramCaveat
     public const string Text =
         "This TAKES THE PORT OFF THE AIR for the whole run (a few minutes) and REWRITES the radio's " +
         "codeplug: channel 1 is replaced by the channel given here, any CTCSS/DCS on it is cleared, " +
-        "and unless replaceChannelTable is false the radio's other channels are deleted. The radio " +
-        "must be POWER-CYCLED when the run asks for it; it restarts on the new codeplug by itself " +
-        "once the write commits. The pre-change codeplug is snapshotted to a .m8p file on the node " +
-        "first, and the port is brought back into service whether the run succeeds or fails.";
+        "and unless replaceChannelTable is false the radio's other channels are deleted. A " +
+        "pdn-basic or pdn-extra profile also rewires the auxiliary connector audio and PTT (R2/T12, " +
+        "AUX_GPI1 as External PTT 1, External PTT 1 transmitting Data from Audio Tap In), sets F1 " +
+        "to Squelch Override and the network Tx timer to 250 s; the R2/T12 taps change the receive " +
+        "level and may need the audio level reset. The radio must be POWER-CYCLED when the run " +
+        "asks for it; it restarts on the new codeplug by itself once the write commits. The " +
+        "pre-change codeplug is snapshotted to a .m8p file on the node first, and the port is " +
+        "brought back into service whether the run succeeds or fails.";
 
     /// <summary>The caveat on a read-only run: nothing is written, but the port still goes down and
     /// the radio still has to be power-cycled into programming mode.</summary>

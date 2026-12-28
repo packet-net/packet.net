@@ -75,7 +75,7 @@ Fields are bit-packed into record payloads. [`CodeplugFields`](https://github.co
 
 | field | offset (bits) | width | encoding |
 |-------|---------------|-------|----------|
-| separate TX frequency | 0 | 1 | flag: TX differs from RX |
+| birdie killer | 0 | 2 | CPS "Activate Birdie Killer" box: bit 0 reads on; the library writes 3 on / 0 off (no separate-TX flag exists: a split channel is simply TX != RX) |
 | TX frequency | 16 | 32 | unsigned Hz |
 | RX frequency | 48 | 32 | unsigned Hz |
 | bandwidth | 80 | 2 | 0 = 12.5 kHz, 1 = 20 kHz, 2 = 25 kHz |
