@@ -233,8 +233,8 @@ public static class TaitProgramCaveat
         "and unless replaceChannelTable is false the radio's other channels are deleted. A " +
         "pdn-basic or pdn-extra profile also rewires the auxiliary connector audio and PTT (R2/T12, " +
         "AUX_GPI1 as External PTT 1, External PTT 1 transmitting Data from Audio Tap In), sets F1 " +
-        "to Squelch Override and the network Tx timer to 250 s; the R2/T12 taps change the receive " +
-        "level and may need the audio level reset. The radio must be POWER-CYCLED when the run " +
+        "to Squelch Override and the network Tx timer to 250 s; the R2/T12 taps change both the " +
+        "receive and transmit audio levels, so re-check both after programming. The radio must be POWER-CYCLED when the run " +
         "asks for it; it restarts on the new codeplug by itself once the write commits. The " +
         "pre-change codeplug is snapshotted to a .m8p file on the node first, and the port is " +
         "brought back into service whether the run succeeds or fails.";

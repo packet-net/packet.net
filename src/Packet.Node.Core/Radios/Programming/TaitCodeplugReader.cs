@@ -84,24 +84,77 @@ internal static class TaitCodeplugReader
 
     /// <summary>
     /// Whether applying <paramref name="apply"/> leaves the data and signalling block (record 0x09)
-    /// unchanged. The comparison uses the copy's own concatenated section bytes, so a lossless-but-
-    /// not-identical .m8p round trip and a block split over several records do not read as a
-    /// difference. False (rather than a throw) if the copy cannot be made or applied - profile
-    /// detection is a nicety and must never fail a run.
+    /// unchanged. The profile is applied to a scratch image holding the codeplug's normalized data
+    /// block plus minimal valid copies of the side-effect blocks the library also writes, so a
+    /// missing or malformed wiring/PTT/key/timer block, or a data block split across several
+    /// records, cannot hide a matching profile. False (rather than a throw) if the block is too
+    /// short or cannot be applied - profile detection is a nicety and must never fail a run.
     /// </summary>
     private static bool Unchanged(CodeplugImage image, Action<CodeplugFields> apply)
     {
         try
         {
-            CodeplugImage copy = CodeplugImage.LoadM8p(image.ToM8p());
-            byte[] before = copy.SectionBytes(0x09);
-            apply(CodeplugFields.Open(copy));
-            return copy.SectionBytes(0x09).AsSpan().SequenceEqual(before);
+            byte[] data = image.SectionBytes(0x09);
+            byte[] expected = [.. data];
+            CodeplugImage scratch = ScratchFor(data, DatabaseVersion(image) ?? "0095");
+            apply(CodeplugFields.Open(scratch));
+            return scratch.SectionBytes(0x09).AsSpan().SequenceEqual(expected);
         }
         catch (Exception ex) when (ex is NotSupportedException or InvalidOperationException
-            or ArgumentException or FormatException)
+            or ArgumentException or FormatException or IndexOutOfRangeException)
         {
             return false;
         }
+    }
+
+    /// <summary>A profile can be applied to this minimal image without touching the operator's
+    /// real side-effect records; only its normalized data block is compared afterwards.</summary>
+    private static CodeplugImage ScratchFor(byte[] data, string databaseVersion) =>
+        new(
+            [new KeyValuePair<string, string>("DBVer", databaseVersion)],
+            [
+                // Item index entries for the two items the profiles resize: the audio block
+                // (0x3B, 95 bits x 4) and the programmed-key list (0x18, 22 bits x 0).
+                new CodeplugRecord(0x01, 0, Convert.FromHexString("181600000003003B5F0004000900")),
+                // Function-use table (0x03, 65 x 14 bits), key table (0x0F, 4 x 20 bits),
+                // network table (0x15, enough for the Tx timer bits), PTT table (0x19, 3 x 31
+                // bits) and a structurally valid 15-line digital I/O table (0x37).
+                new CodeplugRecord(0x03, 0, new byte[114]),
+                new CodeplugRecord(0x09, 0, data),
+                new CodeplugRecord(0x0F, 0, new byte[10]),
+                new CodeplugRecord(0x15, 0, new byte[8]),
+                new CodeplugRecord(0x19, 0, new byte[12]),
+                new CodeplugRecord(0x37, 0, MinimalDigitalIoTable()),
+            ]);
+
+    /// <summary>A structurally valid 15-line digital I/O table: every line has a one-character
+    /// label and an unassigned (all-zero) 62-bit configuration. Used only as scratch filler; the
+    /// profile writes a line's configuration over it and detection never inspects the result.</summary>
+    private static byte[] MinimalDigitalIoTable()
+    {
+        byte[] table = new byte[156]; // 15 entries x (6 + 8 + 7 + 62) bits = 1245 bits
+        int pos = 0;
+        for (int line = 0; line < 15; line++)
+        {
+            pos = PutBits(table, pos, 6, (long)line);
+            pos = PutBits(table, pos, 8, 1);
+            pos = PutBits(table, pos, 7, 'P');
+            pos += 62;
+        }
+
+        return table;
+    }
+
+    private static int PutBits(byte[] buffer, int bitOffset, int width, long value)
+    {
+        for (int bit = 0; bit < width; bit++)
+        {
+            if (((value >> bit) & 1) != 0)
+            {
+                buffer[(bitOffset + bit) >> 3] |= (byte)(1 << ((bitOffset + bit) & 7));
+            }
+        }
+
+        return bitOffset + width;
     }
 }

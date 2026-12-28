@@ -261,7 +261,9 @@ public sealed class TaitProgramPlanTests
         Plan(TwoMetres, profile: "pdn-basic").ApplyTo(basic);
         TaitCodeplugReader.Describe(basic.Image).Profile.Should().Be("pdn-basic");
 
-        // Customised wiring outside the data block (an older data-only codeplug looks like this).
+        // Customised wiring and other profile side effects outside the data block.
+        basic.SetRxTapOutNode(1);
+        basic.SetDigitalIoRole(DigitalIoLine.AuxGpi1, DigitalIoRole.Unassigned);
         basic.SetPttTransmission(PttSource.ExternalPtt1, PttTransmission.Voice);
         basic.SetFunctionKeyRole(FunctionKey.F1, FunctionKeyRole.Unassigned);
         basic.TxTimerSeconds = 60;
@@ -270,6 +272,65 @@ public sealed class TaitProgramPlanTests
         var extra = Codeplug();
         Plan(TwoMetres, profile: "pdn-extra").ApplyTo(extra);
         TaitCodeplugReader.Describe(extra.Image).Profile.Should().Be("pdn-extra");
+        extra.SetRxTapOutNode(1);
+        extra.SetDigitalIoRole(DigitalIoLine.AuxGpi1, DigitalIoRole.Unassigned);
+        extra.SetPttTransmission(PttSource.ExternalPtt1, PttTransmission.Voice);
+        extra.SetFunctionKeyRole(FunctionKey.F1, FunctionKeyRole.Unassigned);
+        extra.TxTimerSeconds = 60;
+        TaitCodeplugReader.Describe(extra.Image).Profile.Should().Be("pdn-extra");
+    }
+
+    [Fact]
+    public void Profile_detection_survives_a_data_only_codeplug_and_split_data_record()
+    {
+        var full = Codeplug();
+        Plan(TwoMetres, profile: "pdn-basic").ApplyTo(full);
+        byte[] data = full.Image.SectionBytes(0x09);
+
+        // Data block only: no side-effect blocks or item-index entries at all.
+        var dataOnly = new CodeplugImage(
+            [new KeyValuePair<string, string>("DBVer", "0095")],
+            [
+                new CodeplugRecord(0x01, 0, Convert.FromHexString("05B50001000800070F0001000200")),
+                new CodeplugRecord(0x05, 0, new byte[23]),
+                new CodeplugRecord(0x07, 0, new byte[2]),
+                new CodeplugRecord(0x09, 0, data),
+            ]);
+        TaitCodeplugReader.Describe(dataOnly).Profile.Should().Be("pdn-basic");
+
+        // The same block split into the 32 + 5 records a real .m8p carries.
+        var split = new CodeplugImage(
+            [new KeyValuePair<string, string>("DBVer", "0095")],
+            [
+                new CodeplugRecord(0x01, 0, Convert.FromHexString("05B50001000800070F0001000200")),
+                new CodeplugRecord(0x05, 0, new byte[23]),
+                new CodeplugRecord(0x07, 0, new byte[2]),
+                new CodeplugRecord(0x09, 0, data[..32]),
+                new CodeplugRecord(0x09, 1, data[32..]),
+            ]);
+        TaitRadioSettings settings = TaitCodeplugReader.Describe(split);
+        settings.Profile.Should().Be("pdn-basic");
+        settings.ChannelCount.Should().Be(1);
+        settings.DatabaseVersion.Should().Be("0095");
+    }
+
+    [Fact]
+    public void A_short_data_record_does_not_hide_the_other_readable_fields()
+    {
+        var shortData = new CodeplugImage(
+            [new KeyValuePair<string, string>("DBVer", "0095")],
+            [
+                new CodeplugRecord(0x01, 0, Convert.FromHexString("05B50001000800070F0001000200")),
+                new CodeplugRecord(0x05, 0, new byte[23]),
+                new CodeplugRecord(0x07, 0, new byte[2]),
+                new CodeplugRecord(0x09, 0, new byte[20]),
+            ]);
+
+        TaitRadioSettings settings = TaitCodeplugReader.Describe(shortData);
+
+        settings.Profile.Should().Be("none");
+        settings.ChannelCount.Should().Be(1);
+        settings.DatabaseVersion.Should().Be("0095");
     }
 
     private static TaitProgramPlan Plan(long rx, long? tx = null, string profile = "none")

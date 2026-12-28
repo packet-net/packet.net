@@ -1639,7 +1639,7 @@ const PROFILE_OPTIONS: { id: TaitProgramProfile; label: string; hint: string }[]
     hint: "Enables RSSI, PA temp, fwd/rev power, keying, carrier sense; data port on Mic. Note: radio powers " +
       "up in command mode and requires power cycle for future programming cycles. Also wires the modem " +
       "to the aux connector (audio R2/T12, AUX_GPI1 as External PTT 1, data from Audio Tap In), sets F1 " +
-      "to Squelch Override and the Tx timer to 250 s; R2/T12 changes the audio levels.",
+      "to Squelch Override and the Tx timer to 250 s; R2/T12 changes both receive and transmit levels.",
   },
   {
     id: "pdn-extra",
@@ -1919,8 +1919,8 @@ function RadioProgrammingSection({ portId }: { portId: string }) {
             <p className="text-[11px] text-muted-foreground">
               Both profiles rewrite the radio's data and signalling block and the profile wiring: audio taps
               R2/T12, AUX_GPI1 as External PTT 1, data from Audio Tap In, F1 as Squelch Override and the Tx
-              timer at 250 s. R2/T12 changes the audio levels, so re-check them after programming. Neither
-              touches frequencies, channels or power - the form above does that.
+              timer at 250 s. R2/T12 changes both receive and transmit levels, so re-check them after
+              programming. Neither touches frequencies, channels or power - the form above does that.
             </p>
           </fieldset>
 

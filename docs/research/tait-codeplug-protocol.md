@@ -75,7 +75,7 @@ Fields are bit-packed into record payloads. [`CodeplugFields`](https://github.co
 
 | field | offset (bits) | width | encoding |
 |-------|---------------|-------|----------|
-| birdie killer | 0 | 2 | CPS "Activate Birdie Killer" box: bit 0 reads on; the library writes 3 on / 0 off (no separate-TX flag exists: a split channel is simply TX != RX) |
+| birdie killer | 0 | 2 | CPS "Activate Birdie Killer" box: true whenever bit 0 is set (CPS saves 3 on / 0 off; radios often carry 1); the library writes 3 on / 0 off (no separate-TX flag exists: a split channel is simply TX != RX) |
 | TX frequency | 16 | 32 | unsigned Hz |
 | RX frequency | 48 | 32 | unsigned Hz |
 | bandwidth | 80 | 2 | 0 = 12.5 kHz, 1 = 20 kHz, 2 = 25 kHz |
@@ -233,12 +233,12 @@ Verified end to end by loading a tool-written codeplug, every item-9 field set t
 | field | encoding |
 |-------|----------|
 | RX tap-out node | byte 3 low nibble (R1=1, R2=2, R4=4, R5=5, R7=7, R10=10) |
-| EPTT1 tap-in node | byte 11 = 0x20 \| (node << 1) (T3=3, T5=5, T8=8, T13=13) |
+| EPTT1 tap-in node | byte 11 = 0x20 \| (node << 1) (T3=3, T5=5, T8=8, T12=12, T13=13) |
 | RX tap-out unmute | byte 4 bits[3:1] |
 | RX tap-out inverted | byte 4 bit 0x40 |
 | EPTT1 tap-in inverted | byte 14 bit 0x08 |
 
-The full audio I/O block (record 0x3B, item 59) is a multi-row table with a trimmed on-disk encoding (the stored record is smaller than the schema's per-entry size), and the row Type/Unmute enums are not in the recovered schema, so the individual fields beyond those above are not all mapped. What is provided is the audio routing the amateur-packet community has settled on, as a validated preset: `set <file.m8p> audio packet-defaults` writes the known-good audio-IO record (Rx tap-out R1 type D-Split unmute Except-on-PTT; EPTT1 tap-in T13; Mic PTT and EPTT2 default; inversion off) and its item count. This is a community convention, not a CPS feature (the CPS has no notion of packet radio); the bytes were validated to reproduce a CPS save of that manual configuration. The audio-IO block is self-contained, so this applies cleanly on top of any codeplug.
+The full audio I/O block (record 0x3B, item 59) is a multi-row table with a trimmed on-disk encoding (the stored record is smaller than the schema's per-entry size), and the row Type/Unmute enums are not in the recovered schema, so the individual fields beyond those above are not all mapped. What is provided is the audio routing the amateur-packet community has settled on, as a validated preset: `set <file.m8p> audio packet-defaults` writes the known-good audio-IO record (Rx tap-out R2 type D-Split unmute Except-on-PTT; EPTT1 tap-in T12; Mic PTT and EPTT2 default; inversion off) and its item count. This is a community convention, not a CPS feature (the CPS has no notion of packet radio); the bytes were validated to reproduce a CPS save of that manual configuration. The audio-IO block is self-contained, so this applies cleanly on top of any codeplug. R2/T12 changes both the receive and transmit audio levels compared with the older R1/T13 preset, so re-check them after programming.
 
 **Subaudible tones** are two-level: a channel's subaudible index is a slot in a small per-codeplug table (populated in insertion order), not a fixed tone number. The tones themselves are stored in their own records: **CTCSS in record type 0x32** as 12-bit entries holding the frequency in tenths of a Hz (e.g. `670` = 67.0 Hz), and **DCS in record type 0x3D** as 9-bit entries holding the code as its octal value (e.g. `15` = octal 017). So channel N's tone is `CtcssTable[index]` or `DcsTable[index]`; `CodeplugFields` resolves it (`get ch0.rxtone` -> `CTCSS 67.0` / `DCS 017` / `None`).
 
