@@ -13,20 +13,20 @@ Packet.NET is built on top of [ax25sdl](https://github.com/packet-net/ax25sdl) -
 
 Most visitors will probably just be interested in running a packet radio node of their own.
 
-pdn is distributed two ways, both from [Releases](https://github.com/packet-net/packet.net/releases): a **`.deb`** for Debian, Ubuntu and Raspberry Pi OS, and a **`.tar.gz`** archive of the same node for anything else. On a Debian-ish box (a Raspberry Pi is ideal), grab the `.deb` for your architecture and:
+pdn is packaged in the [packet-net apt repository](https://packet-net.github.io/apt) for Debian, Ubuntu and Raspberry Pi OS. On a Debian-ish box (a Raspberry Pi is ideal), add the repository and install it:
 
 ```sh
-cd /tmp && curl -fsSLO "https://github.com/packet-net/packet.net/releases/latest/download/packetnet_$(dpkg --print-architecture).deb"
-sudo apt install "/tmp/packetnet_$(dpkg --print-architecture).deb"
+curl -fsSL https://packet-net.github.io/apt/pubkey.asc | sudo gpg --dearmor -o /usr/share/keyrings/packet-net.gpg
+echo "deb [signed-by=/usr/share/keyrings/packet-net.gpg] https://packet-net.github.io/apt ./" | sudo tee /etc/apt/sources.list.d/packet-net.list
+sudo apt update
+sudo apt install packetnet
 ```
 
-That URL always resolves to the current release: the `.deb` filenames carry no version, so there is nothing to look up first and nothing to edit next time. The version is inside the package - `dpkg -I packetnet_arm64.deb`.
-
-(Downloading to `/tmp` rather than your home directory keeps apt from printing a *"Download is performed unsandboxed as root"* notice: apt fetches even a local file as the `_apt` user, which cannot read a `0750` home directory.)
+The same repository carries the other packet-net tools. `sudo apt update && sudo apt upgrade` keeps your node current. Every [Release](https://github.com/packet-net/packet.net/releases) also carries a `.tar.gz` archive of the same node for Linux boxes that are not Debian-ish.
 
 The install finishes by printing your node's control panel address - `http://your-node:8080`, reachable from any machine on your network. Open it in a browser, and a three-step wizard asks for your callsign, an admin login, and your first port.
 
-**[Getting started](operating/00-install.md)** has both routes in full, along with what to do next and what to do if you run into problems.
+**[Getting started](operating/00-install.md)** has the full steps, along with what to do next and what to do if you run into problems.
 
 ## Build software on it
 
@@ -67,7 +67,7 @@ dotnet test --filter "Category!=HardwareLoop&Category!=Interop"
 
 Requires the .NET 10 SDK (see `global.json`). The full interop matrix - LinBPQ, XRouter, rax25 and a net-sim in docker, plus the TypeScript library's suite run against the same stack - lives in [`.github/workflows/interop.yml`](.github/workflows/interop.yml).
 
-There is also a container image of the node, `ghcr.io/packet-net/packet.net` ([`docker/node/README.md`](docker/node/README.md)). Treat it as a **development tool** - a disposable node for testing against, and what the interop stack builds on. It is not a supported way to run a station: use the `.deb`.
+There is also a container image of the node, `ghcr.io/packet-net/packet.net` ([`docker/node/README.md`](docker/node/README.md)). Treat it as a **development tool** - a disposable node for testing against, and what the interop stack builds on. It is not a supported way to run a station: install the package from the [packet-net apt repository](https://packet-net.github.io/apt).
 
 ## Licence
 
