@@ -1455,6 +1455,19 @@ Most recent first. Format:
 What changed, why, where to look for details.
 ```
 
+### 2026-12-29 - RELEASE: the dependency wave and release cascade, closed
+
+The 2026-12-28 package wave was released through every consumer and the chain closed:
+
+- **packet.net**: `lib-v0.59.0` (all 15 NuGet packages) and `node-v0.81.0` from #1122, then `node-v0.82.0` (Tait profile follow-up #1123) and `node-v0.83.0` (NET/ROM forwarding deadlock fix #1124 and pdn-soundmodem 0.128.0 + Packet.Aprs 1.4.1 #1125). `node-v0.83.0` is latest with 7 assets, Docker `:0.83.0`/`:latest` published, and apt `packetnet` 0.83.0.
+- **pdn-soundmodem**: `v0.128.0` (#1133 bumped Packet.* to 0.59.0 and fixed RtlTcp; #1134 keeps the OFDM-FM tool's LostBurstRecovery the only handler of BurstNotDecoded under Packet.Ax25 0.59). Ten release assets, three NuGet packages indexed, npm `@packet-net/soundmodem` 0.128.0 published, apt `pdn-soundmodem`/`pdn-ofdm` 0.128.0.
+- **pdn-qso** `v0.10.0`: 81ff0e6 takes pdn-soundemod 0.128.0, Packet.Ax25.Radio.Tait 0.59.0 and System.IO.Ports 11.0.1; 68b4763 adds the checksum-pinned `gh` download fallback after the first tag run failed preflight on the self-hosted runner. The dispatched release built from 68b4763, published four assets (three `.deb`s + SHA256SUMS) and apt `pdn-qso` 0.10.0.
+- **pdn-win** `0.4.1`: 87eb298 takes pdn-soundemod/-windows/-linux 0.128.0 and Packet.Core/Packet.Ax25 0.59.0 and adds the `## 0.4.1` changelog section. Seven release assets and apt `pdn-lin` 0.4.1.
+- **pdn-mailcast** `v0.44.0`: 54b6a82 takes pdn-soundemod and pdn-soundemod-windows 0.128.0 after #292 removed the package-upgrades gate. Ten release assets, NuGet `M0LTE.RaptorQ`/`Packet.Mailcast` 0.44.0 pushed, apt packages 0.44.0. Main CI's Docker test had one pre-existing LinBPQ telnet-read flake on 54b6a82 and passed on rerun.
+- **Downstreams already cut by their automatic workflows**: pdn-ax25-tools `v0.23.0` (21 assets, Packet.* 0.59.0 and Packet.Aprs 1.4.1, apt 0.23.0), packet-term-tui `v0.3.20` (Packet.* 0.59.0, apt `packet-term` 0.3.20), aprs-cs `v1.4.1` (`Packet.Aprs` 1.4.1 on nuget.org), pdn-bbs `v0.4.0` (apt `pdn-bbs` 0.4.0; `gh` fallback #104).
+- **pdn-web**: #31 moves the soundmodem-web probe dependency to `@packet-net/soundmodem` 0.128.0 (the page itself floats the newest 0.x); the probe passes and the Pages deployment is green.
+- **Sweep**: pdn-ofdm-fm is archived and private, never published, and its pdn-soundmodem pin is deliberately frozen; left untouched. No ax25-ts change this cycle, so no TS leg. Issue #1118 (`Packet.Node.Tests` hang) is closed by #1124 after main CI on 7d985603 passed.
+
 ### 2026-12-28 - packet.net takes pdn-soundmodem 0.128.0 and Packet.Aprs 1.4.1
 
 The pdn-soundmodem pin moves 0.127.1 -> 0.128.0 and the Packet.Aprs pin 1.4.0 -> 1.4.1, so the node, its `.deb`s and the Docker image ship on the current sibling releases. pdn-soundmodem 0.128.0 is built on Packet.* 0.59.0, carries the RtlTcp connect-failure fix and the OFDM-FM tool lost-burst fix, and keeps `M0LTE.OfdmFm` at 0.10.3. Packet.Aprs 1.4.1 is the aprs-cs release on Packet.Core/Packet.Ax25 0.59.0. No source, config, wire or TS-parity change.
