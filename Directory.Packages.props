@@ -52,11 +52,11 @@
     <!-- Modem host interface (packet-net/modem-host), used by Packet.Ax25.ModemHost and Packet.Ax25.OfdmFm. -->
     <PackageVersion Include="Packet.ModemHost" Version="0.1.2" />
     <!-- OFDM-FM library (M0LTE/M0LTE.OfdmFm), used by Packet.Ax25.OfdmFm for the Hosting.LinkTuner;
-         one version for every project, matching what pdn-soundmodem 0.127.1 brings in. -->
+         one version for every project, matching what pdn-soundmodem 0.128.0 brings in. -->
     <PackageVersion Include="M0LTE.OfdmFm" Version="0.10.3" />
     <!-- Soundmodem (GPL-3.0-or-later sibling repo packet-net/pdn-soundmodem; AGPL node
          combines with it under GPLv3 §13 / AGPLv3 §13) -->
-    <PackageVersion Include="pdn-soundmodem" Version="0.127.1" />
+    <PackageVersion Include="pdn-soundmodem" Version="0.128.0" />
     <!-- POCSAG paging codec (arrives transitively via pdn-soundmodem; referenced explicitly for
          the PagingHostedService's PocsagPolarity). -->
     <PackageVersion Include="M0LTE.Pocsag" Version="0.1.0" />
@@ -115,7 +115,7 @@
          quirk has been faking since #242, and that quirk is retired in the same
          change. The Ax25Guard closed set gains `vr_lt_ns_lt_vr_plus_k`, which is why
          the bump is a minor: an unbound atom is a CS8509 build failure here. -->
-    <PackageVersion Include="Packet.Aprs" Version="1.4.0" />
+    <PackageVersion Include="Packet.Aprs" Version="1.4.1" />
     <PackageVersion Include="Packet.Ax25.Sdl" Version="0.14.0" />
 
     <!-- MCP — the official C# SDK (Anthropic + .NET). Packet.Mcp (the
