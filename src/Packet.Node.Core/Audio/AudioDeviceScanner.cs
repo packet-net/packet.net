@@ -196,7 +196,19 @@ public sealed class AudioDeviceScanner : IAudioDeviceScanner
     }
 
     private static IReadOnlyList<RadioInterface> DiscoverInterfaces() =>
-        OperatingSystem.IsLinux() ? RadioInterfaces.Discover() : [];
+        OperatingSystem.IsLinux() ? WithDeviceNodes(RadioInterfaces.Discover(), File.Exists) : [];
+
+    /// <summary>
+    /// Only what has device nodes to open. In a container sysfs shows the host's cards and hidraw
+    /// devices whether or not their nodes were passed in.
+    /// </summary>
+    internal static IReadOnlyList<RadioInterface> WithDeviceNodes(
+        IReadOnlyList<RadioInterface> interfaces, Func<string, bool> exists) =>
+        [.. interfaces
+            .Where(i => i.Card is { } card
+                && (card.CaptureNode is not { } capture || exists(capture))
+                && (card.PlaybackNode is not { } playback || exists(playback)))
+            .Select(i => i.Hidraw is { } hidraw && !exists(hidraw) ? i with { Hidraw = null } : i)];
 
     // A node that has gone is not a permission problem; the next listing leaves it out.
     private static bool CanOpen(RadioInterface device, PttMethod ptt) =>

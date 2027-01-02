@@ -113,6 +113,18 @@ public sealed class AudioDeviceScannerTests
             .AudioDevices.Should().ContainSingle();
 
     [Fact]
+    public void Hardware_whose_device_nodes_are_absent_is_left_out()
+    {
+        // A container sees the host's sysfs, but only the nodes it was given.
+        AudioDeviceScanner.WithDeviceNodes([Cm108, Codec], _ => false).Should().BeEmpty();
+
+        var cardOnly = AudioDeviceScanner.WithDeviceNodes([Cm108, Codec], n => n.StartsWith("/dev/snd/pcmC1", StringComparison.Ordinal));
+        cardOnly.Should().ContainSingle().Which.Should().Be(Cm108 with { Hidraw = null });
+
+        AudioDeviceScanner.WithDeviceNodes([Cm108, Codec], _ => true).Should().Equal(Cm108, Codec);
+    }
+
+    [Fact]
     public void This_machines_own_devices_can_be_listed() =>
         new AudioDeviceScanner().Scan(Config()).AudioDevices.Should().OnlyContain(d => d.Device.StartsWith("plughw:CARD="));
 

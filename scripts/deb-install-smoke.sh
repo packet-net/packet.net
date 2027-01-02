@@ -73,10 +73,11 @@ id packetnet >/dev/null 2>&1                        || fail "postinst did not cr
 id -nG packetnet | grep -qw dialout                 || fail "postinst did not add packetnet to the dialout group (a USB TNC would never open)"
 # The same for sound-card ports: the audio group opens the card, the udev rule gives that group
 # a CM108-type interface PTT, and libasound is loaded at run time so nothing else would notice
-# it missing from Depends.
+# it missing. It is a Recommends: the GitHub self-update installs with dpkg -i, which a new
+# hard dependency would fail on a node that lacks it.
 id -nG packetnet | grep -qw audio                   || fail "postinst did not add packetnet to the audio group (a sound card would never open)"
 grep -q 0d8c /usr/lib/udev/rules.d/70-packetnet.rules || fail "CM108 PTT udev rule missing"
-ldconfig -p | grep -q "libasound\.so\.2"            || fail "libasound.so.2 absent: the declared Depends do not cover sound-card ports"
+ldconfig -p | grep -q "libasound\.so\.2"            || fail "libasound.so.2 absent: the declared Recommends do not cover sound-card ports"
 # The declared Depends must cover what the shipped maintainer/helper scripts actually run.
 # curl is the one with teeth: packetnet-github-update downloads the release .deb and the
 # release SHA256SUMS with it, so a node whose Depends omits it cannot self-update at all
