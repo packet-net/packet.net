@@ -17,6 +17,7 @@ import { MemoryRouter } from "react-router-dom";
 import { AuthProvider } from "@/app/auth";
 import { Ports } from "@/screens/ports";
 import { api } from "@/lib/api";
+import { unfold } from "./helpers/editor";
 import type { RigScan, RigModelCatalogue, ReconcileResult } from "@/lib/types";
 
 function seedScope(scope: "read" | "operate" | "admin") {
@@ -85,6 +86,7 @@ async function openEditor(portId: string, scope: "read" | "operate" | "admin" = 
   expect(card).not.toBeNull();
   fireEvent.click(within(card!).getByRole("button", { name: "Edit" }));
   await waitFor(() => expect(screen.getByText(`Edit port — ${portId}`)).toBeInTheDocument());
+  unfold("advanced");
   return screen.getByTestId("rig-control");
 }
 

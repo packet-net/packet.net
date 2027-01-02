@@ -137,6 +137,8 @@ const CASES: Case[] = [
   { key: "getRadios", call: (a) => a.getRadios(), method: "GET", url: "/api/v1/radios" },
   { key: "getRigs", call: (a) => a.getRigs(), method: "GET", url: "/api/v1/rigs" },
   { key: "scanRigs", call: (a) => a.scanRigs(), method: "GET", url: "/api/v1/rigs/scan" },
+  { key: "audioDevices", call: (a) => a.audioDevices(), method: "GET", url: "/api/v1/audio/devices" },
+  { key: "audioDevices", label: "editing a port", call: (a) => a.audioDevices("vhf 1"), method: "GET", url: "/api/v1/audio/devices?port=vhf%201" },
   { key: "getRigModels", call: (a) => a.getRigModels(), method: "GET", url: "/api/v1/rigs/models" },
   { key: "getNinoModes", call: (a) => a.getNinoModes(), method: "GET", url: "/api/v1/modems/nino-tnc/modes" },
   { key: "getHeadEnds", call: (a) => a.getHeadEnds(), method: "GET", url: "/api/v1/radios/headends" },

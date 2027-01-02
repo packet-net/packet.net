@@ -1,0 +1,34 @@
+{
+  "audioDevices": [
+    {
+      "device": "plughw:CARD=Device,DEV=0",
+      "name": "C-Media USB PnP Sound Device",
+      "suggestedPtt": "cm108:/dev/hidraw0",
+      "claimedBy": null,
+      "accessible": true
+    },
+    {
+      "device": "plughw:CARD=CODEC,DEV=0",
+      "name": "USB Audio CODEC",
+      "suggestedPtt": null,
+      "claimedBy": "port \u0027hf\u0027",
+      "accessible": false
+    }
+  ],
+  "pttDevices": [
+    {
+      "spec": "cm108:/dev/hidraw0",
+      "name": "C-Media USB PnP Sound Device, GPIO 3 (/dev/hidraw0)",
+      "method": "cm108",
+      "claimedBy": null,
+      "accessible": true
+    },
+    {
+      "spec": "serial:/dev/ttyUSB0:rts",
+      "name": "RTS on /dev/ttyUSB0",
+      "method": "serial",
+      "claimedBy": "port \u0027hf\u0027 rig",
+      "accessible": true
+    }
+  ]
+}

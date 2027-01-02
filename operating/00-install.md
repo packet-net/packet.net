@@ -157,9 +157,20 @@ Ports reconcile live: adding, editing, or removing one brings that port up or do
 
 Nothing to do: the package puts the `packetnet` user in the `dialout` group, which owns `/dev/ttyACM*` and `/dev/ttyUSB*`, so a USB TNC opens out of the box. (Older installs, before 0.43.0, needed `sudo usermod -aG dialout packetnet` by hand; upgrading runs it for you.)
 
-If a device still will not open, check that it really is `dialout`-owned (`ls -l /dev/ttyACM0`) and that the service picked the membership up (`sudo systemctl restart packetnet`). Ports over TCP, UDP, or a sound card need none of this.
+If a device still will not open, check that it really is `dialout`-owned (`ls -l /dev/ttyACM0`) and that the service picked the membership up (`sudo systemctl restart packetnet`). Ports over TCP or UDP need none of this.
 
 Bind serial devices by a stable path (`/dev/serial/by-id/...`) rather than `/dev/ttyUSB0`, which moves around between reboots - [chapter 1](01-attach-a-radio.md#why-bind-by-serial-not-device-path) explains why in more detail.
+
+### If your modem is a sound card
+
+Nothing to do for the card, or for PTT on a C-Media CM108-type interface or an AIOC: the package puts `packetnet` in the `audio` group and installs a udev rule that gives that group the interface's PTT. An interface from another vendor needs a rule of its own. Find its IDs with `lsusb`, put them in place of `1234` and `5678`, and restart the node:
+
+```sh
+echo 'SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1234", ATTRS{idProduct}=="5678", GROUP="audio", MODE="0660"' | sudo tee /etc/udev/rules.d/99-packetnet-ptt.rules
+sudo udevadm control --reload-rules
+sudo udevadm trigger --subsystem-match=hidraw --action=change
+sudo systemctl restart packetnet
+```
 
 ## Prove it works
 

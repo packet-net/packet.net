@@ -1,3 +1,4 @@
+using Packet.Node.Core.Audio;
 using System.Net;
 using System.Text.Json;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -162,6 +163,29 @@ public sealed class RigsApiTests : IDisposable
         var claimed = devices[1];
         claimed.GetProperty("claimedBy").GetString().Should().Be("port 'hf' rig");
         claimed.GetProperty("suggestion").ValueKind.Should().Be(JsonValueKind.Null);
+    }
+
+    private sealed class PortListingScanner : IAudioDeviceScanner
+    {
+        public AudioDeviceScan Scan(NodeConfig current) =>
+            new([.. current.Ports.Select(p => new AudioScanDevice(p.Id, p.Id, null, null, true))], []);
+    }
+
+    [Fact]
+    public async Task Audio_devices_leaves_out_the_port_being_edited()
+    {
+        await using var factory = new NodeAppFactory().WithWebHostBuilder(b =>
+            b.ConfigureTestServices(services => services.AddSingleton<IAudioDeviceScanner>(new PortListingScanner())));
+        using var client = factory.CreateClient();
+
+        async Task<string?[]> Seen(string url)
+        {
+            using var doc = JsonDocument.Parse(await client.GetStringAsync(url));
+            return [.. doc.RootElement.GetProperty("audioDevices").EnumerateArray().Select(d => d.GetProperty("device").GetString())];
+        }
+
+        (await Seen("/api/v1/audio/devices")).Should().BeEquivalentTo("hf", "bare");
+        (await Seen("/api/v1/audio/devices?port=hf")).Should().BeEquivalentTo("bare");
     }
 
     [Fact]

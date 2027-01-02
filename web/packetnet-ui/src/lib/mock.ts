@@ -19,7 +19,7 @@ import type {
   DoctorReport, DoctorProbe,
   TuningStartRequest, TuningSessionInfo, TuningEvent, TuningAdvice,
   TaitProgramRequest, TaitProgramInfo, TaitProgramEvent, TaitProgramState, TaitTestTxResult,
-  RigStatus, RigScan, RigModelCatalogue, SoundModemQualitySnapshot,
+  RigStatus, AudioDeviceScan, RigScan, RigModelCatalogue, SoundModemQualitySnapshot,
   NinoModeCatalogue,
 } from "./types";
 import { FRAME_TYPES, PIDS, NINO_MODES } from "./catalogue";
@@ -317,6 +317,20 @@ export const RIGS: RigStatus[] = [
     transmitting: null, meters: null, sampledAt: null,
   },
 ];
+
+// Sound cards and PTT lines (GET /api/v1/audio/devices): a CM108 interface with its own PTT, a card
+// another port uses, and a serial cable.
+export const AUDIO_DEVICES: AudioDeviceScan = {
+  audioDevices: [
+    { device: "plughw:CARD=Device,DEV=0", name: "C-Media USB PnP Sound Device", suggestedPtt: "cm108:/dev/hidraw0", claimedBy: null, accessible: true },
+    { device: "plughw:CARD=CODEC,DEV=0", name: "Burr-Brown USB Audio CODEC", suggestedPtt: null, claimedBy: "port 'hf-sound'", accessible: true },
+  ],
+  pttDevices: [
+    { spec: "cm108:/dev/hidraw0", name: "C-Media USB PnP Sound Device, GPIO 3 (/dev/hidraw0)", method: "cm108", claimedBy: null, accessible: true },
+    { spec: "serial:/dev/ttyUSB4:rts", name: "RTS on /dev/ttyUSB4", method: "serial", claimedBy: null, accessible: true },
+    { spec: "serial:/dev/ttyUSB4:dtr", name: "DTR on /dev/ttyUSB4", method: "serial", claimedBy: null, accessible: true },
+  ],
+};
 
 // Rig discovery scan (GET /api/v1/rigs/scan) — what "Scan for rigs" surfaces in the PortEditor's
 // rig (CAT) section. Three rows covering every state the picker must render:

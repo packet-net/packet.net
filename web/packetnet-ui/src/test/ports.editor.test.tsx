@@ -17,6 +17,7 @@ import { AuthProvider } from "@/app/auth";
 import { Ports, previewDisruption } from "@/screens/ports";
 import { api, ConfigRejected } from "@/lib/api";
 import { NODE_CONFIG } from "@/lib/mock";
+import { unfold } from "./helpers/editor";
 import type { NodeConfig, PortConfig, ReconcileResult } from "@/lib/types";
 
 function seedScope(scope: "read" | "operate" | "admin" = "operate") {
@@ -171,7 +172,8 @@ describe("PortEditor - what the save actually sends", () => {
     await mountPorts();
     await openEditor("vhf-9");
 
-    // The port is tuned, so the advanced section is open: 40 units renders as 400 ms.
+    unfold("advanced");
+    // The port is tuned, so the advanced parameters are open: 40 units renders as 400 ms.
     const field = screen.getByDisplayValue("400") as HTMLInputElement;
     // Type it the way an operator does - each keystroke appends to what the box currently shows,
     // which is what the round-trip-every-keystroke conversion used to corrupt.
@@ -256,6 +258,7 @@ describe("PortEditor - what the confirmation promises", () => {
     await mountPorts();
     await openEditor("vhf-9");
 
+    unfold("advanced");
     // Attach a radio (the Radio control section's switch) and bind it.
     const radio = screen.getByText("Radio control").closest("div")!.parentElement!;
     fireEvent.click(within(radio).getByRole("switch"));

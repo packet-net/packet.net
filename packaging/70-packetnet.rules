@@ -1,0 +1,7 @@
+# packetnet: let the audio group, which the package puts the service user in, key a radio through a
+# USB radio interface's HID GPIO: the C-Media CM108 family and the AIOC. /dev/hidraw* is root's alone
+# otherwise. The same rules as pdn-soundmodem's, so the two packages agree when both are installed.
+# An interface from another vendor needs a rule like these with its own IDs; operating/00-install.md
+# says how.
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="0d8c", GROUP="audio", MODE="0660"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1209", ATTRS{idProduct}=="7388", GROUP="audio", MODE="0660"

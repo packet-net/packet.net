@@ -9,6 +9,7 @@ import { render, screen, waitFor, fireEvent, within, act, type RenderResult } fr
 import { MemoryRouter } from "react-router-dom";
 import { AuthProvider } from "@/app/auth";
 import { api } from "@/lib/api";
+import { unfold } from "./helpers/editor";
 import type { ReactElement } from "react";
 
 import { Dashboard } from "@/screens/dashboard";
@@ -231,6 +232,7 @@ describe("screens render without crashing", () => {
     fireEvent.click(within(card!).getByRole("button", { name: "Edit" }));
 
     await waitFor(() => expect(screen.getByText(/Edit port .* hf-300/i)).toBeInTheDocument());
+    unfold("advanced");
     expect(screen.getByText(/Link setup/i)).toBeInTheDocument();
 
     // The Field label is not htmlFor-wired to its control, so walk from the label text to the
@@ -273,6 +275,7 @@ describe("screens render without crashing", () => {
     // The broadcast flag is a Switch per row — the fixture has one broadcast peer.
     expect(screen.getAllByRole("switch").length).toBeGreaterThanOrEqual(2);
     // The new per-port NET/ROM fields both render.
+    unfold("netrom");
     expect(screen.getByText(/NET\/ROM min quality/i)).toBeInTheDocument();
     expect(screen.getByText(/NODES PACLEN/i)).toBeInTheDocument();
     // #929: the per-port Send NODES checkbox, ticked for this port in the fixture.
@@ -282,22 +285,23 @@ describe("screens render without crashing", () => {
     expect(sendNodes.checked).toBe(false);
   });
 
-  it("a panel-created port POSTs TX delay in 10 ms wire units, not milliseconds", async () => {
+  it("an edited port PUTs TX delay in 10 ms wire units, not milliseconds", async () => {
     // #692 C032: the ms->units conversion was pinned against the catalogue helper only, so
-    // nothing proved the Add-port POST body actually carries it. A stock 300 ms TX delay must
+    // nothing proved the saved body actually carries it. A stock 300 ms TX delay must
     // reach the server as the byte 30; sending 300 is not even representable in a KISS byte.
     seedScope("operate");
-    const addPort = vi.spyOn(api, "addPort").mockResolvedValue({
+    const editPort = vi.spyOn(api, "editPort").mockResolvedValue({
       valid: true, live: [], portRestart: [], nodeReset: [], applied: true,
     });
     mount(<Ports />);
 
-    fireEvent.click(await screen.findByRole("button", { name: /Add port/i }));
-    fireEvent.change(screen.getByPlaceholderText("vhf-1"), { target: { value: "new-1" } });
+    let card: HTMLElement | null = await screen.findByText("uhf-2");
+    while (card && !within(card).queryByRole("button", { name: "Edit" })) card = card.parentElement;
+    fireEvent.click(within(card!).getByRole("button", { name: "Edit" }));
 
-    // A stock new port is untuned, so the advanced section starts closed; open it to reach the
-    // modem keying knobs, then walk from the field's label to its input.
-    fireEvent.click(screen.getByText(/Advanced parameters/i));
+    // Walk from the field's label to its input.
+    unfold("advanced");
+    if (!screen.queryByText("TX delay")) fireEvent.click(screen.getByText("Advanced parameters"));
     const txDelayField = screen.getByText("TX delay").closest("div")!.parentElement!;
     const txDelay = within(txDelayField).getByRole("spinbutton") as HTMLInputElement;
     fireEvent.change(txDelay, { target: { value: "300" } });
@@ -309,8 +313,8 @@ describe("screens render without crashing", () => {
     await screen.findByText("Apply changes?");
     fireEvent.click(screen.getByRole("button", { name: /^Apply( anyway)?$/i }));
 
-    await waitFor(() => expect(addPort).toHaveBeenCalledTimes(1));
-    expect(addPort.mock.calls[0][0].kiss).toMatchObject({ txDelay: 30 });
+    await waitFor(() => expect(editPort).toHaveBeenCalledTimes(1));
+    expect(editPort.mock.calls[0][1].kiss).toMatchObject({ txDelay: 30 });
   });
 
   it("Ports editor surfaces the Radio control section + Scan for radios (serial-modem ports)", async () => {
@@ -328,6 +332,7 @@ describe("screens render without crashing", () => {
     fireEvent.click(within(card!).getByRole("button", { name: "Edit" }));
 
     await waitFor(() => expect(screen.getByText(/Edit port — vhf-1/i)).toBeInTheDocument());
+    unfold("advanced");
     expect(screen.getByText(/Radio control/i)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Scan for radios/i })).toBeInTheDocument();
     // The seeded serial (19925328) round-trips into the bind-by-serial input.

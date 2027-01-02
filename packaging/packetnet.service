@@ -77,7 +77,8 @@ RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 # here - and leaving it out means a host without a dialout group still starts the node
 # rather than failing the unit. No DeviceAllow= is needed either: this unit sets no
 # DevicePolicy, so the device cgroup is not restricted. Loopback / kiss-tcp / AXUDP
-# nodes need none of it.
+# nodes need none of it. Sound cards and CM108-type PTT work the same way, through the
+# `audio` group and /usr/lib/udev/rules.d/70-packetnet.rules.
 
 [Install]
 WantedBy=multi-user.target

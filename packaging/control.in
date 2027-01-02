@@ -3,7 +3,7 @@ Version: @VERSION@
 Architecture: @ARCH@
 Maintainer: Tom Fanning <tom@m0lte.uk>
 Depends: adduser, curl, @LIBC_DEPENDS@, polkitd | policykit-1, libhamlib-utils
-Recommends: python3, avahi-daemon, avahi-utils
+Recommends: python3, avahi-daemon, avahi-utils, libasound2t64 | libasound2
 Section: hamradio
 Priority: optional
 Homepage: https://github.com/packet-net/packet.net

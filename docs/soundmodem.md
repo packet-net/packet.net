@@ -166,7 +166,8 @@ present. This is for bench runs, where the default budget is hours of disk.
 
 `occupiedBandwidthKhz` is the ITU 99 percent power bandwidth the station's signal
 may not exceed, not a channel spacing: 11 on 12.5 kHz channel spacing, 16 on 25 kHz.
-Leave it out for no cap. A cap below the narrowest burst the station can send
+Leave it out for no cap. The control panel calls these "Narrow (12.5kHz spacing)" and
+"Wide (25kHz spacing)", and adds new ports as narrow. A cap below the narrowest burst the station can send
 (about 8.4 kHz) is refused at config load.
 
 The port's `ax25:`, `kiss:`, `profile:`, `compat:` and `link:` blocks are ignored: the stack

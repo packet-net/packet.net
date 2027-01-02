@@ -190,6 +190,10 @@ builder.Services.AddSingleton<Packet.Node.Core.Rigs.IRigScanner>(sp =>
 // so the probe is limited to devices that could actually be a NinoTNC (see ModemScanner).
 builder.Services.AddSingleton<Packet.Node.Core.Modems.IModemScanner>(new Packet.Node.Core.Modems.ModemScanner());
 
+// Sound card + PTT listing (GET /api/v1/audio/devices), behind the port editor's Audio device and
+// PTT pickers. Passive: it reads sysfs and checks permissions, and opens nothing.
+builder.Services.AddSingleton<Packet.Node.Core.Audio.IAudioDeviceScanner>(new Packet.Node.Core.Audio.AudioDeviceScanner());
+
 // Split-station head-end discovery + fleet scanner (Stage 3b). mDNS discovery (_pdnhead._tcp) is a
 // thin Zeroconf wrapper; NodeHostedService picks the discovery singleton up via its optional ctor
 // param, so a head-end binding with a blank config address resolves via mDNS at bring-up. The fleet
@@ -1005,6 +1009,7 @@ app.MapPdnPortsApi();
 // before the catch-all; specific routes win. See PdnRadiosApi.
 app.MapPdnRadiosApi();
 app.MapPdnRigsApi();
+app.MapPdnAudioApi();
 
 // Modem catalogues: the fixed NinoTNC DIP-switch mode table the Ports editor's "Modem mode"
 // picker is built from (GET /api/v1/modems/nino-tnc/modes). Read-scoped and entirely static -
