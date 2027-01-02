@@ -1455,6 +1455,10 @@ Most recent first. Format:
 What changed, why, where to look for details.
 ```
 
+### 2027-01-02 - RELEASE: node-v0.84.0
+
+`node-v0.84.0` from 85e88e6d: the minimal Add port and sound card / PTT pickers (#1129) and the sound card levels (#1130). Seven assets, holds Latest. No `lib-v*`: no published library changed, so there is no downstream or TypeScript leg.
+
 ### 2027-01-02 - Sound card levels: one place, owned by the node
 
 A sound card port (`soundmodem`, `ofdm-fm`) has a **Levels** button in place of Tune link, and Check radio only when it has a `radio:` block; those two are about a NinoTNC and its radio. Levels (`/tools/levels`) covers every sound card in the configuration, ARDOP and paging included. Operator page: [`operating/14-sound-levels.md`](../operating/14-sound-levels.md).
