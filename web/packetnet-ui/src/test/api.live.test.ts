@@ -249,8 +249,21 @@ const CASES: Case[] = [
     key: "readRadioProgram", call: (a) => a.readRadioProgram("vhf-1"),
     responses: [jsonResponse({ run: { portId: "vhf-1", mode: "read", state: "starting" }, caveat: "..." })],
     method: "POST", url: "/api/v1/ports/vhf-1/radio/program/read",
-    // A read takes no body at all - there is nothing to say beyond "read this radio".
+    body: {},
     then: (r) => expect(r).toEqual({ portId: "vhf-1", mode: "read", state: "starting" }),
+  },
+  {
+    key: "readRadioProgram", label: "over a chosen programming lead",
+    call: (a) => a.readRadioProgram("vhf-1", "/dev/ttyUSB2"),
+    responses: [jsonResponse({ run: { portId: "vhf-1", mode: "read", state: "starting" }, caveat: "..." })],
+    method: "POST", url: "/api/v1/ports/vhf-1/radio/program/read",
+    body: { programmingPort: "/dev/ttyUSB2" },
+  },
+  {
+    key: "radioProgramPorts", call: (a) => a.radioProgramPorts("vhf-1"),
+    responses: [jsonResponse([{ devicePath: "/dev/ttyUSB2", name: null, usable: true, reason: null }])],
+    method: "GET", url: "/api/v1/ports/vhf-1/radio/program/ports",
+    then: (r) => expect(r).toHaveLength(1),
   },
   {
     key: "radioProgram", call: (a) => a.radioProgram("vhf-1"),

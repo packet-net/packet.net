@@ -1,3 +1,4 @@
+using System.Globalization;
 using M0LTE.Tait.Codeplug;
 
 namespace Packet.Node.Core.Radios.Programming;
@@ -47,8 +48,10 @@ internal static class TaitCodeplugReader
                 DetectProfile(image),
                 fields.ChannelCount,
                 database,
-                fields.GetRxSubaudible(0),
-                fields.GetTxSubaudible(0));
+                Tone(fields.GetRxSubaudible(0)),
+                Tone(fields.GetTxSubaudible(0)),
+                Channels(fields),
+                Connections(fields));
         }
         catch (Exception ex) when (ex is NotSupportedException or InvalidOperationException
             or ArgumentException or FormatException or IndexOutOfRangeException)
@@ -56,6 +59,82 @@ internal static class TaitCodeplugReader
             return new TaitRadioSettings(null, null, null, null, null, null, database, null, null);
         }
     }
+
+    /// <summary>Every channel, or null if any cannot be decoded: channel 1 is still worth showing.</summary>
+    private static IReadOnlyList<TaitRadioChannel>? Channels(CodeplugFields fields)
+    {
+        try
+        {
+            return [.. Enumerable.Range(0, fields.ChannelCount).Select(c => new TaitRadioChannel(
+                fields.GetRxFrequencyHz(c),
+                fields.GetTxFrequencyHz(c),
+                TaitProgramPlan.BandwidthToWire(fields.GetBandwidth(c)),
+                TaitProgramPlan.PowerToWire(fields.GetPowerLevel(c)),
+                Tone(fields.GetRxSubaudible(c)),
+                Tone(fields.GetTxSubaudible(c))))];
+        }
+        catch (Exception ex) when (IsUnreadable(ex))
+        {
+            return null;
+        }
+    }
+
+    private static string Tone(string tone) =>
+        string.Equals(tone, "none", StringComparison.OrdinalIgnoreCase) ? "none" : tone;
+
+    /// <summary>Where the radio's CCDI, audio and PTT are. Each is read on its own, because a
+    /// codeplug may lack the record behind any one of them.</summary>
+    private static TaitRadioConnections Connections(CodeplugFields fields) => new(
+        Value<bool>(() => fields.CcdiModeAllowed),
+        Value<int>(() => int.Parse(
+            fields.CommandModeBaud.ToString().AsSpan("Baud".Length), CultureInfo.InvariantCulture)),
+        Text(() => fields.DataPort switch
+        {
+            DataPort.Mic => "mic",
+            DataPort.Aux => "aux",
+            DataPort.InternalOptions => "internal",
+            _ => null,
+        }),
+        Text(() => $"R{fields.GetRxTapOutNode()}"),
+        Text(() => $"T{fields.GetEptt1TapInNode()}"),
+        Text(() => (Keys(fields, DigitalIoLine.AuxGpi1), Keys(fields, DigitalIoLine.IopGpio1)) switch
+        {
+            (true, true) => "both",
+            (true, false) => "aux",
+            (false, true) => "internal",
+            _ => "none",
+        }),
+        Value<int>(() => fields.TxTimerSeconds));
+
+    private static bool Keys(CodeplugFields fields, DigitalIoLine line) =>
+        fields.GetDigitalIoRole(line) == DigitalIoRole.ExternalPtt1Input;
+
+    private static T? Value<T>(Func<T> read) where T : struct
+    {
+        try
+        {
+            return read();
+        }
+        catch (Exception ex) when (IsUnreadable(ex))
+        {
+            return null;
+        }
+    }
+
+    private static string? Text(Func<string?> read)
+    {
+        try
+        {
+            return read();
+        }
+        catch (Exception ex) when (IsUnreadable(ex))
+        {
+            return null;
+        }
+    }
+
+    private static bool IsUnreadable(Exception ex) => ex is NotSupportedException or InvalidOperationException
+        or ArgumentException or FormatException or IndexOutOfRangeException;
 
     /// <summary>The codeplug's database version - from the record when it is there, else the
     /// file header.</summary>
@@ -74,6 +153,12 @@ internal static class TaitCodeplugReader
     /// <param name="image">The codeplug as read off the radio.</param>
     private static string DetectProfile(CodeplugImage image)
     {
+        // Internal and extra differ in the data port, so at most one of them can match.
+        if (Unchanged(image, f => f.ApplyPdnInternal()))
+        {
+            return "pdn-internal";
+        }
+
         if (Unchanged(image, f => f.ApplyPdnExtra()))
         {
             return "pdn-extra";

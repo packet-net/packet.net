@@ -18,7 +18,7 @@ import type { SoundCardLevels, SoundCardReading, SoundCardTone,
   RadioStatus, RadioScanResult, HeardStation, HeadEndScan, HeadEndKeyupResult,
   DoctorReport, DoctorProbe,
   TuningStartRequest, TuningSessionInfo, TuningEvent, TuningAdvice,
-  TaitProgramRequest, TaitProgramInfo, TaitProgramEvent, TaitProgramState, TaitTestTxResult,
+  TaitProgramRequest, TaitProgrammingPort, TaitProgramInfo, TaitProgramEvent, TaitProgramState, TaitTestTxResult,
   RigStatus, AudioDeviceScan, RigScan, RigModelCatalogue, SoundModemQualitySnapshot,
   NinoModeCatalogue,
 } from "./types";
@@ -694,13 +694,26 @@ const programCancels = new Map<string, () => void>();
 
 // What the scripted radio is "currently" set to: reported by a read run, and by a write run as the
 // record of what it replaced.
+// A Pi with an M9TWM internal CM108 board and a programming lead in the mic socket.
+const INTERNAL_BOARD = "the internal board's own port: the radio can only be programmed through its microphone socket";
+export const TAIT_PROGRAMMING_PORTS: TaitProgrammingPort[] = [
+  { devicePath: "/dev/serial/by-id/usb-M9TWM_TaitInterface_20000005-I-if00-port0", name: "usb-M9TWM_TaitInterface_20000005-I-if00-port0", usable: false, reason: INTERNAL_BOARD },
+  { devicePath: "/dev/serial/by-id/usb-M9TWM_TaitProgramming_20000005-P-if00-port0", name: "usb-M9TWM_TaitProgramming_20000005-P-if00-port0", usable: false, reason: INTERNAL_BOARD },
+  { devicePath: "/dev/serial/by-id/usb-Silicon_Labs_CP2102_0001-if00-port0", name: "usb-Silicon_Labs_CP2102_0001-if00-port0", usable: true, reason: null },
+];
+
 const MOCK_CURRENT = {
   rxFrequencyHz: 144_850_000,
   txFrequencyHz: 144_850_000,
   bandwidth: "narrow" as const,
   power: "medium" as const,
   profile: "none" as const,
-  channelCount: 6,
+  channelCount: 2,
+  channels: [
+    { rxFrequencyHz: 144_850_000, txFrequencyHz: 144_850_000, bandwidth: "narrow" as const, power: "medium" as const, rxTone: "none", txTone: "none" },
+    { rxFrequencyHz: 145_625_000, txFrequencyHz: 145_025_000, bandwidth: "narrow" as const, power: "high" as const, rxTone: "none", txTone: "CTCSS 110.9" },
+  ],
+  data: { ccdi: false, ccdiBaud: 19200, dataPort: "aux" as const, rxTap: "R0", txTap: "T0", pttInput: "none" as const, txTimerSeconds: 60 },
   databaseVersion: "0095",
   rxTone: "none",
   txTone: "none",

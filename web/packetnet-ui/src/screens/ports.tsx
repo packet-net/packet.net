@@ -19,7 +19,7 @@ import type {
   PortM0lteMapConfig, M0lteMapLinkType,
   RadioConfig, RadioScanResult, ReconcileResult, ValidationProblem,
   RigConfig, RigScan, RigScanDevice, RigModelCatalogue, NinoMode,
-  TaitProgramInfo, TaitProgramEvent, TaitProgramState, TaitProgramMode, TaitRadioSettings,
+  TaitProgramInfo, TaitProgramEvent, TaitProgramState, TaitProgramMode, TaitRadioSettings, TaitRadioConnections, TaitProgrammingPort,
   TaitProgramBandwidth, TaitProgramPower, TaitProgramProfile, TaitTestTxResult, TaitTestTxVerdict,
 } from "@/lib/types";
 import {
@@ -1322,6 +1322,21 @@ function PortEditor({ draft, onClose, onSave, onPreview, statusById }: {
                 </div>
             </Section>
 
+            {/* Program a Tait's codeplug (#779). Gated on the SAVED port, not the draft: a run acts on the
+                live node. Offered with no radio attached too, because programming is what turns on the
+                CCDI that Radio control needs. */}
+            {before && canProgramTait(before) && (
+              <Section title="Program a Tait radio" id="tait" open={openSections} onToggle={toggleSection} summary="">
+                <RadioProgrammingSection
+                  port={before}
+                  active={openSections.has("tait")}
+                  draftRadio={model.radio}
+                  onAttach={RADIO_CAPABLE_KINDS.has(t.kind) ? setRadio : undefined}
+                  onRunning={() => toggleSection("tait", true)}
+                />
+              </Section>
+            )}
+
             <Section title="Advanced" id="advanced" open={openSections} onToggle={toggleSection} summary={[
               model.compat && "compatibility", model.radio && "radio", model.rig && "rig", hasTunedParams(model) && "tuned",
             ].filter(Boolean).join(", ")}>
@@ -1353,14 +1368,6 @@ function PortEditor({ draft, onClose, onSave, onPreview, statusById }: {
                 {RADIO_CAPABLE_KINDS.has(t.kind) && !isManagedRadio(model.radio)
                   ? <RadioControlSection radio={model.radio} onChange={setRadio} />
                   : model.radio && <ManagedRadioSection radio={model.radio} />}
-
-                {/* Program the attached Tait's codeplug (#779). Gated on the SAVED radio, not the draft:
-                    a run acts on the live node, so a radio the operator has only just switched on in this
-                    panel has nothing to program until the port is saved. Head-end-bound and rig-backed
-                    radios have no local programming interface, so the section stays away for them. */}
-                {isProgrammableRadio(before?.radio) && (
-                  <RadioProgrammingSection portId={orig._origId ?? orig.id} onRunning={() => toggleSection("advanced", true)} />
-                )}
 
                 {/* Key the attached Tait briefly and read its power detectors. Gated on the SAVED radio for
                     the same reason as programming, but offered for a head-end-bound Tait too: it runs over
@@ -1509,7 +1516,7 @@ function PortEditor({ draft, onClose, onSave, onPreview, statusById }: {
 }
 
 // ---- the folded setup sections of an existing port ----
-type SectionId = "netrom" | "map" | "advanced";
+type SectionId = "netrom" | "map" | "tait" | "advanced";
 
 // The folded section that holds the field a server validation path names, or null for a field that
 // is always on screen. `parameters` = inside Advanced's own "Advanced parameters" fold.
@@ -1738,12 +1745,19 @@ const PROFILE_OPTIONS: { id: TaitProgramProfile; label: string; hint: string }[]
     hint: "Everything in pdn-basic (including the same aux-connector wiring, F1 and Tx timer), plus enables " +
       "the radio's own FFSK and SDM modems for experimental features.",
   },
+  {
+    id: "pdn-internal",
+    label: "pdn-internal",
+    hint: "For a board inside the radio, such as the M9TWM CM108 board. Everything in the profile above, with CCDI at " +
+      "28800 baud, audio (R2/T12) and PTT (IOP_GPIO1) all on the internal options connector. The aux " +
+      "connector no longer keys the radio.",
+  },
 ];
 // The states a run is still working in - the panel shows progress rather than the form.
 const PROGRAM_RUNNING: TaitProgramState[] = ["starting", "power-cycle", "reading", "writing", "restoring"];
 const PROGRAM_TERMINAL: TaitProgramState[] = ["done", "failed", "cancelled"];
 const PROGRAM_STATE_LABEL: Record<TaitProgramState, string> = {
-  "starting": "Stopping the port",
+  "starting": "Looking for the radio",
   "power-cycle": "Waiting for the radio",
   "reading": "Reading the codeplug",
   "writing": "Writing the codeplug",
@@ -1754,7 +1768,7 @@ const PROGRAM_STATE_LABEL: Record<TaitProgramState, string> = {
 };
 // What the run was doing when it failed, in the words the failure line uses.
 const PROGRAM_FAILED_DOING: Record<TaitProgramState, string> = {
-  "starting": "taking the port out of service",
+  "starting": "getting ready",
   "power-cycle": "waiting for the radio to enter programming mode",
   "reading": "reading the codeplug",
   "writing": "writing the codeplug",
@@ -1771,6 +1785,24 @@ export function isProgrammableRadio(radio: RadioConfig | null | undefined): bool
   if (!radio || radio.kind !== "tait-ccdi") return false;
   if (radio.headEndId?.trim() && radio.deviceId?.trim()) return false;
   return !!radio.serial?.trim() || !!radio.port?.trim();
+}
+
+// Whether a SAVED port gets the programming section: a modem on this machine whose radio is, or could
+// be, a Tait. A head-end or `rig` radio is out, as above, and a FlexRadio is its own radio.
+export function canProgramTait(port: PortConfig): boolean {
+  if (port.radio) return isProgrammableRadio(port.radio);
+  return (RADIO_CAPABLE_KINDS.has(port.transport.kind) || usesSoundCard(port)) && !onFlexRadio(port);
+}
+
+// Whether the port's sound card is an M9TWM CM108 board inside a Tait.
+function onTaitBoard(port: PortConfig): boolean {
+  return usesSoundCard(port) && "device" in port.transport && /TaitCM108/i.test(port.transport.device ?? "");
+}
+
+// A serial port by what its USB device calls itself, without udev's wrapping.
+function leadLabel(p: TaitProgrammingPort): string {
+  const name = p.name?.replace(/^usb-/, "").replace(/-if\d+(-port\d+)?$/, "").replace(/_/g, " ");
+  return name || p.devicePath;
 }
 
 // The lowest and highest frequency any Tait TM8100/TM8200 band split reaches - the same floor and
@@ -1802,12 +1834,18 @@ function mhzText(hz: number): string {
   return (hz / 1e6).toFixed(6);
 }
 
-function RadioProgrammingSection({ portId, onRunning }: {
-  portId: string;
+function RadioProgrammingSection({ port, active, draftRadio, onAttach, onRunning }: {
+  port: PortConfig;
+  // Whether the section is unfolded: the serial ports are only watched while it is.
+  active: boolean;
+  draftRadio: RadioConfig | null | undefined;
+  // Turns Radio control on in the draft. Absent when the port's kind cannot have one.
+  onAttach?: (radio: RadioConfig) => void;
   // Called when the node turns out to have a run in progress already, which may be waiting for the
   // operator to power-cycle the radio.
   onRunning: () => void;
 }) {
+  const portId = port.id;
   const announce = useRef(onRunning);
   const { has } = useAuth();
   const canProgram = has("admin");   // a run rewrites the radio and stops the port
@@ -1816,7 +1854,10 @@ function RadioProgrammingSection({ portId, onRunning }: {
   // knowing what a radio it has never read is set to, and a pre-picked value reads as though it did.
   const [bandwidth, setBandwidth] = useState<TaitProgramBandwidth | "">("");
   const [power, setPower] = useState<TaitProgramPower | "">("");
-  const [profile, setProfile] = useState<TaitProgramProfile>("none");
+  // Null until picked or read, so the default can follow what turns out to be plugged in.
+  const [pickedProfile, setProfile] = useState<TaitProgramProfile | null>(null);
+  const [leads, setLeads] = useState<TaitProgrammingPort[] | null>(null);
+  const [pickedLead, setLead] = useState<string | null>(null);
   const [replaceChannels, setReplaceChannels] = useState(true);
   const [confirming, setConfirming] = useState<"program" | "read" | null>(null);
   const [busy, setBusy] = useState(false);
@@ -1885,7 +1926,8 @@ function RadioProgrammingSection({ portId, onRunning }: {
     if (current.rxFrequencyHz != null) setFreq(mhzText(current.rxFrequencyHz));
     setBandwidth(current.bandwidth ?? "");
     setPower(current.power && current.power !== "off" ? current.power : "");
-    if (current.profile) setProfile(current.profile);
+    // "none" is what an unprovisioned radio reads as, not a choice: leave the default standing.
+    if (current.profile && current.profile !== "none") setProfile(current.profile);
   }, [run, current]);
 
   // The feed's view wins over the run's, because it is newer. With no run at all the value is
@@ -1894,10 +1936,49 @@ function RadioProgrammingSection({ portId, onRunning }: {
   const running = !!run && PROGRAM_RUNNING.includes(state);
   const hz = parseFrequencyHz(freq);
   const typed = freq.trim().length > 0;
-  const ready = hz != null && bandwidth !== "" && power !== "" && !busy;
+
+  // The lead is plugged in for the occasion, so keep looking while the operator is on this form.
+  useEffect(() => {
+    if (!active || running) return;
+    let alive = true;
+    const look = () => api.radioProgramPorts(portId)
+      .then((p) => { if (alive) setLeads(p); })
+      .catch(() => { if (alive) setLeads((cur) => cur ?? []); });
+    void look();
+    const timer = setInterval(() => void look(), 3000);
+    return () => { alive = false; clearInterval(timer); };
+  }, [active, running, portId]);
+
+  // A board inside the radio is not where it is programmed, so its port never stands in for the lead.
+  // Told from this port's own sound card: the board may be another port's.
+  const internalBoard = onTaitBoard(port);
+  const ownLead = isProgrammableRadio(port.radio) && !internalBoard;
+  const usable = (leads ?? []).filter((p) => p.usable);
+  // A picked lead that has gone is no lead, never a different one.
+  const lead = pickedLead != null
+    ? (pickedLead === "" || usable.some((p) => p.devicePath === pickedLead) ? pickedLead : null)
+    : ownLead ? "" : usable.length === 1 ? usable[0].devicePath : null;
+  const profile = pickedProfile ?? (internalBoard ? "pdn-internal" : "none");
+  const leadName = lead === "" ? "the lead pdn already uses" : leadLabel(usable.find((p) => p.devicePath === lead) ?? { devicePath: lead ?? "no lead", usable: false });
+  const ready = hz != null && bandwidth !== "" && power !== "" && lead != null && !busy;
+
+  // A finished run knows the radio's serial number, which is also its CCDI one, and whether its CCDI
+  // is now on: everything Radio control needs.
+  const [attached, setAttached] = useState(false);
+  const wrote = run?.mode === "program" && run.plan != null && run.plan.profile !== "none";
+  const ccdiBaud = wrote ? DEFAULT_RADIO_BAUD : current?.data?.ccdi ? current.data.ccdiBaud ?? null : null;
+  const attachable = !!onAttach && !draftRadio && !running && state === "done" && !!run?.radioSerial && ccdiBaud != null;
+
+  // Asking pins the lead, so what the dialog names is what the run uses.
+  const confirm = (mode: "program" | "read") => {
+    setLead(lead);
+    setConfirming(mode);
+  };
 
   const start = async (mode: "program" | "read") => {
     if (mode === "program" && (hz == null || bandwidth === "" || power === "")) return;
+    if (lead == null) return;
+    const programmingPort = lead || undefined;
     setConfirming(null);
     setBusy(true);
     setError(null);
@@ -1905,13 +1986,14 @@ function RadioProgrammingSection({ portId, onRunning }: {
       setLive(null);
       setLog([]);
       setRun(mode === "read"
-        ? await api.readRadioProgram(portId)
+        ? await api.readRadioProgram(portId, programmingPort)
         : await api.startRadioProgram(portId, {
           rxFrequencyHz: hz!,
           bandwidth: bandwidth as TaitProgramBandwidth,
           power: power as TaitProgramPower,
           profile,
           replaceChannelTable: replaceChannels,
+          programmingPort,
         }));
     } catch (e) {
       setError(String((e as Error)?.message ?? e));
@@ -1928,9 +2010,8 @@ function RadioProgrammingSection({ portId, onRunning }: {
   };
 
   return (
-    <div className="rounded-lg border border-border p-3" data-testid="radio-programming">
-      <div className="mb-3 flex items-center justify-between">
-        <Label className="text-foreground">Program radio</Label>
+    <div data-testid="radio-programming">
+      <div className="mb-3 flex items-center justify-end">
         {run && <Badge variant={state === "done" ? "success" : state === "failed" ? "danger" : running ? "warning" : "muted"}>{PROGRAM_STATE_LABEL[state]}</Badge>}
       </div>
 
@@ -1946,10 +2027,30 @@ function RadioProgrammingSection({ portId, onRunning }: {
       ) : (
         <div className="space-y-3">
           <p className="text-xs text-muted-foreground">
-            Write <strong>one channel</strong> into this port's Tait TM8100 / TM8200 over its programming interface -
-            no Windows CPS. Everything else in the radio's codeplug is left as it is. <strong>Read from radio</strong> fills
-            this form in from what the radio is set to now, without writing anything.
+            Write <strong>one channel</strong> into this port's Tait TM8100 / TM8200, with no Windows CPS.
+            <strong> Read from radio</strong> shows what the radio is set to now and fills this form in from it,
+            without writing anything.
           </p>
+
+          <Field
+            label="Programming lead"
+            info="The serial port of the lead in the radio's microphone socket. A Tait can only be programmed through that socket, so a board inside the radio cannot do it. Unplug the lead again when you have finished."
+          >
+            <Select value={lead ?? "none"} aria-label="Programming lead" onChange={(e) => setLead(e.target.value)}>
+              {lead == null && <option value="none" disabled>{usable.length > 0 ? "Choose the lead" : "Plug the lead in"}</option>}
+              {ownLead && <option value="">The lead pdn already uses for this radio</option>}
+              {(leads ?? []).map((p) => (
+                <option key={p.devicePath} value={p.devicePath} disabled={!p.usable}>
+                  {leadLabel(p)}{p.usable ? "" : ` (${p.reason ?? "cannot be used"})`}
+                </option>
+              ))}
+            </Select>
+            {leads && usable.length === 0 && !ownLead && (
+              <p className="mt-1 text-[11px] text-warning">
+                Connect a USB programming lead to the radio's microphone socket. It appears here when it is plugged in.
+              </p>
+            )}
+          </Field>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <Field
@@ -2018,10 +2119,10 @@ function RadioProgrammingSection({ portId, onRunning }: {
               </label>
             ))}
             <p className="text-[11px] text-muted-foreground">
-              Both profiles rewrite the radio's data and signalling block and the profile wiring: audio taps
-              R2/T12, AUX_GPI1 as External PTT 1, data from Audio Tap In, F1 as Squelch Override and the Tx
-              timer at 250 s. R2/T12 changes both receive and transmit levels, so re-check them after
-              programming. Neither touches frequencies, channels or power - the form above does that.
+              Every profile rewrites the radio's data and signalling settings and the modem wiring: audio taps
+              R2/T12, External PTT 1 sending data from Audio Tap In, F1 as Squelch Override and the Tx timer at
+              250 s. R2/T12 changes both receive and transmit levels, so re-check them after programming. None
+              touches frequencies, channels or power - the form above does that.
             </p>
           </fieldset>
 
@@ -2030,24 +2131,39 @@ function RadioProgrammingSection({ portId, onRunning }: {
             <span>
               This <strong>stops the port</strong> for a few minutes and rewrites the radio's codeplug: channel 1
               becomes the channel above, any CTCSS/DCS on it is cleared{replaceChannels ? ", and the radio's other channels are deleted" : ""}.
-              A selected profile also rewires its audio, PTT, key and Tx-timer settings. You will be asked to
-              <strong>power-cycle the radio</strong> to start; it restarts on the new settings by itself when the
+              A selected profile also rewires its audio, PTT, key and Tx-timer settings. You may be asked to
+              <strong> power-cycle the radio</strong> to start; it restarts on the new settings by itself when the
               write commits. The current codeplug is saved to a .m8p file on the node first, and the port comes
               back either way.
             </span>
           </div>
 
           {run && !running && <ProgramOutcome run={run} state={state} live={live} />}
+          {attachable && (
+            <div className="flex items-center justify-between gap-3 rounded-md border border-primary/40 bg-primary/5 px-2.5 py-2 text-xs">
+              <span>
+                This radio's CCDI is on. With Radio control, pdn reads its signal strength and carrier and watches its
+                health.
+              </span>
+              <Button variant="outline" size="sm" className="shrink-0"
+                onClick={() => { onAttach!({ kind: "tait-ccdi", serial: run!.radioSerial!, baud: ccdiBaud! }); setAttached(true); }}>
+                Turn on Radio control
+              </Button>
+            </div>
+          )}
+          {attached && draftRadio && (
+            <p className="text-xs text-success">Radio control is set to this radio, under Advanced. Save the port to start using it.</p>
+          )}
           {error && <p className="text-[11px] text-danger">{error}</p>}
 
           <div className="flex justify-end gap-2">
             <Button
               variant="outline"
               size="sm"
-              onClick={() => setConfirming("read")}
-              disabled={busy || !canProgram}
+              onClick={() => confirm("read")}
+              disabled={busy || !canProgram || lead == null}
               title={canProgram
-                ? "Read this radio's settings without changing anything"
+                ? (lead == null ? "Choose the programming lead first" : "Read this radio's settings without changing anything")
                 : "Reading a radio takes its port off the air, so it requires the admin scope"}
             >
               <Icon name="config" size={14} />
@@ -2056,10 +2172,10 @@ function RadioProgrammingSection({ portId, onRunning }: {
             <Button
               variant="destructive"
               size="sm"
-              onClick={() => setConfirming("program")}
+              onClick={() => confirm("program")}
               disabled={!ready || !canProgram}
               title={canProgram
-                ? (ready ? "Program this radio" : "Fill in a frequency, a bandwidth and a power step first")
+                ? (ready ? "Program this radio" : "Fill in the lead, a frequency, a bandwidth and a power step first")
                 : "Programming a radio requires the admin scope"}
             >
               <Icon name="config" size={14} />
@@ -2077,18 +2193,18 @@ function RadioProgrammingSection({ portId, onRunning }: {
           <>
             <Button variant="outline" size="sm" onClick={() => setConfirming(null)}>Cancel</Button>
             {confirming === "read"
-              ? <Button variant="default" size="sm" onClick={() => void start("read")}>Read from radio</Button>
-              : <Button variant="destructive" size="sm" onClick={() => void start("program")}>Program radio</Button>}
+              ? <Button variant="default" size="sm" disabled={lead == null} onClick={() => void start("read")}>Read from radio</Button>
+              : <Button variant="destructive" size="sm" disabled={lead == null} onClick={() => void start("program")}>Program radio</Button>}
           </>
         }
       >
         {confirming === "read" ? (
           <div className="space-y-2 text-sm">
             <p>
-              Port <strong>{portId}</strong> goes off the air while its radio's codeplug is read. <strong>Nothing is written.</strong>
+              Port <strong>{portId}</strong> goes off the air while its radio's codeplug is read over <span className="font-mono text-xs">{leadName}</span>. <strong>Nothing is written.</strong>
             </p>
             <p className="text-xs text-muted-foreground">
-              Have the radio in reach: you will be asked to switch it off and on again while the node waits for it.
+              Have the radio in reach: you may be asked to switch it off and on again while the node waits for it.
             </p>
           </div>
         ) : (
@@ -2101,9 +2217,10 @@ function RadioProgrammingSection({ portId, onRunning }: {
               <li>{bandwidth} bandwidth, {power} power</li>
               <li>profile: {profile}</li>
               <li>other channels: {replaceChannels ? "deleted" : "left alone"}</li>
+              <li>lead: {leadName}</li>
             </ul>
             <p className="text-xs text-muted-foreground">
-              Have the radio in reach: you will be asked to switch it off and on again while the node waits for it.
+              Have the radio in reach: you may be asked to switch it off and on again while the node waits for it.
             </p>
           </div>
         )}
@@ -2187,7 +2304,51 @@ function CurrentSettings({ current }: { current: TaitRadioSettings }) {
     `pdn profile ${current.profile ?? "?"}`,
     current.databaseVersion ? `database ${current.databaseVersion}` : null,
   ].filter(Boolean);
-  return <p className="mt-1 font-mono text-[11px] text-muted-foreground">channel 1: {parts.join(" · ")}</p>;
+  const channels = current.channels ?? [];
+  return (
+    <>
+      <p className="mt-1 font-mono text-[11px] text-muted-foreground">channel 1: {parts.join(" · ")}</p>
+      {current.data && <ConnectionSettings data={current.data} />}
+      {channels.length > 1 && (
+        <div className="mt-2 max-h-56 overflow-auto">
+          <table className="w-full text-left text-[11px]" aria-label="Channels in the radio">
+            <thead className="text-muted-foreground">
+              <tr>{["Ch", "RX MHz", "TX MHz", "Width", "Power", "RX tone", "TX tone"].map((h) => <th key={h} className="pr-3 font-medium">{h}</th>)}</tr>
+            </thead>
+            <tbody className="font-mono">
+              {channels.map((c, i) => (
+                <tr key={i}>
+                  <td className="pr-3">{i + 1}</td>
+                  <td className="pr-3">{mhzText(c.rxFrequencyHz)}</td>
+                  <td className="pr-3">{c.txFrequencyHz === c.rxFrequencyHz ? "same" : mhzText(c.txFrequencyHz)}</td>
+                  <td className="pr-3">{c.bandwidth}</td>
+                  <td className="pr-3">{c.power}</td>
+                  <td className="pr-3">{c.rxTone}</td>
+                  <td className="pr-3">{c.txTone}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </>
+  );
+}
+
+const CONNECTOR: Record<string, string> = {
+  mic: "microphone socket", aux: "aux connector", internal: "internal connector", both: "aux and internal connectors", none: "nothing",
+};
+
+// Where the radio's control, audio and keying are, in the operator's words.
+function ConnectionSettings({ data }: { data: TaitRadioConnections }) {
+  const parts = [
+    data.ccdi == null ? null
+      : data.ccdi ? `CCDI on, ${data.ccdiBaud ?? "?"} baud, ${CONNECTOR[data.dataPort ?? ""] ?? "unknown connector"}` : "CCDI off",
+    data.rxTap && data.txTap ? `audio ${data.rxTap}/${data.txTap}` : null,
+    data.pttInput ? `modem PTT from ${CONNECTOR[data.pttInput]}` : null,
+    data.txTimerSeconds != null ? (data.txTimerSeconds === 0 ? "no Tx timer" : `Tx timer ${data.txTimerSeconds} s`) : null,
+  ].filter(Boolean);
+  return <p className="mt-0.5 font-mono text-[11px] text-muted-foreground">{parts.join(" · ")}</p>;
 }
 
 // What the last run did, shown above the form so a repeat is one edit away. On a failure this is

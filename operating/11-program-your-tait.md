@@ -5,8 +5,8 @@ else's network - the wrong frequency, the wrong channel list, and none of the
 data-mode settings PDN wants. Traditionally that means the Windows CPS, a copy of
 the right programming database, and a Windows machine near the radio.
 
-You don't need any of that. **Edit the port → Advanced → Program radio** writes the radio's
-codeplug over the same programming cable, from the node, in a browser.
+You don't need any of that. **Edit the port → Program a Tait radio** writes the radio's
+codeplug over a programming lead, from the node, in a browser.
 
 There is a **Read from radio** button next to it that does the read half only: it
 tells you what the radio is set to now and fills the form in from it, and writes
@@ -19,28 +19,56 @@ nothing. If you are not sure what is in a radio, start there.
 
 ## What you need
 
-- A Tait TM8100 / TM8200 with its **programming / data cable** on a serial port of
-  the node (the same cable PDN's CCDI control channel uses - see
-  [1. Attach a radio](01-attach-a-radio.md)).
-- The radio **attached to a port and saved**: the panel only offers this for a port
-  whose saved config has a locally-cabled `tait-ccdi` radio. Attach the radio and
-  save first; the button appears when you re-open the editor.
-- **Physical access to the radio**, because you will be asked to switch it off and
-  on again part-way through. The radio only enters programming mode as it boots,
-  so this cannot be done from the other end of the country.
+- A Tait TM8100 / TM8200 with a **programming lead in its microphone socket**, on a
+  USB port of the node. The radio can only be programmed through that socket. If PDN
+  already controls the radio through it (see [1. Attach a radio](01-attach-a-radio.md)),
+  that lead does both jobs; otherwise plug one in for the occasion.
+- A **saved port** for the radio, with its modem on this machine. It does not need
+  Radio control: programming is what turns on the CCDI that Radio control uses.
+- **Physical access to the radio**, because you may be asked to switch it off and
+  on again. See [When you have to power-cycle it](#when-you-have-to-power-cycle-it).
 - The **admin** scope in the panel.
 
 The radio's codeplug database version has to be one the write path is validated
 against (0094 or 0095 today). A radio on anything else is refused before a byte is
 written, and says so.
 
+## A board inside the radio (M9TWM CM108)
+
+The board carries audio, PTT and CCDI, but the radio cannot be programmed through
+it. Once:
+
+1. Add the port (`ofdm-fm` or `soundmodem`) on the board's sound card and save it.
+2. Plug a programming lead into the microphone socket.
+3. **Edit → Program a Tait radio.** The lead is picked for you when it is the only
+   free serial port. The board's own ports, `TaitInterface` and `TaitProgramming`,
+   are listed but cannot be chosen: the radio obeys the programmer's reset there
+   without ever programming, so it would restart over and over.
+4. **Read from radio**, set the frequency, bandwidth and power, leave the profile on
+   **pdn-internal**, and press **Program radio**.
+5. On an `ofdm-fm` port, press **Turn on Radio control**, save the port, and unplug
+   the lead. PDN now reads signal strength and carrier through the board.
+6. Set the [sound levels](14-sound-levels.md).
+
+## When you have to power-cycle it
+
+PDN first tries the radio as it is, and asks for a power-cycle only if that fails:
+
+- **CCDI on another connector, or off:** the microphone socket programs straight away.
+- **CCDI on the microphone socket, with PDN controlling the radio through it:** PDN
+  restarts the radio itself.
+- **CCDI on the microphone socket, and PDN not using it:** the socket answers CCDI
+  instead of the programmer, except for a moment as the radio starts. Switch it off
+  and on when the panel says so.
+
 ## Doing it
 
-1. **Ports → the port → Edit**, open **Advanced**, and scroll to **Program radio**.
+1. **Ports → the port → Edit**, open **Program a Tait radio**, and check the
+   **Programming lead**.
 2. Optionally press **Read from radio** first. That runs everything below except
-   the write, and comes back with the radio's frequency, bandwidth, power, tones,
-   channel count and codeplug database version - with the form filled in from them,
-   ready to edit.
+   the write, and comes back with every channel in the radio, where its CCDI, audio
+   and PTT are connected, and its codeplug database version - with the form filled
+   in from channel 1, ready to edit.
 3. Type the **frequency**. Packet is simplex, so there is one box and it is both
    receive and transmit. Megahertz (`144.8125`) or hertz (`144812500`) are both
    accepted; the line under the box says back what the node made of it.
@@ -55,10 +83,11 @@ written, and says so.
    | **Don't apply one** | Nothing. The radio's data and signalling settings are left exactly as they are - use this when the radio is already provisioned and you only want to move it to a different frequency. |
    | **pdn-basic** | Enables RSSI, PA temp, fwd/rev power, keying, carrier sense. Note: radio powers up in command mode and requires power cycle for future programming cycles. Five data fields: `CCDI Mode Allowed` on, `Powerup State` = command mode, `Output Progress Messages` on, the command-mode baud set to **28800**, and the data port on Mic. It also wires the modem to the auxiliary connector: audio taps R2 (receive) and T12 (transmit), AUX_GPI1 as External PTT 1 input, External PTT 1 transmitting Data from Audio Tap In, F1 as Squelch Override and the network Tx timer at 250 s. |
    | **pdn-extra** | Everything in pdn-basic (including the same audio, PTT, F1 and Tx-timer wiring), plus enables the radio's own FFSK and SDM modems for experimental features. Seven more data fields: transparent mode on (the [TNC-less link](06-tnc-less-tait-links.md)), `Ignore Escape Sequence` **off**, `Ignore DCS/CTCSS` on the data path, the FFSK transparent baud at 28800 on the wire, the **FFSK over-air rate at 2400 baud**, SDM enabled, and `Output SDMs Automatically` for the side channel [deviation tuning](04-tune-your-link.md) and station hail use. |
+   | **pdn-internal** | For a board on the radio's internal options connector. Everything in pdn-extra, with CCDI (28800 baud), audio (R2/T12) and PTT (IOP_GPIO1 as External PTT 1 input) all on that connector. AUX_GPI1 is released, so only the board can key the radio. |
 
-   Neither profile touches frequencies, channels or power, so you can lay one onto
-   a radio that is already right for its site. Both profiles **do** rewire the
-   radio's audio and PTT: they move the modem to the auxiliary connector's R2/T12
+   No profile touches frequencies, channels or power, so you can lay one onto
+   a radio that is already right for its site. They **do** rewire the
+   radio's audio and PTT: pdn-basic and pdn-extra move the modem to the auxiliary connector's R2/T12
    taps (from the older R1/T13 taps), set AUX_GPI1 as External PTT 1 input and
    External PTT 1 to transmit Data from Audio Tap In, program F1 to Squelch
    Override and set the Tx timer to 250 s. R2/T12 changes the receive level and the
@@ -74,7 +103,7 @@ written, and says so.
    TNC-less link have to agree on that.
 
 6. Press **Program radio** and confirm.
-7. When the panel says **"Power-cycle the radio now"**, switch the radio off and
+7. If the panel says **"Power-cycle the radio now"**, switch the radio off and
    on again. It waits about 90 seconds for you.
 8. Watch it read the codeplug, write it back, and bring the port up again. The
    whole thing takes two or three minutes. The radio restarts on the new codeplug by
@@ -120,8 +149,12 @@ PTT or I/O settings - is read, kept and written back untouched.
   port picks its radio control up again rather than coming back without it. If the
   radio has not answered within 45 seconds the port comes back anyway and the panel
   says so; get the radio talking and restart the port to attach it.
-- **Nothing transmits.** All of this happens over the data connector; no RF is
-  generated at any point.
+- **Nothing keys the radio.** All of this happens over the programming lead. The one
+  exception is a radio set to start in *transparent* mode on its microphone socket:
+  it sends whatever arrives there, including the programmer's first character. Put
+  such a radio on a dummy load.
+- **The wrong radio is refused.** The serial number read from the radio must match the
+  port's Radio control, and must not be another port's. Otherwise nothing is written.
 - **The frequency is checked against the radio.** The radio's band split is read
   off the product code in the codeplug, and a frequency outside it (144 MHz typed
   into a 70 cm radio) is refused before the write, not discovered afterwards.
@@ -135,9 +168,9 @@ The section only appears for a radio it can actually program:
 
 | Situation | Why not | What to do instead |
 |---|---|---|
-| The port has no radio, or a `rig:` CAT radio | There is no Tait programming interface | - |
+| The port has a `rig:` CAT radio, or its modem is not on this machine | There is no Tait here to program | - |
+| You have not saved the port yet | The run acts on the live node, not on your unsaved draft | Save the port, then re-open the editor |
 | The radio lives on a [head-end](08-split-station-head-end.md) | Programming latches the radio as it boots, over a directly-cabled serial line - and you have to be at the radio to power-cycle it anyway | Run the `tait-codeplug` CLI on the head-end box |
-| You just switched Radio control on but haven't saved | The run acts on the live node, not on your unsaved draft | Save the port, then re-open the editor |
 
 ## If it goes wrong
 
@@ -164,7 +197,7 @@ codeplug may be partly applied: re-run it, or restore the backup with the CLI.
 
 ## Check the antenna: Test transmit
 
-Under the programming panel there is a **Test transmit** button. It keys the radio
+Under **Advanced**, a port with Radio control on a Tait has a **Test transmit** button. It keys the radio
 for about a second with nothing modulating it, reads the forward and reverse power
 detectors on its directional coupler while it is up, and tells you what they said.
 It is the "is the antenna actually connected" check, without a test set.

@@ -46,12 +46,18 @@ internal interface ITaitCodeplugWriter
     /// of operator-facing text. Called on the calling thread, often.</param>
     /// <param name="cancellationToken">Abandons the run. Honoured up to the moment the write block
     /// opens; past that the codeplug is being modified and the write always runs to its commit.</param>
+    /// <param name="ccdiBaud">The rate at which this node controls the radio over CCDI <b>on this
+    /// same device</b>, or null when it does not. Lets the run restart the radio itself.</param>
+    /// <param name="refuse">Given the serial number read from the radio, why it must not be written,
+    /// or null. Asked before anything is written; not asked for a read.</param>
     TaitCodeplugWriteOutcome Program(
         string devicePath,
         TaitProgramPlan? plan,
         string? backupDirectory,
         Action<TaitProgramState, double?, string> report,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        int? ccdiBaud = null,
+        Func<string?, string?>? refuse = null);
 }
 
 /// <summary>
@@ -61,7 +67,7 @@ internal interface ITaitCodeplugWriter
 /// <remarks>
 /// <para>
 /// The sequence is the CLI's <c>patch</c> verb, command for command: connect (which is where the
-/// operator power-cycles the radio), read the whole codeplug, snapshot it to a <c>.m8p</c> file,
+/// operator may have to power-cycle the radio), read the whole codeplug, snapshot it to a <c>.m8p</c> file,
 /// apply the plan, write it back. Read-modify-write rather than a canned image, so everything the
 /// plan does not name - the radio's identity, its audio routing, its GPS and customer-data blocks -
 /// survives. The identity comes out of the image's own section 0 rather than a separate
@@ -83,6 +89,12 @@ internal sealed class TaitCodeplugWriter : ITaitCodeplugWriter
     /// <summary>The line rate the programming handshake runs at.</summary>
     internal const int ProgrammingBaud = 19200;
 
+    /// <summary>How long to try before asking for a power-cycle: two probes, because a radio that was
+    /// ready has been seen to miss the first.</summary>
+    private static readonly TimeSpan QuickWait = TimeSpan.FromSeconds(2.5);
+
+    private static readonly TimeSpan ResetSettle = TimeSpan.FromMilliseconds(20);
+
     private readonly Func<string, ISerialLine> openLine;
 
     /// <summary>The shared production instance (opens a real serial port).</summary>
@@ -101,24 +113,16 @@ internal sealed class TaitCodeplugWriter : ITaitCodeplugWriter
         TaitProgramPlan? plan,
         string? backupDirectory,
         Action<TaitProgramState, double?, string> report,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int? ccdiBaud = null,
+        Func<string?, string?>? refuse = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(devicePath);
         ArgumentNullException.ThrowIfNull(report);
 
-        var options = new ProgrammerOptions
-        {
-            ConnectWaitMs = (int)PowerCycleWait.TotalMilliseconds,
-        };
-
-        using var programmer = new TaitProgrammer(openLine(devicePath), options);
+        using ISerialLine line = openLine(devicePath);
+        using TaitProgrammer programmer = Connect(line, ccdiBaud, report, cancellationToken);
         programmer.Progress += (_, p) => report(MapPhase(p.Phase), p.Fraction, p.What);
-
-        // Connect is the power-cycle window: it probes for the boot banner until the radio answers
-        // or the wait runs out. Report it before the first probe so the prompt is on the operator's
-        // screen while they are still walking to the radio.
-        report(TaitProgramState.PowerCycle, null, $"opening {devicePath} at {ProgrammingBaud} baud; power-cycle the radio now");
-        programmer.Connect(cancellationToken);
 
         report(TaitProgramState.Reading, null, "programming mode latched; reading the codeplug");
         CodeplugImage image = programmer.ReadImage(cancellationToken: cancellationToken);
@@ -137,6 +141,11 @@ internal sealed class TaitCodeplugWriter : ITaitCodeplugWriter
         {
             report(TaitProgramState.Reading, null, "read only - nothing was written to the radio");
             return new TaitCodeplugWriteOutcome(identity.Model, identity.Serial, backupPath, 0, current);
+        }
+
+        if (refuse?.Invoke(identity.Serial) is { } wrongRadio)
+        {
+            throw new InvalidOperationException(wrongRadio);
         }
 
         // Band split first: refusing here costs the operator a power-cycle, but writing a 70 cm
@@ -161,6 +170,72 @@ internal sealed class TaitCodeplugWriter : ITaitCodeplugWriter
             $"{written} records committed - the radio restarts on the new codeplug by itself");
 
         return new TaitCodeplugWriteOutcome(identity.Model, identity.Serial, backupPath, written, current);
+    }
+
+    /// <summary>
+    /// Get the radio into programming mode, asking for a power-cycle only when it is needed. A radio
+    /// whose CCDI is not on the microphone socket answers the first probe there at once (measured on
+    /// a TM8110: the <c>v</c> banner comes 0.64 s after the reset). One whose CCDI is on that socket
+    /// takes the probe as CCDI, so if this node already controls it over this device it is restarted
+    /// with a CCDI reset, which opens the same window. Only then is the operator asked.
+    /// </summary>
+    /// <remarks>The CCDI reset is not tried on an unknown radio: one that powers up in transparent
+    /// mode at that rate would put the byte on the air.</remarks>
+    private static TaitProgrammer Connect(
+        ISerialLine line, int? ccdiBaud, Action<TaitProgramState, double?, string> report,
+        CancellationToken cancellationToken)
+    {
+        report(TaitProgramState.Starting, null,
+            $"opened {line.PortName} at {ProgrammingBaud} baud; trying the radio without a power-cycle");
+        if (TryConnect(line, QuickWait, cancellationToken) is { } ready)
+        {
+            return ready;
+        }
+
+        if (ccdiBaud is { } baud)
+        {
+            report(TaitProgramState.Starting, null, "restarting the radio over its control channel");
+            line.SetBaudRate(baud);
+            line.Write("^"u8.ToArray(), 0, 1);
+            Thread.Sleep(ResetSettle);   // let the byte leave before the rate changes under it
+            line.SetBaudRate(ProgrammingBaud);
+            if (TryConnect(line, QuickWait, cancellationToken) is { } restarted)
+            {
+                return restarted;
+            }
+        }
+
+        report(TaitProgramState.PowerCycle, null, "power-cycle the radio now");
+        long deadline = Environment.TickCount64 + (long)PowerCycleWait.TotalMilliseconds;
+        while (Environment.TickCount64 < deadline)
+        {
+            // An attempt also ends early when the radio answers the reset and then goes quiet.
+            var left = TimeSpan.FromMilliseconds(Math.Max(0, deadline - Environment.TickCount64));
+            if (TryConnect(line, left, cancellationToken) is { } latched)
+            {
+                return latched;
+            }
+        }
+
+        throw new TimeoutException(
+            $"the radio did not enter programming mode within {(int)PowerCycleWait.TotalSeconds} s");
+    }
+
+    /// <summary>One attempt to latch programming mode, or null when the radio does not answer. The
+    /// line stays open either way: a programmer that never connected holds nothing else.</summary>
+    private static TaitProgrammer? TryConnect(ISerialLine line, TimeSpan wait, CancellationToken cancellationToken)
+    {
+        var programmer = new TaitProgrammer(
+            line, new ProgrammerOptions { ConnectWaitMs = (int)wait.TotalMilliseconds });
+        try
+        {
+            programmer.Connect(cancellationToken);
+            return programmer;
+        }
+        catch (TimeoutException)
+        {
+            return null;
+        }
     }
 
     /// <summary>One line of "what this radio is set to now", for the run's feed. A codeplug on an

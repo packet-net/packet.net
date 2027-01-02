@@ -109,7 +109,7 @@ public sealed record TaitProgramPlan
 
         if (!TryParseProfile(request.Profile, out var profile))
         {
-            error = "profile must be one of: none, pdn-basic, pdn-extra";
+            error = "profile must be one of: none, pdn-basic, pdn-extra, pdn-internal";
             return false;
         }
 
@@ -194,6 +194,9 @@ public sealed record TaitProgramPlan
             case TaitPdnProfile.Extra:
                 fields.ApplyPdnExtra();
                 break;
+            case TaitPdnProfile.Internal:
+                fields.ApplyPdnInternal();
+                break;
             case TaitPdnProfile.None:
             default:
                 break;
@@ -249,6 +252,7 @@ public sealed record TaitProgramPlan
             case "": case "none": profile = TaitPdnProfile.None; return true;
             case "pdn-basic": case "pdnbasic": case "basic": profile = TaitPdnProfile.Basic; return true;
             case "pdn-extra": case "pdnextra": case "extra": profile = TaitPdnProfile.Extra; return true;
+            case "pdn-internal": case "pdninternal": case "internal": profile = TaitPdnProfile.Internal; return true;
             default: profile = default; return false;
         }
     }
@@ -279,6 +283,7 @@ public sealed record TaitProgramPlan
     {
         TaitPdnProfile.Basic => "pdn-basic",
         TaitPdnProfile.Extra => "pdn-extra",
+        TaitPdnProfile.Internal => "pdn-internal",
         _ => "none",
     };
 }

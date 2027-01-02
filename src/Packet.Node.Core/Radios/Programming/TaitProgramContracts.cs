@@ -14,19 +14,27 @@ namespace Packet.Node.Core.Radios.Programming;
 /// <c>high</c>. Required. (The codeplug's <c>off</c> step is deliberately not offered - a packet
 /// channel that cannot transmit is a support call, not a setting.)</param>
 /// <param name="Profile">The PDN upgrade profile to apply on top: <c>none</c>, <c>pdn-basic</c> or
-/// <c>pdn-extra</c>. Null or omitted means <c>none</c>.</param>
+/// <c>pdn-extra</c> or <c>pdn-internal</c>. Null or omitted means <c>none</c>.</param>
 /// <param name="ReplaceChannelTable">Whether to delete the radio's other channels so the one being
 /// written is all that is left. Null or omitted means true, which is what
 /// packet-net/packet.net#779 asked for. Set false to patch channel 1 in place and leave the rest of
 /// the channel table alone - the narrower, better-proven write, and the one to fall back to if a
 /// full replacement is refused by the radio.</param>
+/// <param name="ProgrammingPort">The serial port the programming lead is on, from
+/// <c>GET /ports/{id}/radio/program/ports</c>. Null or omitted means the port's own radio control
+/// lead, which only works when that lead is in the radio's microphone socket.</param>
 public sealed record TaitProgramRequest(
     long? RxFrequencyHz,
     long? TxFrequencyHz,
     string? Bandwidth,
     string? Power,
     string? Profile,
-    bool? ReplaceChannelTable = null);
+    bool? ReplaceChannelTable = null,
+    string? ProgrammingPort = null);
+
+/// <summary>The body of a read-only run's start. Optional, like everything in it.</summary>
+/// <param name="ProgrammingPort">As <see cref="TaitProgramRequest.ProgrammingPort"/>.</param>
+public sealed record TaitProgramReadRequest(string? ProgrammingPort = null);
 
 /// <summary>Which PDN upgrade profile a programming run lays on top of the channel it writes.</summary>
 public enum TaitPdnProfile
@@ -40,6 +48,10 @@ public enum TaitPdnProfile
     /// <summary>`pdn-extra` - `pdn-basic` plus the internal FFSK packet modem and the SDM side
     /// channel.</summary>
     Extra,
+
+    /// <summary>`pdn-internal` - `pdn-extra` for a modem board on the radio's internal options
+    /// connector: CCDI, audio and PTT all move there.</summary>
+    Internal,
 }
 
 /// <summary>What a run does to the radio: rewrite its codeplug, or only read it back.</summary>
@@ -64,10 +76,11 @@ public static class TaitProgramModes
 /// <see cref="TaitProgramStates.ToWire"/>.</summary>
 public enum TaitProgramState
 {
-    /// <summary>Accepted; the port is being taken out of service.</summary>
+    /// <summary>Accepted; the port is being taken out of service, and the radio tried once in case
+    /// it can be programmed without a power-cycle.</summary>
     Starting,
 
-    /// <summary>The programmer is probing for the radio's boot banner - <b>this</b> is the moment
+    /// <summary>The radio did not answer at once, so the programmer is probing for the radio's boot banner - <b>this</b> is the moment
     /// the operator has to power-cycle the radio.</summary>
     PowerCycle,
 
@@ -119,7 +132,8 @@ public static class TaitProgramStates
 /// <param name="TxFrequencyHz">Transmit frequency, Hz (equal to RX on a simplex channel).</param>
 /// <param name="Bandwidth">Bandwidth: <c>narrow</c> / <c>medium</c> / <c>wide</c>.</param>
 /// <param name="Power">Power step: <c>verylow</c> / <c>low</c> / <c>medium</c> / <c>high</c>.</param>
-/// <param name="Profile">Profile applied: <c>none</c> / <c>pdn-basic</c> / <c>pdn-extra</c>.</param>
+/// <param name="Profile">Profile applied: <c>none</c> / <c>pdn-basic</c> / <c>pdn-extra</c> /
+/// <c>pdn-internal</c>.</param>
 /// <param name="ReplaceChannelTable">Whether the radio's other channels were deleted.</param>
 public sealed record TaitProgramPlanInfo(
     long RxFrequencyHz,
@@ -145,12 +159,14 @@ public sealed record TaitProgramPlanInfo(
 /// <param name="Power">Channel 1's power step: <c>off</c> / <c>verylow</c> / <c>low</c> /
 /// <c>medium</c> / <c>high</c>.</param>
 /// <param name="Profile">Which PDN profile the radio's data block already matches:
-/// <c>pdn-extra</c>, <c>pdn-basic</c>, or <c>none</c> when it matches neither.</param>
+/// <c>pdn-internal</c>, <c>pdn-extra</c>, <c>pdn-basic</c>, or <c>none</c>.</param>
 /// <param name="ChannelCount">How many channels the codeplug holds.</param>
 /// <param name="DatabaseVersion">The codeplug's database version (e.g. <c>0095</c>) - the thing the
 /// write path is pinned against, so it is worth showing when a write is refused.</param>
 /// <param name="RxTone">Channel 1's receive CTCSS/DCS as text, or <c>none</c>.</param>
 /// <param name="TxTone">Channel 1's transmit CTCSS/DCS as text, or <c>none</c>.</param>
+/// <param name="Channels">Every channel, in order, so the operator sees what replacing them costs.</param>
+/// <param name="Data">How the radio's serial control and modem connections are set.</param>
 public sealed record TaitRadioSettings(
     long? RxFrequencyHz,
     long? TxFrequencyHz,
@@ -160,7 +176,26 @@ public sealed record TaitRadioSettings(
     int? ChannelCount,
     string? DatabaseVersion,
     string? RxTone,
-    string? TxTone);
+    string? TxTone,
+    IReadOnlyList<TaitRadioChannel>? Channels = null,
+    TaitRadioConnections? Data = null);
+
+/// <summary>One channel of a codeplug, in the same spellings as <see cref="TaitRadioSettings"/>.</summary>
+public sealed record TaitRadioChannel(
+    long RxFrequencyHz, long TxFrequencyHz, string Bandwidth, string Power, string RxTone, string TxTone);
+
+/// <summary>Where the radio's CCDI, audio and PTT are. A field the codeplug does not carry is null.</summary>
+/// <param name="Ccdi">Whether CCDI control is allowed.</param>
+/// <param name="CcdiBaud">The CCDI command-mode baud rate.</param>
+/// <param name="DataPort">The connector CCDI is on: <c>mic</c>, <c>aux</c> or <c>internal</c>.</param>
+/// <param name="RxTap">Receive audio tap, e.g. <c>R2</c>.</param>
+/// <param name="TxTap">Transmit audio tap, e.g. <c>T12</c>.</param>
+/// <param name="PttInput">The line that keys External PTT 1: <c>aux</c> (AUX_GPI1), <c>internal</c>
+/// (IOP_GPIO1), <c>both</c> or <c>none</c>.</param>
+/// <param name="TxTimerSeconds">The transmit time-out, 0 for none.</param>
+public sealed record TaitRadioConnections(
+    bool? Ccdi, int? CcdiBaud, string? DataPort, string? RxTap, string? TxTap, string? PttInput,
+    int? TxTimerSeconds);
 
 /// <summary>
 /// A programming run as the API projects it: the POST's response body, and what a caller sees for
@@ -234,7 +269,8 @@ public static class TaitProgramCaveat
         "pdn-basic or pdn-extra profile also rewires the auxiliary connector audio and PTT (R2/T12, " +
         "AUX_GPI1 as External PTT 1, External PTT 1 transmitting Data from Audio Tap In), sets F1 " +
         "to Squelch Override and the network Tx timer to 250 s; the R2/T12 taps change both the " +
-        "receive and transmit audio levels, so re-check both after programming. The radio must be POWER-CYCLED when the run " +
+        "receive and transmit audio levels, so re-check both after programming. pdn-internal does the " +
+        "same for a board on the internal options connector, and moves CCDI there too. The radio must be POWER-CYCLED if the run " +
         "asks for it; it restarts on the new codeplug by itself once the write commits. The " +
         "pre-change codeplug is snapshotted to a .m8p file on the node first, and the port is " +
         "brought back into service whether the run succeeds or fails.";
@@ -243,7 +279,7 @@ public static class TaitProgramCaveat
     /// the radio still has to be power-cycled into programming mode.</summary>
     public const string ReadText =
         "This TAKES THE PORT OFF THE AIR while it runs (up to a couple of minutes) but WRITES " +
-        "NOTHING. The radio must be POWER-CYCLED when the run asks for it. The codeplug read is " +
+        "NOTHING. The radio must be POWER-CYCLED if the run asks for it. The codeplug read is " +
         "snapshotted to a .m8p file on the node, and the port is brought back into service either " +
         "way.";
 }

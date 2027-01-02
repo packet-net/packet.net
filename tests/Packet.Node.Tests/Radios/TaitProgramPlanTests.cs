@@ -222,6 +222,20 @@ public sealed class TaitProgramPlanTests
     }
 
     [Fact]
+    public void The_internal_profile_moves_ccdi_audio_and_ptt_to_the_internal_connector()
+    {
+        var codeplug = Codeplug(channels: 3);
+        Plan(146_500_000, profile: "pdn-internal").ApplyTo(codeplug);
+
+        TaitRadioSettings read = TaitCodeplugReader.Describe(codeplug.Image);
+
+        read.Profile.Should().Be("pdn-internal");
+        read.Data.Should().Be(new TaitRadioConnections(true, 28800, "internal", "R2", "T12", "internal", 250));
+        read.Channels.Should().Equal(
+            new TaitRadioChannel(146_500_000, 146_500_000, "narrow", "high", read.RxTone!, read.TxTone!));
+    }
+
+    [Fact]
     public void Profile_none_leaves_the_data_record_alone()
     {
         var fields = Codeplug();

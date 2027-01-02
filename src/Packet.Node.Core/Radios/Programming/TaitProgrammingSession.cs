@@ -39,7 +39,9 @@ internal sealed partial class TaitProgrammingSession : IDisposable
 
     private const int MaxHistory = 500;
 
-    private readonly PortRadioConfig radio;
+    private readonly PortRadioConfig? radio;
+    private readonly string? controlPath;
+    private readonly int? ccdiBaud;
     private readonly ILogger logger;
     private readonly ITaitProgrammingGateway gateway;
     private readonly ITaitCodeplugWriter writer;
@@ -50,6 +52,7 @@ internal sealed partial class TaitProgrammingSession : IDisposable
     private readonly List<TaitProgramEvent> history = [];
     private readonly Dictionary<Guid, ChannelWriter<TaitProgramEvent>> subscribers = [];
 
+    private bool located;   // the radio was found by its serial number, on the lead that programs it
     private TaitProgramState state = TaitProgramState.Starting;
     private string? devicePath;
     private string? radioModel;
@@ -65,9 +68,13 @@ internal sealed partial class TaitProgrammingSession : IDisposable
     /// <param name="portId">The port whose radio is being programmed.</param>
     /// <param name="mode">Whether the run writes the codeplug or only reads it.</param>
     /// <param name="plan">What to write, or null on a read-only run.</param>
-    /// <param name="radio">The port's radio block (how to find the device when it is not open).</param>
+    /// <param name="radio">The port's radio block (how to find the device when it is not open), or
+    /// null when the port has none.</param>
     /// <param name="devicePathHint">The device path already known from the live radio or the config,
     /// or null to resolve it once the port is down.</param>
+    /// <param name="controlPath">The device the port's radio control is on, when that is known: where
+    /// the radio is looked for after it restarts.</param>
+    /// <param name="ccdiBaud">See <see cref="ITaitCodeplugWriter.Program"/>.</param>
     /// <param name="gateway">Node-host operations (port down / up, device resolution).</param>
     /// <param name="writer">The hardware seam.</param>
     /// <param name="backupDirectory">Where to snapshot the pre-change codeplug, or null.</param>
@@ -77,8 +84,10 @@ internal sealed partial class TaitProgrammingSession : IDisposable
         string portId,
         TaitProgramMode mode,
         TaitProgramPlan? plan,
-        PortRadioConfig radio,
+        PortRadioConfig? radio,
         string? devicePathHint,
+        string? controlPath,
+        int? ccdiBaud,
         ITaitProgrammingGateway gateway,
         ITaitCodeplugWriter writer,
         string? backupDirectory,
@@ -91,6 +100,8 @@ internal sealed partial class TaitProgrammingSession : IDisposable
         this.logger = logger;
         this.radio = radio;
         devicePath = devicePathHint;
+        this.controlPath = controlPath;
+        this.ccdiBaud = ccdiBaud;
         this.gateway = gateway;
         this.writer = writer;
         this.backupDirectory = backupDirectory;
@@ -235,7 +246,16 @@ internal sealed partial class TaitProgrammingSession : IDisposable
 
     private async Task ProgramAsync(CancellationToken cancellationToken)
     {
+        located = devicePath is null;
         string path = devicePath ?? await LocateAsync(cancellationToken).ConfigureAwait(false);
+        // Checked here as well as at the start, because a radio found by its serial number is only
+        // placed now.
+        if (TaitProgrammingPorts.InternalBoardReasonFor(path) is { } reason)
+        {
+            throw new InvalidOperationException(
+                $"the radio is on {reason}. Connect a programming lead there and choose its serial port");
+        }
+
         lock (gate)
         {
             devicePath = path;
@@ -244,7 +264,8 @@ internal sealed partial class TaitProgrammingSession : IDisposable
         Log($"port stopped; {(Plan is null ? "reading" : "programming")} the radio on {path}");
 
         var outcome = await Task.Run(
-            () => writer.Program(path, Plan, backupDirectory, Report, cancellationToken),
+            () => writer.Program(path, Plan, backupDirectory, Report, cancellationToken, ccdiBaud,
+                serial => gateway.GetPortConfig(PortId) is { } port ? gateway.RadioRefusal(port, serial) : null),
             cancellationToken).ConfigureAwait(false);
 
         lock (gate)
@@ -269,8 +290,23 @@ internal sealed partial class TaitProgrammingSession : IDisposable
     /// <see cref="RadioRestartWait"/> is reported and the port given back regardless - the
     /// supervisor's own bring-up retry gets the next few seconds' worth of attempts.
     /// </summary>
-    private async Task WaitForRadioAsync(string path, CancellationToken cancellationToken)
+    private async Task WaitForRadioAsync(string programmedOn, CancellationToken cancellationToken)
     {
+        if (radio is null)
+        {
+            return;   // no radio control on this port, so nothing to come back to
+        }
+
+        if (controlPath is null && !located && !string.IsNullOrWhiteSpace(radio.Serial))
+        {
+            // Found by serial number: it may be on another lead than the one that programmed it.
+            Log($"waiting for the radio with CCDI serial {radio.Serial} to restart");
+            bool back = await RelocateAsync(radio, cancellationToken).ConfigureAwait(false);
+            Log(back ? "the radio is answering again" : NotBack);
+            return;
+        }
+
+        string path = controlPath ?? programmedOn;
         Log($"waiting for the radio on {path} to restart and answer its control channel again");
         var deadline = clock.GetUtcNow() + RadioRestartWait;
         while (true)
@@ -283,9 +319,7 @@ internal sealed partial class TaitProgrammingSession : IDisposable
 
             if (clock.GetUtcNow() >= deadline)
             {
-                Log("the radio has not answered its control channel within " +
-                    $"{(int)RadioRestartWait.TotalSeconds} s; bringing the port back anyway - it will " +
-                    "run without radio control until the radio is back, and a port restart picks it up");
+                Log(NotBack);
                 return;
             }
 
@@ -293,12 +327,38 @@ internal sealed partial class TaitProgrammingSession : IDisposable
         }
     }
 
+    private static string NotBack =>
+        $"the radio has not answered its control channel within {(int)RadioRestartWait.TotalSeconds} s; " +
+        "bringing the port back anyway - it will run without radio control until the radio is back, and a " +
+        "port restart picks it up";
+
+    /// <summary>Wait for a radio known only by its serial number to answer on whichever lead it is on.</summary>
+    private async Task<bool> RelocateAsync(PortRadioConfig wanted, CancellationToken cancellationToken)
+    {
+        var deadline = clock.GetUtcNow() + RadioRestartWait;
+        while (clock.GetUtcNow() < deadline)
+        {
+            try
+            {
+                await gateway.ResolveDevicePathAsync(wanted, cancellationToken).ConfigureAwait(false);
+                return true;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // Still restarting. The scan says so by throwing.
+                await Task.Delay(RadioRestartPoll, clock, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        return false;
+    }
+
     private async Task<string> LocateAsync(CancellationToken cancellationToken)
     {
         // Only reached for a serial-bound radio whose port was not running, so the live handle could
         // not supply the path. The scan opens candidate serial ports, which is why it happens here -
         // with the port already down - rather than on the request thread.
-        Log($"looking for the radio with CCDI serial {radio.Serial}");
+        Log($"looking for the radio with CCDI serial {radio!.Serial}");
         return await gateway.ResolveDevicePathAsync(radio, cancellationToken).ConfigureAwait(false);
     }
 
@@ -424,7 +484,7 @@ internal sealed partial class TaitProgrammingSession : IDisposable
         TimeoutException when during is TaitProgramState.PowerCycle =>
             "the radio never entered programming mode. It only latches programming mode as it boots, so it has " +
             "to be power-cycled while the run is asking for it - and the programming lead has to be on " +
-            $"{devicePath ?? "the radio's data connector"}. ({ex.Message})",
+            $"{devicePath ?? "the radio's microphone socket"}. ({ex.Message})",
         TimeoutException =>
             $"the radio stopped answering while {DescribeState(during)}: {ex.Message}. It had already entered " +
             "programming mode, so this is the link or the radio refusing a command rather than a missed " +

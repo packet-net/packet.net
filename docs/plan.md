@@ -1455,6 +1455,17 @@ Most recent first. Format:
 What changed, why, where to look for details.
 ```
 
+### 2027-01-02 - Program a Tait that has a board inside it, before it has Radio control
+
+Programming was offered only for a port that already had a `tait-ccdi` radio, and only over that radio's own lead. A radio with an M9TWM CM108 board needs neither: its CCDI is off until it is programmed, and it programs only through the microphone socket, not the board. Operator page: [`operating/11-program-your-tait.md`](../operating/11-program-your-tait.md).
+
+- **Any saved port with a modem on this machine** gets a **Program a Tait radio** section (FlexRadio excepted). The run takes an optional `programmingPort`; `GET /api/v1/ports/{id}/radio/program/ports` lists the serial ports and why any cannot be used ([`TaitProgrammingPorts`](../src/Packet.Node.Core/Radios/Programming/TaitProgrammingPorts.cs)).
+- **The board's own serial ports are refused.** The radio obeys the programmer's `^` reset on the internal connector but never programs there, so a run would restart it for as long as it waited.
+- **The wrong radio is refused before anything is written**, now that the operator picks a lead rather than a radio: its serial number must match the port's Radio control and must not be another port's.
+- **`pdn-internal`** is offered, and is the default on a port whose sound card is the board. After a run the radio's serial number fills in Radio control in one click.
+- **A power-cycle is asked for only when needed.** Measured on a TM8110: the microphone socket sends the `v` banner 0.64 s into every start, with CCDI on the internal connector it answers the programmer with no power-cycle, and a CCDI `^` restarts the radio into the same window. The node sends that reset itself only where it has the radio open over CCDI on the programming lead: a radio that powers up in transparent mode would transmit it.
+- **Read from radio** reports every channel and where CCDI, audio and PTT are.
+
 ### 2027-01-02 - RELEASE: node-v0.84.0
 
 `node-v0.84.0` from 85e88e6d: the minimal Add port and sound card / PTT pickers (#1129) and the sound card levels (#1130). Seven assets, holds Latest. No `lib-v*`: no published library changed, so there is no downstream or TypeScript leg.

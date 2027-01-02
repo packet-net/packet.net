@@ -244,7 +244,7 @@ public sealed class TaitProgrammingServiceTests
 
         var thrown = await act.Should().ThrowAsync<TaitProgramStartException>();
         thrown.Which.Error.Should().Be(TaitProgramStartError.BadRequest);
-        thrown.Which.Message.Should().Contain("Radio control");
+        thrown.Which.Message.Should().Contain("programming lead");
     }
 
     [Fact]
@@ -429,6 +429,95 @@ public sealed class TaitProgrammingServiceTests
         info.Error.Should().NotContain("never entered programming mode");
     }
 
+    private const string Lead = "/dev/ttyUSB2";
+
+    [Fact]
+    public async Task A_port_with_no_radio_control_is_programmed_over_the_chosen_lead()
+    {
+        // The radio's CCDI is off until it has been programmed, so the port cannot have a radio yet.
+        await using var h = new Harness();
+        h.Gateway.Ports[Port] = new PortConfig { Id = Port, Transport = new OfdmFmTransportConfig { Device = "plughw:CARD=TaitCM108,DEV=0" } };
+        h.Gateway.Leads.Add(new TaitProgrammingPort(Lead, null, true, null));
+
+        await h.Service.StartReadAsync(Port, Lead);
+        await h.WaitForTerminalAsync(Port);
+
+        h.Gateway.Timeline.Should().Equal("down:vhf-1", $"read:{Lead}", "up:vhf-1");
+        h.Get(Port).State.Should().Be("done");
+        h.Writer.LastCcdiBaud.Should().BeNull("nothing says this radio speaks CCDI");
+    }
+
+    [Fact]
+    public async Task A_radio_controlled_on_another_lead_is_looked_for_there_afterwards()
+    {
+        await using var h = new Harness();
+        h.AddTaitPort(Port, devicePath: "/dev/ttyUSB0");
+        h.Gateway.Leads.Add(new TaitProgrammingPort(Lead, null, true, null));
+
+        await h.Service.StartReadAsync(Port, Lead);
+        await h.WaitForTerminalAsync(Port);
+
+        h.Gateway.Timeline.Should().Equal("down:vhf-1", $"read:{Lead}", "radio-back:/dev/ttyUSB0", "up:vhf-1");
+        h.Writer.LastCcdiBaud.Should().BeNull("the CCDI this node uses is not on the programming lead");
+    }
+
+    [Fact]
+    public async Task Only_a_radio_open_on_the_programming_lead_may_be_restarted_over_ccdi()
+    {
+        await using var h = new Harness();
+        h.AddTaitPort(Port, devicePath: "/dev/ttyUSB3");
+        await h.StartReadAsync(Port);
+        await h.WaitForTerminalAsync(Port);
+        h.Writer.LastCcdiBaud.Should().Be(28800);
+
+        h.Gateway.LivePath = null;   // configured, but nothing proves it is there
+        await h.StartReadAsync(Port);
+        await h.WaitForTerminalAsync(Port);
+        h.Writer.LastCcdiBaud.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("/dev/ttyUSB2", "in use by port 'hf' rig")]
+    [InlineData("/etc/passwd", "no serial port")]
+    public async Task A_lead_that_cannot_be_used_is_refused_before_the_port_is_touched(string chosen, string why)
+    {
+        await using var h = new Harness();
+        h.AddTaitPort(Port, devicePath: "/dev/ttyUSB0");
+        h.Gateway.Leads.Add(new TaitProgrammingPort(Lead, null, false, "in use by port 'hf' rig"));
+
+        var act = () => h.Service.StartReadAsync(Port, chosen);
+
+        (await act.Should().ThrowAsync<TaitProgramStartException>()).Which.Message.Should().Contain(why);
+        h.Gateway.Timeline.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task The_internal_boards_own_port_is_never_driven(bool running)
+    {
+        // The radio obeys the programmer's reset there but never programs, so it would restart for
+        // as long as the run waited.
+        const string board = "/dev/serial/by-id/usb-M9TWM_TaitInterface_20000005-I-if00-port0";
+        await using var h = new Harness();
+        h.AddTaitPort(Port, devicePath: running ? board : null, serial: running ? null : "19925369");
+        h.Gateway.ResolvesTo = board;
+
+        if (running)
+        {
+            await ((Func<Task>)(() => h.StartReadAsync(Port))).Should().ThrowAsync<TaitProgramStartException>()
+                .WithMessage("*microphone socket*");
+        }
+        else
+        {
+            await h.StartReadAsync(Port);
+            await h.WaitForTerminalAsync(Port);
+            h.Get(Port).Error.Should().Contain("microphone socket");
+        }
+
+        h.Gateway.Timeline.Should().NotContain(e => e.StartsWith("read:", StringComparison.Ordinal));
+    }
+
     private static CancellationTokenSource TestCts() => new(TimeSpan.FromSeconds(5));
 
     /// <summary>The service over fake node-host operations and a scripted codeplug writer.</summary>
@@ -508,6 +597,12 @@ public sealed class TaitProgrammingServiceTests
         private readonly List<string> timeline = [];
 
         internal Dictionary<string, PortConfig> Ports { get; } = new(StringComparer.Ordinal);
+
+        internal List<TaitProgrammingPort> Leads { get; } = [];
+
+        public IReadOnlyList<TaitProgrammingPort> ProgrammingPorts(PortConfig port) => Leads;
+
+        public string? RadioRefusal(PortConfig port, string? serial) => null;
 
         /// <summary>What the live radio's device path resolves to (null = the port is not running).</summary>
         internal string? LivePath { get; set; }
@@ -602,6 +697,9 @@ public sealed class TaitProgrammingServiceTests
         /// <summary>The plan the last call was handed - null on a read-only run.</summary>
         internal TaitProgramPlan? LastPlan { get; private set; }
 
+        /// <summary>The CCDI rate the last call was told it may restart the radio at.</summary>
+        internal int? LastCcdiBaud { get; private set; }
+
         /// <summary>What the scripted radio turns out to be set to.</summary>
         internal TaitRadioSettings Current { get; } = new(
             145_287_500, 145_287_500, "wide", "medium", "none", 6, "0095", "none", "none");
@@ -611,8 +709,11 @@ public sealed class TaitProgrammingServiceTests
             TaitProgramPlan? plan,
             string? backupDirectory,
             Action<TaitProgramState, double?, string> report,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            int? ccdiBaud = null,
+            Func<string?, string?>? refuse = null)
         {
+            LastCcdiBaud = ccdiBaud;
             Recorder?.Invoke($"{(plan is null ? "read" : "program")}:{devicePath}");
             LastPlan = plan;
             Entered.TrySetResult();

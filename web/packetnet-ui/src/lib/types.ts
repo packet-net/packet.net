@@ -1086,12 +1086,12 @@ export interface TuningEvent {
 // ---- Tait codeplug programming (server: Packet.Node.Core.Radios.Programming, #779) ----
 // The port editor's "Program radio" panel: write ONE channel - frequency, bandwidth, power - into
 // the attached Tait TM8100/TM8200, optionally applying a PDN upgrade profile on top. A run takes
-// the port off the air for a few minutes, needs the operator to power-cycle the radio when asked,
+// the port off the air for a few minutes, may need the operator to power-cycle the radio when asked,
 // and always puts the port back. POST .../radio/program starts one (admin, audited);
 // GET .../radio/program/events streams it (SSE `program` events, read scope).
 export type TaitProgramBandwidth = "narrow" | "medium" | "wide";
 export type TaitProgramPower = "verylow" | "low" | "medium" | "high";
-export type TaitProgramProfile = "none" | "pdn-basic" | "pdn-extra";
+export type TaitProgramProfile = "none" | "pdn-basic" | "pdn-extra" | "pdn-internal";
 export type TaitProgramState =
   | "starting" | "power-cycle" | "reading" | "writing" | "restoring" | "done" | "failed" | "cancelled";
 export type TaitProgramEventKind = "state" | "progress" | "log";
@@ -1107,6 +1107,34 @@ export interface TaitProgramRequest {
   power: TaitProgramPower;
   profile: TaitProgramProfile;
   replaceChannelTable?: boolean;
+  // The serial port the programming lead is on, from radioProgramPorts. Omitted = the port's own
+  // radio control lead.
+  programmingPort?: string;
+}
+// A serial port the programming lead could be on (GET /ports/{id}/radio/program/ports).
+export interface TaitProgrammingPort {
+  devicePath: string;
+  name?: string | null;
+  usable: boolean;
+  reason?: string | null;
+}
+export interface TaitRadioChannel {
+  rxFrequencyHz: number;
+  txFrequencyHz: number;
+  bandwidth: TaitProgramBandwidth | "unknown";
+  power: TaitProgramPower | "off" | "unknown";
+  rxTone: string;
+  txTone: string;
+}
+// Where the radio's CCDI, audio and PTT are. Null = the codeplug does not say.
+export interface TaitRadioConnections {
+  ccdi?: boolean | null;
+  ccdiBaud?: number | null;
+  dataPort?: "mic" | "aux" | "internal" | null;
+  rxTap?: string | null;
+  txTap?: string | null;
+  pttInput?: "aux" | "internal" | "both" | "none" | null;
+  txTimerSeconds?: number | null;
 }
 export interface TaitProgramPlanInfo {
   rxFrequencyHz: number;
@@ -1129,6 +1157,8 @@ export interface TaitRadioSettings {
   databaseVersion?: string | null;
   rxTone?: string | null;
   txTone?: string | null;
+  channels?: TaitRadioChannel[] | null;
+  data?: TaitRadioConnections | null;
 }
 export interface TaitProgramInfo {
   portId: string;
