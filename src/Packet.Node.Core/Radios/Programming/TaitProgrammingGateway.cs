@@ -19,6 +19,13 @@ internal interface ITaitProgrammingGateway
     /// <summary>The port's live config baseline, or null when the id is unknown.</summary>
     PortConfig? GetPortConfig(string portId);
 
+    /// <summary>The serial ports a programming lead could be on, for a run on this port.</summary>
+    IReadOnlyList<TaitProgrammingPort> ProgrammingPorts(PortConfig port);
+
+    /// <summary>Why the radio with this serial number must not be written for this port, or null. The
+    /// operator picks a lead, not a radio, so this is what catches a lead in the wrong one.</summary>
+    string? RadioRefusal(PortConfig port, string? serial);
+
     /// <summary>
     /// The serial device this port's <b>open</b> Tait CCDI radio is on, or null when the port is not
     /// running, has no radio attached, or its radio is not a locally-cabled Tait. Read while the
@@ -83,6 +90,42 @@ internal sealed partial class NodeHostProgrammingGateway : ITaitProgrammingGatew
 
     /// <inheritdoc/>
     public PortConfig? GetPortConfig(string portId) => host.Supervisor?.GetPortConfig(portId);
+
+    /// <inheritdoc/>
+    public IReadOnlyList<TaitProgrammingPort> ProgrammingPorts(PortConfig port) =>
+        TaitProgrammingPorts.List(
+            host.Config.Current,
+            port,
+            host.Config.Current.Ports
+                .Where(p => p.Id != port.Id)
+                .Select(p => (p.Id, Path: LiveRadioDevicePath(p.Id)))
+                .Where(p => p.Path is not null)
+                .GroupBy(p => p.Path!, StringComparer.Ordinal)
+                .ToDictionary(g => g.Key, g => $"port '{g.First().Id}' radio", StringComparer.Ordinal));
+
+    /// <inheritdoc/>
+    public string? RadioRefusal(PortConfig port, string? serial) =>
+        RadioRefusal(host.Config.Current, port, serial);
+
+    internal static string? RadioRefusal(NodeConfig config, PortConfig port, string? serial)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(port);
+        if (string.IsNullOrWhiteSpace(port.Radio?.Serial))
+        {
+            return config.Ports.FirstOrDefault(p => p.Id != port.Id && Same(p.Radio?.Serial, serial)) is { } owner
+                ? $"this is radio s/n {serial}, which belongs to port '{owner.Id}' - nothing was written"
+                : null;
+        }
+
+        return Same(port.Radio.Serial, serial)
+            ? null
+            : $"this is radio s/n {serial ?? "?"}, but port '{port.Id}' is set to use s/n {port.Radio.Serial} - nothing was " +
+              "written. Check which radio the lead is in, or change the serial number under Radio control";
+
+        static bool Same(string? a, string? b) =>
+            !string.IsNullOrWhiteSpace(a) && string.Equals(a.Trim(), b?.Trim(), StringComparison.OrdinalIgnoreCase);
+    }
 
     /// <inheritdoc/>
     public string? LiveRadioDevicePath(string portId)

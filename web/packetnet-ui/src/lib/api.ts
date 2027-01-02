@@ -19,7 +19,7 @@ import type { SoundCardLevels, SoundCardReading, SoundCardTone,
   TotpEnrollBeginResponse, TotpEnrollCompleteResponse, TotpEnrollState, NodeApp, AppPackage,
   AppIdentityRequest, AvailableApp, InstallOutcome, TailscaleStatus, SystemInfo,
   TuningStartRequest, TuningSessionInfo, TuningEvent,
-  TaitProgramRequest, TaitProgramInfo, TaitProgramEvent, TaitTestTxResult,
+  TaitProgramRequest, TaitProgrammingPort, TaitProgramInfo, TaitProgramEvent, TaitTestTxResult,
   RigStatus, AudioDeviceScan, RigScan, RigModelCatalogue, SoundModemQualitySnapshot, NinoModeCatalogue,
 } from "./types";
 import * as mock from "./mock";
@@ -395,7 +395,10 @@ export const api = {
   // its { error } as a thrown Error. Watch it with subscribeRadioProgram(id, ...).
   startRadioProgram: (id: string, body: TaitProgramRequest) => startRadioProgram(id, body),
   // Read the radio's codeplug without writing it: same port-down and power-cycle, nothing written.
-  readRadioProgram: (id: string) => readRadioProgram(id),
+  readRadioProgram: (id: string, programmingPort?: string) => readRadioProgram(id, programmingPort),
+  // The serial ports the programming lead could be on. Opens nothing.
+  radioProgramPorts: (id: string) =>
+    get<TaitProgrammingPort[]>(`/ports/${encodeURIComponent(id)}/radio/program/ports`, () => mock.TAIT_PROGRAMMING_PORTS),
   // Key the port's Tait briefly and read its power detectors. TRANSMITS.
   radioTestTx: (id: string, milliseconds?: number) => radioTestTx(id, milliseconds),
   // The run on a port - live or the last one that finished - or null when there has been none since
@@ -931,14 +934,15 @@ async function startRadioProgram(id: string, body: TaitProgramRequest): Promise<
 
 // Start a READ-ONLY run: the radio's codeplug is read back and reported in the run's `current`,
 // and nothing is written. Watched on the same feed as a write.
-async function readRadioProgram(id: string): Promise<TaitProgramInfo> {
+async function readRadioProgram(id: string, programmingPort?: string): Promise<TaitProgramInfo> {
   if (MODE === "mock") {
     await new Promise((r) => setTimeout(r, 200));
     return mock.readRadioProgram(id);
   }
   const res = await authFetch(`/ports/${encodeURIComponent(id)}/radio/program/read`, {
     method: "POST",
-    headers: { accept: "application/json" },
+    headers: { "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify({ programmingPort }),
   });
   if (!res.ok) throw new Error(await errorMessage(res, `Could not read the radio on '${id}' (${res.status}).`));
   return ((await res.json()) as { run: TaitProgramInfo }).run;

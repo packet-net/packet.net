@@ -17,6 +17,8 @@ namespace Packet.Node.Api;
 ///   <item><c>POST /api/v1/ports/{id}/radio/program/read</c> - start a <b>read-only</b> run: the
 ///     same port-down and power-cycle, no write. The settings read off the radio land in the run's
 ///     <c>current</c>. Same refusals as a write.</item>
+///   <item><c>GET /api/v1/ports/{id}/radio/program/ports</c> - the serial ports the programming
+///     lead could be on, and why any cannot be used. Opens nothing.</item>
 ///   <item><c>GET /api/v1/ports/{id}/radio/program</c> - the run on this port, live or last
 ///     finished (404 when there has been none).</item>
 ///   <item><c>GET /api/v1/ports/{id}/radio/program/events</c> - SSE feed of the run: state changes,
@@ -43,6 +45,11 @@ public static class PdnRadioProgrammingApi
                 ? Results.Ok(info)
                 : Results.NotFound(new { error = $"no codeplug programming run on port '{id}'" }));
 
+        read.MapGet("/ports/{id}/radio/program/ports", (string id, TaitProgrammingService programming)
+            => programming.Ports(id) is { } ports
+                ? Results.Ok(ports)
+                : Results.NotFound(new { error = $"no port '{id}' in this node's config" }));
+
         // The marker is what lets the browser's EventSource present its JWT as ?access_token=
         // (no header API); without it this feed 401s on an auth-on node.
         read.MapGet("/ports/{id}/radio/program/events", ProgramEventsAsync)
@@ -67,6 +74,7 @@ public static class PdnRadioProgrammingApi
             ctx, clock, "radio_program", id, "requested",
             $"rxHz={body?.RxFrequencyHz} txHz={body?.TxFrequencyHz} bandwidth={body?.Bandwidth} " +
             $"power={body?.Power} profile={body?.Profile} replaceChannelTable={body?.ReplaceChannelTable} " +
+            $"programmingPort={body?.ProgrammingPort} " +
             "- rewrites the radio's codeplug and stops the port");
 
         try
@@ -93,13 +101,29 @@ public static class PdnRadioProgrammingApi
         TimeProvider clock,
         CancellationToken ct)
     {
+        // Read by hand: a bound body makes the route demand a JSON content type, and a read of the
+        // port's own radio has always been a bare POST.
+        TaitProgramReadRequest? body = null;
+        if (ctx.Request.HasJsonContentType() && ctx.Request.ContentLength is not 0)
+        {
+            try
+            {
+                body = await ctx.Request.ReadFromJsonAsync<TaitProgramReadRequest>(ct).ConfigureAwait(false);
+            }
+            catch (JsonException)
+            {
+                return Results.BadRequest(new { error = "the body is not valid JSON" });
+            }
+        }
+
         audit.RecordRest(
             ctx, clock, "radio_program_read", id, "requested",
-            "reads the radio's codeplug and stops the port; writes nothing");
+            "reads the radio's codeplug and stops the port; writes nothing. " +
+            $"programmingPort={body?.ProgrammingPort}");
 
         try
         {
-            var info = await programming.StartReadAsync(id, ct).ConfigureAwait(false);
+            var info = await programming.StartReadAsync(id, body?.ProgrammingPort, ct).ConfigureAwait(false);
             return Results.Ok(new { run = info, caveat = TaitProgramCaveat.ReadText });
         }
         catch (TaitProgramStartException ex)

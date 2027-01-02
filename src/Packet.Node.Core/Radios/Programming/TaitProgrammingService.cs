@@ -3,6 +3,7 @@ using System.Threading.Channels;
 using Microsoft.Extensions.Logging;
 using Packet.Node.Core.Configuration;
 using Packet.Node.Core.Hosting;
+using Packet.Node.Core.Rigs;
 
 namespace Packet.Node.Core.Radios.Programming;
 
@@ -150,7 +151,7 @@ public sealed partial class TaitProgrammingService : IAsyncDisposable
             throw new TaitProgramStartException(TaitProgramStartError.BadRequest, parseError);
         }
 
-        return await StartAsync(portId, TaitProgramMode.Program, plan, cancellationToken).ConfigureAwait(false);
+        return await StartAsync(portId, TaitProgramMode.Program, plan, request!.ProgrammingPort, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -161,33 +162,54 @@ public sealed partial class TaitProgrammingService : IAsyncDisposable
     /// reasons a write is.
     /// </summary>
     /// <param name="portId">The port whose attached radio to read.</param>
+    /// <param name="programmingPort">The serial port the programming lead is on, or null for the
+    /// port's own radio control lead.</param>
     /// <param name="cancellationToken">Abandons the <em>start</em> (not the run it starts).</param>
     /// <exception cref="TaitProgramStartException">The run was refused.</exception>
-    public Task<TaitProgramInfo> StartReadAsync(string portId, CancellationToken cancellationToken = default)
+    public Task<TaitProgramInfo> StartReadAsync(
+        string portId, string? programmingPort = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(portId);
-        return StartAsync(portId, TaitProgramMode.Read, plan: null, cancellationToken);
+        return StartAsync(portId, TaitProgramMode.Read, plan: null, programmingPort, cancellationToken);
+    }
+
+    /// <summary>The serial ports the programming lead could be on, or null for an unknown port. Only
+    /// looks at what is plugged in: nothing is opened.</summary>
+    /// <param name="portId">The port whose radio is to be programmed.</param>
+    public IReadOnlyList<TaitProgrammingPort>? Ports(string portId)
+    {
+        ArgumentNullException.ThrowIfNull(portId);
+        return gateway.GetPortConfig(portId) is { } port ? gateway.ProgrammingPorts(port) : null;
     }
 
     private async Task<TaitProgramInfo> StartAsync(
-        string portId, TaitProgramMode mode, TaitProgramPlan? plan, CancellationToken cancellationToken)
+        string portId, TaitProgramMode mode, TaitProgramPlan? plan, string? programmingPort,
+        CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
 
         await startGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var radio = Preflight(portId);
+            var radio = Preflight(portId, programmingPort);
 
             // The device path is free while the port is still up: the live CCDI driver knows exactly
             // which device it is talking to. A port-bound radio's config answers even when the port
             // is down. Only a serial-bound radio on a stopped port is left to a scan, which the run
             // does after the teardown (a scan cannot see a device the node holds open).
-            string? devicePath = gateway.LiveRadioDevicePath(portId)
-                ?? (string.IsNullOrWhiteSpace(radio.Port) ? null : radio.Port);
+            string? live = gateway.LiveRadioDevicePath(portId);
+            string? controlPath = live ?? (string.IsNullOrWhiteSpace(radio?.Port) ? null : radio.Port);
+            string? devicePath = string.IsNullOrWhiteSpace(programmingPort) ? controlPath : programmingPort;
+
+            // Only a radio this node has open over CCDI on the programming lead itself may be
+            // restarted over CCDI: the config alone does not prove what is on the other end.
+            int? ccdiBaud = live is not null && devicePath is not null && radio is not null
+                && ClaimedSerialDevices.Canonicalise(live) == ClaimedSerialDevices.Canonicalise(devicePath)
+                    ? radio.Baud
+                    : null;
 
             var session = new TaitProgrammingSession(
-                portId, mode, plan, radio, devicePath, gateway, writer, backupDirectory, logger, clock);
+                portId, mode, plan, radio, devicePath, controlPath, ccdiBaud, gateway, writer, backupDirectory, logger, clock);
             // Preflight has already established that anything here is terminal, so superseding it
             // is safe - and releases its cancellation source.
             if (runs.TryRemove(portId, out var previous))
@@ -279,19 +301,28 @@ public sealed partial class TaitProgrammingService : IAsyncDisposable
         startGate.Dispose();
     }
 
-    /// <summary>The checks a run has to pass before a port is touched, returning the radio block it
-    /// will program.</summary>
-    private PortRadioConfig Preflight(string portId)
+    /// <summary>The checks a run has to pass before a port is touched, returning the port's radio
+    /// block, or null when it has none (the radio is then reached through the programming lead
+    /// only).</summary>
+    private PortRadioConfig? Preflight(string portId, string? programmingPort)
     {
         var port = gateway.GetPortConfig(portId)
             ?? throw new TaitProgramStartException(
                 TaitProgramStartError.NotFound, $"no port '{portId}' in this node's config");
 
+        bool leadChosen = !string.IsNullOrWhiteSpace(programmingPort);
         if (port.Radio is not { } radio)
         {
-            throw new TaitProgramStartException(
-                TaitProgramStartError.BadRequest,
-                $"port '{portId}' has no radio attached - turn Radio control on and save the port first");
+            if (!leadChosen)
+            {
+                throw new TaitProgramStartException(
+                    TaitProgramStartError.BadRequest,
+                    $"port '{portId}' has no radio attached, so say which serial port the programming lead is on");
+            }
+
+            CheckLead(port, programmingPort!);
+            CheckFree(portId);
+            return null;
         }
 
         if (!RadioKinds.Is(radio.Kind, RadioKinds.TaitCcdi))
@@ -310,7 +341,18 @@ public sealed partial class TaitProgrammingService : IAsyncDisposable
                 "into - or with the tait-codeplug CLI at the head-end.");
         }
 
-        if (string.IsNullOrWhiteSpace(radio.Serial) && string.IsNullOrWhiteSpace(radio.Port))
+        if (leadChosen)
+        {
+            CheckLead(port, programmingPort!);
+        }
+        else if ((gateway.LiveRadioDevicePath(portId) ?? radio.Port) is { Length: > 0 } control
+            && TaitProgrammingPorts.InternalBoardReasonFor(control) is { } reason)
+        {
+            throw new TaitProgramStartException(
+                TaitProgramStartError.BadRequest,
+                $"the radio on port '{portId}' is controlled through {reason}. Connect a programming lead there and choose its serial port");
+        }
+        else if (string.IsNullOrWhiteSpace(radio.Serial) && string.IsNullOrWhiteSpace(radio.Port))
         {
             throw new TaitProgramStartException(
                 TaitProgramStartError.BadRequest,
@@ -318,6 +360,29 @@ public sealed partial class TaitProgrammingService : IAsyncDisposable
                 "nothing to program");
         }
 
+        CheckFree(portId);
+        return radio;
+    }
+
+    /// <summary>Refuse a serial port the programming lead cannot be on. The list is what is plugged
+    /// in, so this also keeps a request from opening an arbitrary path.</summary>
+    private void CheckLead(PortConfig port, string programmingPort)
+    {
+        string wanted = ClaimedSerialDevices.Canonicalise(programmingPort);
+        var match = gateway.ProgrammingPorts(port)
+            .FirstOrDefault(p => ClaimedSerialDevices.Canonicalise(p.DevicePath) == wanted)
+            ?? throw new TaitProgramStartException(
+                TaitProgramStartError.BadRequest,
+                $"there is no serial port '{programmingPort}' on this machine - is the programming lead plugged in?");
+        if (!match.Usable)
+        {
+            throw new TaitProgramStartException(
+                TaitProgramStartError.BadRequest, $"'{programmingPort}' cannot be used: {match.Reason}");
+        }
+    }
+
+    private void CheckFree(string portId)
+    {
         if (runs.TryGetValue(portId, out var existing) && !existing.IsTerminal)
         {
             throw new TaitProgramStartException(
@@ -330,8 +395,6 @@ public sealed partial class TaitProgrammingService : IAsyncDisposable
                 TaitProgramStartError.Conflict,
                 $"port '{portId}' is busy with a tuning session - stop it first");
         }
-
-        return radio;
     }
 
     [LoggerMessage(EventId = 7790, Level = LogLevel.Information,

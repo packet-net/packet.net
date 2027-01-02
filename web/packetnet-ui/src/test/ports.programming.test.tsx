@@ -11,7 +11,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, waitFor, fireEvent, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { AuthProvider } from "@/app/auth";
-import { Ports, isProgrammableRadio, parseFrequencyHz } from "@/screens/ports";
+import { Ports, canProgramTait, isProgrammableRadio, parseFrequencyHz } from "@/screens/ports";
 import { api } from "@/lib/api";
 import { NODE_CONFIG } from "@/lib/mock";
 import { unfold } from "./helpers/editor";
@@ -32,6 +32,15 @@ const TAIT_PORT: PortConfig = {
   profile: null, ax25: null, kiss: null, beacon: null,
   radio: { kind: "tait-ccdi", serial: "19925328", baud: 28800 },
 };
+
+// A sound card port on a board inside the radio, with no Radio control yet: the radio has to be
+// programmed before it can have any.
+const BOARD_PORT: PortConfig = {
+  id: "vhf-1", enabled: true,
+  transport: { kind: "ofdm-fm", device: "plughw:CARD=TaitCM108,DEV=0", ptt: "cm108:/dev/hidraw0", occupiedBandwidthKhz: 16 },
+  profile: null, ax25: null, kiss: null, beacon: null,
+};
+const LEAD = "/dev/serial/by-id/usb-Silicon_Labs_CP2102_0001-if00-port0";
 
 // The same port with its radio on a head-end: no local programming interface.
 const HEAD_END_PORT: PortConfig = {
@@ -113,6 +122,7 @@ async function openEditor(portId: string): Promise<void> {
   fireEvent.click(within(card!).getByRole("button", { name: "Edit" }));
   await waitFor(() => expect(screen.getByText(`Edit port — ${portId}`)).toBeInTheDocument());
   unfold("advanced");
+  if (screen.queryByTestId("section-tait")) unfold("tait");
 }
 
 beforeEach(() => {
@@ -286,7 +296,7 @@ describe("PortEditor - the Program radio panel", () => {
     await screen.findByText("Read this radio?");
     fireEvent.click(screen.getByRole("button", { name: /^Read from radio$/ }));
 
-    await waitFor(() => expect(read).toHaveBeenCalledWith("vhf-1"));
+    await waitFor(() => expect(read).toHaveBeenCalledWith("vhf-1", undefined));
     // Nothing was written, and the form now says what the radio is actually set to.
     await waitFor(() => expect(within(panel).getByLabelText("Frequency")).toHaveValue("145.287500"));
     expect(within(panel).getByLabelText("Bandwidth")).toHaveValue("wide");
@@ -425,6 +435,102 @@ const TEST_TX_OK: TaitTestTxResult = {
   notes: ["The VSWR figure is an ESTIMATE from uncalibrated detectors."],
   samples: 8,
 };
+
+describe("PortEditor - programming a Tait with a board inside it", () => {
+  it("is offered before the port has Radio control, but not where the radio is no Tait", () => {
+    expect(canProgramTait(BOARD_PORT)).toBe(true);
+    expect(canProgramTait({ ...BOARD_PORT, transport: { kind: "soundmodem", device: "flex:1", mode: "afsk1200" } as PortConfig["transport"] })).toBe(false);
+    expect(canProgramTait(HEAD_END_PORT)).toBe(false);
+    expect(canProgramTait(BARE_PORT)).toBe(false);
+  });
+
+  it("picks the mic lead and the internal wiring, and never offers the board's own ports", async () => {
+    seedConfig(BOARD_PORT);
+    const start = vi.spyOn(api, "startRadioProgram").mockResolvedValue(RUN);
+    await mountPorts();
+    await openEditor("vhf-1");
+    const panel = screen.getByTestId("radio-programming");
+    const lead = within(panel).getByLabelText<HTMLSelectElement>("Programming lead");
+    await waitFor(() => expect(lead.value).toBe(LEAD));
+    const board = within(lead).getAllByRole<HTMLOptionElement>("option").filter((o) => o.textContent?.includes("M9TWM"));
+    expect(board).toHaveLength(2);
+    expect(board.every((o) => o.disabled)).toBe(true);
+
+    fillChannel(panel, "146.5");
+    fireEvent.click(within(panel).getByRole("button", { name: /Program radio/ }));
+    fireEvent.click(within(await screen.findByRole("dialog", { name: /Program this radio/ })).getByRole("button", { name: /Program radio/ }));
+    await waitFor(() => expect(start).toHaveBeenCalledWith("vhf-1", expect.objectContaining({
+      rxFrequencyHz: 146_500_000, profile: "pdn-internal", programmingPort: LEAD,
+    })));
+  });
+
+  it("does not assume the internal wiring for another sound card on the same machine", async () => {
+    seedConfig({ ...BOARD_PORT, transport: { ...BOARD_PORT.transport, device: "plughw:CARD=Device,DEV=0" } as PortConfig["transport"] });
+    await mountPorts();
+    await openEditor("vhf-1");
+    const panel = screen.getByTestId("radio-programming");
+    await waitFor(() => expect(within(panel).getByLabelText<HTMLSelectElement>("Programming lead").value).toBe(LEAD));
+    expect(within(panel).getByRole("radio", { name: /pdn-internal/ })).not.toBeChecked();
+  });
+
+  it("names the lead it asks about, and never moves to another one if that goes away", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      seedConfig(BOARD_PORT);
+      const ports = vi.spyOn(api, "radioProgramPorts").mockResolvedValue([{ devicePath: LEAD, name: "usb-CP2102-if00", usable: true }]);
+      const read = vi.spyOn(api, "readRadioProgram");
+      await mountPorts();
+      await openEditor("vhf-1");
+      const panel = screen.getByTestId("radio-programming");
+      await waitFor(() => expect(within(panel).getByRole("button", { name: /Read from radio/ })).toBeEnabled());
+      fireEvent.click(within(panel).getByRole("button", { name: /Read from radio/ }));
+      const dialog = await screen.findByRole("dialog", { name: /Read this radio/ });
+      expect(dialog).toHaveTextContent("CP2102");
+      ports.mockResolvedValue([{ devicePath: "/dev/ttyUSB9", name: "usb-Other-if00", usable: true }]);
+      await vi.advanceTimersByTimeAsync(3100);
+      await waitFor(() => expect(within(dialog).getByRole("button", { name: /Read from radio/ })).toBeDisabled());
+      expect(read).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("will not start without a lead, and says to plug one in", async () => {
+    seedConfig(BOARD_PORT);
+    vi.spyOn(api, "radioProgramPorts").mockResolvedValue([]);
+    await mountPorts();
+    await openEditor("vhf-1");
+    const panel = screen.getByTestId("radio-programming");
+    await within(panel).findByText(/Connect a USB programming lead/);
+    expect(within(panel).getByRole("button", { name: /Read from radio/ })).toBeDisabled();
+  });
+
+  it("keeps the internal wiring selected after reading an unprovisioned radio, and lists its channels", async () => {
+    seedConfig(BOARD_PORT);
+    const ch = { rxFrequencyHz: 145_287_500, txFrequencyHz: 145_287_500, bandwidth: "wide" as const, power: "low" as const, rxTone: "none", txTone: "none" };
+    vi.spyOn(api, "radioProgram").mockResolvedValue({
+      ...READ_RUN,
+      current: { ...READ_RUN.current!, profile: "none", channels: [ch, { ...ch, rxFrequencyHz: 145_300_000 }], data: { ccdi: false } },
+    });
+    await mountPorts();
+    await openEditor("vhf-1");
+    const panel = screen.getByTestId("radio-programming");
+    await waitFor(() => expect(within(panel).getByLabelText<HTMLInputElement>("Frequency").value).toBe("145.287500"));
+    await waitFor(() => expect(within(panel).getByRole("radio", { name: /pdn-internal/ })).toBeChecked());
+    expect(within(within(panel).getByLabelText("Channels in the radio")).getAllByRole("row")).toHaveLength(3);
+    expect(within(panel).queryByRole("button", { name: /Turn on Radio control/ })).toBeNull();
+  });
+
+  it("turns Radio control on from the radio it has just programmed", async () => {
+    seedConfig(BOARD_PORT);
+    vi.spyOn(api, "radioProgram").mockResolvedValue({ ...RUN, plan: { ...RUN.plan!, profile: "pdn-internal" } });
+    await mountPorts();
+    await openEditor("vhf-1");
+    fireEvent.click(await screen.findByRole("button", { name: /Turn on Radio control/ }));
+    expect(await screen.findByDisplayValue("19925328")).toBeInTheDocument();
+    expect(screen.getByText(/Save the port to start using it/)).toBeInTheDocument();
+  });
+});
 
 describe("PortEditor - the Test transmit panel", () => {
   it("says out loud that it transmits, and needs confirming before it does", async () => {
