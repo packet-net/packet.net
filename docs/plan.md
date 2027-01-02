@@ -1455,6 +1455,14 @@ Most recent first. Format:
 What changed, why, where to look for details.
 ```
 
+### 2027-01-02 - Add port asks for the essentials; sound cards and PTT are picked, not typed
+
+The port editor's Add screen now holds the port id, the connection and (except on `ofdm-fm`, which ignores what it writes) the radio preset. NET/ROM, the UK packet map and an Advanced section (AX.25 compatibility, radio control, rig control, advanced parameters) are folded sections of an existing port's Edit screen; a field the node rejects unfolds its section.
+
+- **Audio device and PTT are lists** on `soundmodem` and `ofdm-fm` ports, from the new read-scoped `GET /api/v1/audio/devices` ([`AudioDeviceScanner`](../src/Packet.Node.Core/Audio/AudioDeviceScanner.cs), over the new `pdn-soundmodem-linux` reference, which moves with the `pdn-soundmodem` pin). Cards are offered by ALSA card id, marked when another port or service uses them and when the node may not open them. On a new port a card with CM108-type GPIO brings that PTT line with it. A typed value is always possible, and a stored value the list does not hold is kept and shown.
+- **The `.deb` can use them.** It puts `packetnet` in the `audio` group, ships `70-packetnet.rules` (CM108-family and AIOC PTT for that group, the same rules as pdn-soundmodem) and depends on `libasound2`; before, a packaged node could not open a sound card. The install smoke test checks all three.
+- **`occupiedBandwidthKhz` is "Wide (25kHz spacing)" (16) or "Narrow (12.5kHz spacing)" (11)** in the editor. A port added from the panel is narrow unless told otherwise; before, it had no cap. The config field is unchanged, and a port with another value or none keeps it.
+
 ### 2026-12-29 - RELEASE: the dependency wave and release cascade, closed
 
 The 2026-12-28 package wave was released through every consumer and the chain closed:

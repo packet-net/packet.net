@@ -22,6 +22,17 @@ case "$1" in
     if getent group dialout >/dev/null; then
       usermod -aG dialout packetnet || true
     fi
+    # Sound cards (/dev/snd/*) are root:audio 0660, and 70-packetnet.rules gives the same group
+    # the hidraw node of a CM108-type interface, which is its PTT. Apply the rule to what is
+    # already plugged in, before the service starts below.
+    if getent group audio >/dev/null; then
+      usermod -aG audio packetnet || true
+    fi
+    if [ -d /run/udev ] && command -v udevadm >/dev/null; then
+      udevadm control --reload-rules >/dev/null 2>&1 || true
+      udevadm trigger --subsystem-match=hidraw --action=change >/dev/null 2>&1 || true
+      udevadm settle --timeout=5 >/dev/null 2>&1 || true
+    fi
     # Where a generated self-signed TLS cert (management.https) is persisted - owned
     # by the service user so it can write the .pfx on first start (HTTPS is opt-in;
     # this just makes the dir ready). 0750 keeps the private key non-world-readable.

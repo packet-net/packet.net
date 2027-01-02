@@ -5,7 +5,7 @@ else's network - the wrong frequency, the wrong channel list, and none of the
 data-mode settings PDN wants. Traditionally that means the Windows CPS, a copy of
 the right programming database, and a Windows machine near the radio.
 
-You don't need any of that. **Edit the port → Program radio** writes the radio's
+You don't need any of that. **Edit the port → Advanced → Program radio** writes the radio's
 codeplug over the same programming cable, from the node, in a browser.
 
 There is a **Read from radio** button next to it that does the read half only: it
@@ -36,7 +36,7 @@ written, and says so.
 
 ## Doing it
 
-1. **Ports → the port → Edit**, and scroll to **Program radio**.
+1. **Ports → the port → Edit**, open **Advanced**, and scroll to **Program radio**.
 2. Optionally press **Read from radio** first. That runs everything below except
    the write, and comes back with the radio's frequency, bandwidth, power, tones,
    channel count and codeplug database version - with the form filled in from them,

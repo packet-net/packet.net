@@ -235,6 +235,15 @@ public sealed class ClientContractFixtureTests
             new RigStatus("vhf-1", false, "flrig", "127.0.0.1:12345", null, null, null, [],
                 "unknown", null, null, null, null, null, null),
         },
+        ["AudioDeviceScan.json"] = new AudioDeviceScan(
+        [
+            new AudioScanDevice("plughw:CARD=Device,DEV=0", "C-Media USB PnP Sound Device", "cm108:/dev/hidraw0", null, Accessible: true),
+            new AudioScanDevice("plughw:CARD=CODEC,DEV=0", "USB Audio CODEC", null, "port 'hf'", Accessible: false),
+        ],
+        [
+            new PttScanDevice("cm108:/dev/hidraw0", "C-Media USB PnP Sound Device, GPIO 3 (/dev/hidraw0)", "cm108", null, Accessible: true),
+            new PttScanDevice("serial:/dev/ttyUSB0:rts", "RTS on /dev/ttyUSB0", "serial", "port 'hf' rig", Accessible: true),
+        ]),
         ["RigScan.json"] = new RigScan(
         [
             new RigScanDevice("/dev/ttyUSB3", "/dev/serial/by-id/usb-Icom_Inc._IC-7300-if00-port0",

@@ -2,7 +2,7 @@ Package: packetnet
 Version: @VERSION@
 Architecture: @ARCH@
 Maintainer: Tom Fanning <tom@m0lte.uk>
-Depends: adduser, curl, @LIBC_DEPENDS@, polkitd | policykit-1, libhamlib-utils
+Depends: adduser, curl, @LIBC_DEPENDS@, polkitd | policykit-1, libhamlib-utils, libasound2t64 | libasound2
 Recommends: python3, avahi-daemon, avahi-utils
 Section: hamradio
 Priority: optional

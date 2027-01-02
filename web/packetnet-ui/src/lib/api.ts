@@ -20,7 +20,7 @@ import type {
   AppIdentityRequest, AvailableApp, InstallOutcome, TailscaleStatus, SystemInfo,
   TuningStartRequest, TuningSessionInfo, TuningEvent,
   TaitProgramRequest, TaitProgramInfo, TaitProgramEvent, TaitTestTxResult,
-  RigStatus, RigScan, RigModelCatalogue, SoundModemQualitySnapshot, NinoModeCatalogue,
+  RigStatus, AudioDeviceScan, RigScan, RigModelCatalogue, SoundModemQualitySnapshot, NinoModeCatalogue,
 } from "./types";
 import * as mock from "./mock";
 import { passkeysAvailable } from "./secureContext";
@@ -337,6 +337,10 @@ export const api = {
   // may be null — matched the curated table but not the local hamlib catalogue, so the operator
   // picks the model). The PortEditor rig section's "Scan for rigs" button drives this.
   scanRigs: () => get<RigScan>("/rigs/scan", () => mock.RIG_SCAN),
+  // The node's sound cards and PTT lines (GET /api/v1/audio/devices, read scope). `port` is the
+  // port being edited, so its own card is not reported as in use.
+  audioDevices: (port?: string) =>
+    get<AudioDeviceScan>(`/audio/devices${port ? `?port=${encodeURIComponent(port)}` : ""}`, () => mock.AUDIO_DEVICES),
   // The node's local hamlib model catalogue (GET /api/v1/rigs/models, read scope) — the rig
   // section's searchable model picker source. available:false = hamlib isn't installed on the
   // node (the picker disables with a note; the node-managed rig shape can't run there).

@@ -19,7 +19,7 @@ import type {
   InstallOutcome, LinkStats, LoginResult, ModemScan, MonitorEvent, NetRomRoutingSnapshot, NodeApp,
   NinoModeCatalogue, NodeConfig, NodeStatus, PeerCapability, PingResult, PortStatus,
   RadioScanResult, RadioStatus,
-  ReconcileResult, RegisterCompleteResponse, RigModelCatalogue, RigScan, RigStatus, SessionInfo,
+  ReconcileResult, RegisterCompleteResponse, RigModelCatalogue, AudioDeviceScan, RigScan, RigStatus, SessionInfo,
   SetupResult, SetupState, SoundModemQualitySnapshot, SystemInfo, TailscaleStatus,
   TotpEnrollBeginResponse, TotpEnrollCompleteResponse, TotpEnrollState, TuningEvent,
   TuningSessionInfo, UserSummary, ValidationProblem, WebAuthnCredential,
@@ -49,6 +49,7 @@ import radioStatus from "./RadioStatus.json";
 import reconcileResult from "./ReconcileResult.json";
 import registerCompleteResponse from "./RegisterCompleteResponse.json";
 import rigModelCatalogue from "./RigModelCatalogue.json";
+import audioDeviceScan from "./AudioDeviceScan.json";
 import rigScan from "./RigScan.json";
 import rigStatus from "./RigStatus.json";
 import sessionInfo from "./SessionInfo.json";
@@ -103,6 +104,7 @@ export const CONTRACT = {
   reconcileResult: reconcileResult satisfies Widen<ReconcileResult>,
   registerCompleteResponse: registerCompleteResponse satisfies Widen<RegisterCompleteResponse>,
   rigModelCatalogue: rigModelCatalogue satisfies Widen<RigModelCatalogue>,
+  audioDeviceScan: audioDeviceScan satisfies Widen<AudioDeviceScan>,
   rigScan: rigScan satisfies Widen<RigScan>,
   rigStatus: rigStatus satisfies Widen<RigStatus>[],
   sessionInfo: sessionInfo satisfies Widen<SessionInfo>[],

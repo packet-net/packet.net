@@ -83,7 +83,7 @@ public static class ClaimedSerialDevices
         {
             target = File.ResolveLinkTarget(path, returnFinalTarget: true)?.FullName ?? path;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
             // Doesn't exist (unplugged) / unreadable - canonicalise the literal path instead.
         }

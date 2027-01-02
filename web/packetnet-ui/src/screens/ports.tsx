@@ -31,6 +31,7 @@ import {
 import { portDotState, portHealth, portIsServing, portIsSettling } from "@/lib/health";
 import { api, apiMode, useQuery, subscribeRadioProgram, ConfigRejected, PortLifecycleUnavailable } from "@/lib/api";
 import { useAuth } from "@/app/auth";
+import { AudioAndPttFields, BandwidthField, NARROW_KHZ, bandwidthLabel } from "@/screens/port-audio";
 
 // Transport kinds that can carry a LOCALLY-CABLED radio-control attachment - the kinds with a
 // modem on this machine (serial-kiss, nino-tnc, and ofdm-fm, whose station takes the radio's
@@ -174,7 +175,7 @@ function transportDesc(t: TransportConfig, ninoModes: NinoMode[] = NINO_MODES): 
       return `${bind}${t.baud ? ` @ ${t.baud}` : ""}`;
     }
     case "ofdm-fm":
-      return `${t.device}${t.occupiedBandwidthKhz ? ` · ${t.occupiedBandwidthKhz} kHz cap` : ""}`;
+      return `${t.device}${t.occupiedBandwidthKhz ? ` · ${bandwidthLabel(t.occupiedBandwidthKhz)}` : ""}`;
   }
 }
 
@@ -696,6 +697,7 @@ const COMPAT_HELP =
 
 // ---- transport defaults per kind (used when switching the Type select) ----
 // Only the kinds the editor authors - the head-end / config-file kinds are never switched TO.
+// A sound-card port starts with no device: the operator picks the card, and the node refuses a blank.
 function transportDefaults(kind: AuthorableTransportKind): TransportConfig {
   switch (kind) {
     case "kiss-tcp": return { kind, host: "127.0.0.1", port: 8001 };
@@ -703,8 +705,8 @@ function transportDefaults(kind: AuthorableTransportKind): TransportConfig {
     case "nino-tnc": return { kind, device: "/dev/ttyACM0", baud: 57600, mode: 4 }; // wire baud fixed at 57600
     case "axudp": return { kind, host: "44.0.0.1", port: 10093, localPort: 10093 };
     case "axudp-multipoint": return { kind, localPort: 10093, peers: [] };
-    case "soundmodem": return { kind, device: "default", captureRate: 48000, mode: "afsk1200" };
-    case "ofdm-fm": return { kind, device: "default" };
+    case "soundmodem": return { kind, device: "", captureRate: 48000, mode: "afsk1200" };
+    case "ofdm-fm": return { kind, device: "", occupiedBandwidthKhz: NARROW_KHZ };
   }
 }
 
@@ -726,6 +728,8 @@ function PortEditor({ draft, onClose, onSave, onPreview, statusById }: {
   const [preview, setPreview] = useState<ReconcileResult | null>(null);
   const [previewing, setPreviewing] = useState(false);
   const [problem, setProblem] = useState<ValidationProblem | null>(null);
+  // Which of the folded sections of an existing port are open. All start folded.
+  const [openSections, setOpenSections] = useState<ReadonlySet<SectionId>>(new Set());
   const [saving, setSaving] = useState(false);
   // The node's NinoTNC mode table, for the "Modem mode" picker. A hook, so it runs before the
   // no-draft early return below.
@@ -744,6 +748,23 @@ function PortEditor({ draft, onClose, onSave, onPreview, statusById }: {
     setModel((d) => (d ? f(d) : d));
   };
 
+  const toggleSection = (id: SectionId, open: boolean) =>
+    setOpenSections((cur) => {
+      if (cur.has(id) === open) return cur;
+      const next = new Set(cur);
+      if (open) next.add(id); else next.delete(id);
+      return next;
+    });
+  // Show the node's rejection, unfolding whichever section holds the field it names.
+  const showProblem = (p: ValidationProblem | null) => {
+    setProblem(p);
+    for (const { path } of p?.errors ?? []) {
+      const at = problemSection(path);
+      if (at) toggleSection(at.section, true);
+      if (at?.parameters) setSetup({ custom: true });
+    }
+  };
+
   const setT = (patch: Partial<TransportConfig>) =>
     edit((d) => ({ ...d, transport: { ...d.transport, ...patch } as TransportConfig }));
   // Re-typing the transport is the ONE place a radio block may be dropped, and only when the new
@@ -755,6 +776,9 @@ function PortEditor({ draft, onClose, onSave, onPreview, statusById }: {
       ...d,
       transport: transportDefaults(kind),
       radio: radioPairsWith(d.radio, kind) ? d.radio : null,
+      // ofdm-fm has no preset picker, and ignores what one wrote. On a new port those values can
+      // only have come from a preset picked for the previous type, and nothing here shows them.
+      ...(d._new && kind === "ofdm-fm" ? { ax25: null, kiss: null, setup: { ...d.setup, radio: null } } : {}),
     }));
   // Multipoint-AXUDP peer table edits. Each operation rebuilds the peers list on the
   // (already narrowed) axudp-multipoint transport; a no-op on any other kind.
@@ -903,7 +927,7 @@ function PortEditor({ draft, onClose, onSave, onPreview, statusById }: {
     try {
       setPreview(await onPreview(model));
     } catch (e) {
-      if (e instanceof ConfigRejected) { setConfirm(false); setProblem(e.problem); }
+      if (e instanceof ConfigRejected) { setConfirm(false); showProblem(e.problem); }
       // any other failure (offline, 404): fall back to the local estimate silently
     } finally {
       setPreviewing(false);
@@ -913,7 +937,7 @@ function PortEditor({ draft, onClose, onSave, onPreview, statusById }: {
   const apply = async () => {
     setSaving(true);
     try {
-      setProblem(await onSave(model));
+      showProblem(await onSave(model));
     } finally {
       setSaving(false);
       setConfirm(false);
@@ -925,7 +949,7 @@ function PortEditor({ draft, onClose, onSave, onPreview, statusById }: {
       open={!!draft}
       onClose={onClose}
       title={orig._new ? "Add port" : `Edit port — ${orig.id}`}
-      subtitle="Pick a preset, or open the parameters to fine-tune"
+      subtitle={orig._new ? "Just the essentials" : undefined}
       footer={
         <>
           <Button variant="outline" size="sm" onClick={onClose}>Cancel</Button>
@@ -1072,12 +1096,7 @@ function PortEditor({ draft, onClose, onSave, onPreview, statusById }: {
               const flex = t.flex ?? {};
               return (
                 <>
-                  <Field label="Audio device" info="ALSA device for capture + playback (e.g. default, plughw:1,0), or a flex:<radio>[:slice][@station] FlexRadio device.">
-                    <Input value={t.device} onChange={(e) => setT({ device: e.target.value })} className="font-mono" placeholder="default" />
-                  </Field>
-                  <Field label="Capture rate" info="Card-native sample rate (48000 recommended; the modem decimates to the mode's DSP rate). Must be a positive multiple of the mode's DSP rate. Ignored for a flex: device (it clocks off DAX).">
-                    <Input type="number" value={t.captureRate} onChange={(e) => setT({ captureRate: +e.target.value })} className="font-mono" />
-                  </Field>
+                  <AudioAndPttFields transport={t} portId={orig._origId} suggestPtt={before?.transport.kind !== t.kind} onChange={setT} />
                   <Field label="Mode" info="The soundmodem modem mode — the NinoTNC-compatible AFSK/BPSK/QPSK/FSK modes, the C4FSK modes, the FreeDV HF OFDM modes, and the MIL-STD-188-110D App-D modes." className="col-span-2">
                     <Select value={t.mode} onChange={(e) => setT({ mode: e.target.value })}>
                       {/* Without this a stored mode with no option would read as the first one. */}
@@ -1089,30 +1108,35 @@ function PortEditor({ draft, onClose, onSave, onPreview, statusById }: {
                       {SOUNDMODEM_MODES.map((m) => <option key={m} value={m}>{m}</option>)}
                     </Select>
                   </Field>
-                  <Field label="Frequency (Hz)" info="Centre/carrier frequency; 0 = the mode's convention. The AFSK/BPSK/QPSK families take one natively and the FreeDV/MS110D modes take one by shifting the audio (300-3300 Hz); it is rejected only for the baseband FSK/C4FSK modes.">
-                    <Input type="number" value={t.frequency ?? ""} placeholder="0" onChange={(e) => setT({ frequency: e.target.value === "" ? undefined : +e.target.value })} className="font-mono" />
-                  </Field>
-                  <Field label="PTT" info="PTT control spec: empty for VOX, serial:/dev/ttyUSB0[:rts|:dtr], or cm108:/dev/hidraw0[:gpio]. Leave empty for a flex: device — the radio keys itself.">
-                    <Input value={t.ptt ?? ""} onChange={(e) => setT({ ptt: e.target.value })} className="font-mono" placeholder="VOX" />
-                  </Field>
-                  {isPskFamily && (
+                  {/* These have working defaults, so a new port does not ask. */}
+                  {!orig._new && (
                     <>
-                      <Field label="Offset pairs" info="PSK frequency-diversity bank width: 2·pairs+1 stepped decoder branches (0 = a plain single modem). Blank = the mode default (4, except qpsk3600's 0). Ignored by non-bank modes.">
-                        <Input type="number" min={0} value={t.offsetPairs ?? ""} placeholder="default" onChange={(e) => setT({ offsetPairs: e.target.value === "" ? undefined : +e.target.value })} className="font-mono" />
+                      <Field label="Capture rate" info="Card-native sample rate (48000 recommended; the modem decimates to the mode's DSP rate). Must be a positive multiple of the mode's DSP rate. Ignored for a flex: device (it clocks off DAX).">
+                        <Input type="number" value={t.captureRate} onChange={(e) => setT({ captureRate: +e.target.value })} className="font-mono" />
                       </Field>
-                      <Field label="Offset step (Hz)" info="Hz step between diversity-bank branches. Blank = the baud-derived default (baud/40).">
-                        <Input type="number" value={t.offsetStepHz ?? ""} placeholder="default" onChange={(e) => setT({ offsetStepHz: e.target.value === "" ? undefined : +e.target.value })} className="font-mono" />
+                      <Field label="Frequency (Hz)" info="Centre/carrier frequency; 0 = the mode's convention. The AFSK/BPSK/QPSK families take one natively and the FreeDV/MS110D modes take one by shifting the audio (300-3300 Hz); it is rejected only for the baseband FSK/C4FSK modes.">
+                        <Input type="number" value={t.frequency ?? ""} placeholder="0" onChange={(e) => setT({ frequency: e.target.value === "" ? undefined : +e.target.value })} className="font-mono" />
                       </Field>
-                      <Field label="PSK detector" info="Detector for the bpsk*/qpsk* modes. Blank = the catalogue default, differential for every PSK mode.">
-                        <Select
-                          value={t.pskDetector ?? ""}
-                          onChange={(e) => setT({ pskDetector: e.target.value === "" ? undefined : (e.target.value as "coherent" | "differential") })}
-                        >
-                          <option value="">default</option>
-                          <option value="coherent">coherent</option>
-                          <option value="differential">differential</option>
-                        </Select>
-                      </Field>
+                      {isPskFamily && (
+                        <>
+                          <Field label="Offset pairs" info="PSK frequency-diversity bank width: 2·pairs+1 stepped decoder branches (0 = a plain single modem). Blank = the mode default (4, except qpsk3600's 0). Ignored by non-bank modes.">
+                            <Input type="number" min={0} value={t.offsetPairs ?? ""} placeholder="default" onChange={(e) => setT({ offsetPairs: e.target.value === "" ? undefined : +e.target.value })} className="font-mono" />
+                          </Field>
+                          <Field label="Offset step (Hz)" info="Hz step between diversity-bank branches. Blank = the baud-derived default (baud/40).">
+                            <Input type="number" value={t.offsetStepHz ?? ""} placeholder="default" onChange={(e) => setT({ offsetStepHz: e.target.value === "" ? undefined : +e.target.value })} className="font-mono" />
+                          </Field>
+                          <Field label="PSK detector" info="Detector for the bpsk*/qpsk* modes. Blank = the catalogue default, differential for every PSK mode.">
+                            <Select
+                              value={t.pskDetector ?? ""}
+                              onChange={(e) => setT({ pskDetector: e.target.value === "" ? undefined : (e.target.value as "coherent" | "differential") })}
+                            >
+                              <option value="">default</option>
+                              <option value="coherent">coherent</option>
+                              <option value="differential">differential</option>
+                            </Select>
+                          </Field>
+                        </>
+                      )}
                     </>
                   )}
                   {isFlex && (
@@ -1139,17 +1163,15 @@ function PortEditor({ draft, onClose, onSave, onPreview, statusById }: {
             })()}
             {t.kind === "ofdm-fm" && (
               <>
-                <Field label="Audio device" info="ALSA device for capture and playback at 48 kHz (e.g. default, plughw:1,0).">
-                  <Input value={t.device} onChange={(e) => setT({ device: e.target.value })} className="font-mono" placeholder="default" />
-                </Field>
-                <Field label="PTT" info="PTT control spec: empty for VOX, serial:/dev/ttyUSB0[:rts|:dtr], or cm108:/dev/hidraw0[:gpio].">
-                  <Input value={t.ptt ?? ""} onChange={(e) => setT({ ptt: e.target.value })} className="font-mono" placeholder="VOX" />
-                </Field>
-                <Field label="Occupied bandwidth cap (kHz)" info="The most of the channel this station's signal may occupy, as the 99 percent power bandwidth: 11 on 12.5 kHz channel spacing, 16 on 25 kHz. Blank is no cap.">
-                  <Input type="number" min={0} step="0.1" value={t.occupiedBandwidthKhz ?? ""} placeholder="none" onChange={(e) => setT({ occupiedBandwidthKhz: e.target.value === "" ? undefined : +e.target.value })} className="font-mono" />
-                </Field>
+                <AudioAndPttFields transport={t} portId={orig._origId} suggestPtt={before?.transport.kind !== t.kind} onChange={setT} />
+                <BandwidthField
+                  value={t.occupiedBandwidthKhz}
+                  stored={before?.transport.kind === "ofdm-fm" ? before.transport.occupiedBandwidthKhz : NARROW_KHZ}
+                  onChange={(khz) => setT({ occupiedBandwidthKhz: khz })}
+                />
                 <p className="col-span-2 text-[11px] text-muted-foreground">
-                  The station chooses the format, rate, burst length and window for each link. AX.25, KISS, profile and link settings on this port are ignored.
+                  The station chooses the format, rate, burst length and window for each link.
+                  {!orig._new && " AX.25, KISS, profile and link settings on this port are ignored."}
                 </p>
               </>
             )}
@@ -1157,264 +1179,286 @@ function PortEditor({ draft, onClose, onSave, onPreview, statusById }: {
         </div>
 
         {/* preset-first setup: the preset FILLS IN the parameters below; it is not the server's
-            channel profile (that is `profile:`, a config-file knob, shown read-only beside it) */}
-        <div className="rounded-lg border border-border p-3">
-          <div className="mb-3 flex items-center justify-between">
-            <Label className="text-foreground">Starting point</Label>
-            {setup.custom && <Badge variant="warning">customised</Badge>}
-          </div>
-          <div className="space-y-3">
-            <Field
-              label="Radio preset"
-              info="A starting point for this kind of radio and speed: picking one fills in the timing and modem parameters below, which you can then fine-tune. It is a shortcut in this panel, not a setting stored on the port."
-              badge={model.profile
-                ? <Tooltip text="The node's channel profile for this port (config-file setting). It fills in whatever you leave unset; the editor keeps it exactly as it is."><Badge variant="secondary">profile {model.profile}</Badge></Tooltip>
-                : null}
-            >
-              <Select value={setup.radio ?? ""} onChange={(e) => { if (e.target.value) applyPreset(e.target.value); }}>
-                <option value="">Leave the parameters as they are</option>
-                {RADIO_PROFILES.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
-              </Select>
-            </Field>
-            <div className="grid grid-cols-2 gap-3">
-              <Field label="Channel use" info={CHANNEL_MODES.map((c) => `${c.name}: ${c.help}`).join("  ")}>
-                <SegMode options={CHANNEL_MODES} value={setup.channel} onChange={(v) => setSetup({ channel: v })} />
-              </Field>
-              <Field label="Link difficulty" info={LINK_DIFFICULTY.map((d) => `${d.name}: ${d.help}`).join("  ")}>
-                <SegMode options={LINK_DIFFICULTY} value={setup.difficulty} onChange={(v) => setSetup({ difficulty: v })} />
-              </Field>
+            channel profile (that is `profile:`, a config-file knob, shown read-only beside it). An
+            ofdm-fm station works all of this out for itself and ignores the values. */}
+        {t.kind !== "ofdm-fm" && (
+          <div className="rounded-lg border border-border p-3">
+            <div className="mb-3 flex items-center justify-between">
+              <Label className="text-foreground">Starting point</Label>
+              {setup.custom && <Badge variant="warning">customised</Badge>}
             </div>
-          </div>
-        </div>
-
-        {/* AX.25 compatibility profile (#366) */}
-        <div className="rounded-lg border border-border p-3">
-          <div className="mb-3 flex items-center justify-between">
-            <Label className="text-foreground">AX.25 compatibility</Label>
-            {(model.compat?.quirks || model.compat?.allowEmptyCallsignBase != null ||
-              model.compat?.allowInfoOnSupervisoryFrames != null || model.compat?.allowCommandFrameAsResponse != null) && (
-              <Tooltip text="This port also has per-flag overrides or a quirks selector set in the config file. The dropdown changes only the preset; those are kept.">
-                <Badge variant="warning">customised</Badge>
-              </Tooltip>
-            )}
-          </div>
-          <Field label="Frame acceptance" info={COMPAT_HELP}>
-            <Select
-              value={model.compat?.preset ?? "lenient"}
-              onChange={(e) => setCompatPreset(e.target.value as CompatPreset)}
-            >
-              {COMPAT_PRESETS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
-            </Select>
-          </Field>
-        </div>
-
-        {/* radio-control attachment (RSSI / link-quality / health). The editor authors the locally
-            cabled shape only; a head-end-bound or rig-backed radio (which the Head-ends screen and
-            the config file author) is shown read-only and rides through the save untouched. */}
-        {RADIO_CAPABLE_KINDS.has(t.kind) && !isManagedRadio(model.radio)
-          ? <RadioControlSection radio={model.radio} onChange={setRadio} />
-          : model.radio && <ManagedRadioSection radio={model.radio} />}
-
-        {/* Program the attached Tait's codeplug (#779). Gated on the SAVED radio, not the draft:
-            a run acts on the live node, so a radio the operator has only just switched on in this
-            panel has nothing to program until the port is saved. Head-end-bound and rig-backed
-            radios have no local programming interface, so the section stays away for them. */}
-        {!orig._new && isProgrammableRadio(before?.radio) && (
-          <RadioProgrammingSection portId={orig._origId ?? orig.id} />
-        )}
-
-        {/* Key the attached Tait briefly and read its power detectors. Gated on the SAVED radio for
-            the same reason as programming, but offered for a head-end-bound Tait too: it runs over
-            the CCDI control channel, which reaches through the head-end's pipe perfectly well. */}
-        {!orig._new && before?.radio?.kind === "tait-ccdi" && (
-          <RadioTestTxSection
-            portId={orig._origId ?? orig.id}
-            radioMissing={radioMissing ? liveHealth.reason ?? "the port is running without its radio" : null}
-          />
-        )}
-
-        {/* rig-control (CAT) attachment — every transport kind (the rig never touches the packet path) */}
-        <RigControlSection rig={model.rig} onChange={setRig} />
-
-        {/* advanced parameters */}
-        <details className="rounded-lg border border-border" open={setup.custom}>
-          <summary
-            onClick={(e) => { e.preventDefault(); setSetup({ custom: !setup.custom }); }}
-            className="flex cursor-pointer list-none items-center justify-between p-3 text-sm font-medium text-foreground"
-          >
-            <span className="flex items-center gap-2"><Icon name="config" size={14} className="text-muted-foreground" /> Advanced parameters</span>
-            <span className="flex items-center gap-2">
-              {setup.custom && setup.radio && (
-                <button
-                  onClick={(e) => { e.preventDefault(); e.stopPropagation(); resetToPreset(); }}
-                  className="text-xs font-normal text-muted-foreground hover:text-primary"
-                >
-                  Reset to preset
-                </button>
-              )}
-              <Icon name="chevDown" size={15} className={cn("text-muted-foreground transition-transform", setup.custom && "rotate-180")} />
-            </span>
-          </summary>
-          {setup.custom && (
-            <div className="space-y-4 border-t border-border p-3">
-              <div>
-                <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Link timing</p>
-                <p className="mb-2 text-[11px] text-muted-foreground">
-                  A blank field is not set on this port: the greyed value is what the node uses, and leaving it blank keeps
-                  following the node rather than pinning a number here.
-                </p>
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-                  {(["t1Ms", "t2Ms", "t3Ms", "n2", "windowSize", "n1"] as (keyof Ax25PortParams)[]).map((k) => (
-                    <ParamField
-                      key={k}
-                      k={k}
-                      value={model.ax25?.[k]}
-                      base={baselineFor(k)}
-                      placeholder={String(ENGINE_AX25_DEFAULTS[k])}
-                      problems={problemsFor(problem, `ax25.${k}`)}
-                      onChange={(v) => setAx(k, v)}
-                    />
-                  ))}
-                </div>
-              </div>
-              <div>
-                <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Link setup</p>
-                <p className="mb-2 text-[11px] text-muted-foreground">
-                  How this port calls OUT. Incoming calls are always answered in whatever version the caller
-                  used, and a change here applies to the next call your node makes: nothing restarts, no session drops.
-                </p>
-                <div className="grid grid-cols-2 gap-3">
-                  <Field label="Outgoing call version" info={LINK_DIAL_HELP}>
-                    <Select
-                      value={model.link?.dial ?? "Auto"}
-                      onChange={(e) => setLinkDial(e.target.value as LinkDialPreference)}
-                    >
-                      {LINK_DIAL_OPTIONS.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
-                    </Select>
-                  </Field>
-                  <Field label="Ask for SREJ before a 2.0 call" info={LINK_XID_HELP}>
-                    <Select
-                      value={model.link?.preConnectXid ?? "Auto"}
-                      onChange={(e) => setLinkPreConnectXid(e.target.value as LinkPreConnectXid)}
-                    >
-                      {LINK_XID_OPTIONS.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
-                    </Select>
-                  </Field>
-                </div>
-              </div>
-              {usesKiss && (
-                <div>
-                  <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Modem keying</p>
-                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-                    {(["txDelay", "txTail", "slotTime"] as (keyof KissParams)[]).map((k) => (
-                      <ParamField
-                        key={k}
-                        k={k}
-                        tenMs
-                        value={model.kiss?.[k] as number | undefined}
-                        base={baselineFor(k)}
-                        placeholder={ENGINE_KISS_DEFAULTS[k]}
-                        problems={problemsFor(problem, `kiss.${k}`)}
-                        onChange={(v) => setKiss(k, v)}
-                      />
-                    ))}
-                  </div>
-                  <div className="mt-3">
-                    <PersistenceField value={model.kiss?.persistence} base={baselineFor("persistence")} onChange={(v) => setKiss("persistence", v)} />
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-        </details>
-
-        <div>
-          <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">NET/ROM</p>
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-            <Field label={PARAM_HELP.netRomQuality.label} info={PARAM_HELP.netRomQuality.help}>
-              <Input
-                type="number"
-                min={0}
-                max={255}
-                value={model.netRomQuality ?? ""}
-                placeholder="inherit"
-                onChange={(e) => edit((d) => ({ ...d, netRomQuality: e.target.value === "" ? null : +e.target.value }))}
-                className="font-mono"
-              />
-            </Field>
-            <Field label={PARAM_HELP.netRomMinQuality.label} info={PARAM_HELP.netRomMinQuality.help}>
-              <Input
-                type="number"
-                min={0}
-                max={255}
-                value={model.netRomMinQuality ?? ""}
-                placeholder="inherit"
-                onChange={(e) => edit((d) => ({ ...d, netRomMinQuality: e.target.value === "" ? null : +e.target.value }))}
-                className="font-mono"
-              />
-            </Field>
-            <Field label={PARAM_HELP.nodesPaclen.label} info={PARAM_HELP.nodesPaclen.help}>
-              <Input
-                type="number"
-                min={28}
-                max={256}
-                value={model.nodesPaclen ?? ""}
-                placeholder="no cap"
-                onChange={(e) => edit((d) => ({ ...d, nodesPaclen: e.target.value === "" ? null : +e.target.value }))}
-                className="font-mono"
-              />
-            </Field>
-            <Field label={PARAM_HELP.nodesBroadcast.label} info={PARAM_HELP.nodesBroadcast.help}>
-              <label className="flex h-9 items-center gap-2 text-xs">
-                <input
-                  type="checkbox"
-                  checked={model.nodesBroadcast}
-                  onChange={(e) => edit((d) => ({ ...d, nodesBroadcast: e.target.checked }))}
-                  aria-label="Send NODES broadcasts on this port"
-                />
-                Send on this port
-              </label>
-            </Field>
-          </div>
-        </div>
-
-        <div>
-          <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">UK packet map</p>
-          <p className="mb-3 text-xs text-muted-foreground">What this port shows on the map when map reporting is on (Config, UK Packet Map). Leave a field blank to leave it off the map.</p>
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-              <Field label="Link type" info="RF, a private network, or the internet. Auto treats an AXUDP port as Internet and anything else as RF.">
-                <Select value={model.m0lteMap?.linkType ?? ""} onChange={(e) => setMap({ linkType: e.target.value === "" ? null : (e.target.value as M0lteMapLinkType) })}>
-                  {M0LTE_MAP_LINK_TYPES.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
+            <div className="space-y-3">
+              <Field
+                label="Radio preset"
+                info="A starting point for this kind of radio and speed: picking one fills in the timing and modem parameters, which you can fine-tune under Advanced once the port exists. It is a shortcut in this panel, not a setting stored on the port."
+                badge={model.profile
+                  ? <Tooltip text="The node's channel profile for this port (config-file setting). It fills in whatever you leave unset; the editor keeps it exactly as it is."><Badge variant="secondary">profile {model.profile}</Badge></Tooltip>
+                  : null}
+              >
+                <Select value={setup.radio ?? ""} onChange={(e) => {
+                if (e.target.value) applyPreset(e.target.value);
+                // A new port has only what a preset wrote, so picking none takes it back out.
+                else if (orig._new) edit((d) => ({ ...d, ax25: null, kiss: null, setup: { ...d.setup, radio: null } }));
+              }}>
+                  <option value="">Leave the parameters as they are</option>
+                  {RADIO_PROFILES.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
                 </Select>
               </Field>
-              <Field label="Frequency (MHz)" info="The channel frequency in MHz, e.g. 144.9375.">
-                <Input type="number" step="any" min={0} value={model.m0lteMap?.frequencyMhz ?? ""} placeholder="none"
-                  onChange={(e) => setMap({ frequencyMhz: e.target.value === "" ? null : +e.target.value })} className="font-mono" />
-              </Field>
-              <Field label="Modulation" info="Free text, e.g. QPSK, GFSK, AFSK1200.">
-                <Input value={model.m0lteMap?.modulation ?? ""} maxLength={32} placeholder="none"
-                  onChange={(e) => setMap({ modulation: e.target.value === "" ? null : e.target.value })} className="font-mono" />
-              </Field>
-              <Field label="Baud" info="The symbol rate, e.g. 1800 for 3600 bit/s QPSK.">
-                <Input type="number" min={0} step={1} value={model.m0lteMap?.baud ?? ""} placeholder="none"
-                  onChange={(e) => setMap({ baud: intOrNull(e.target.value) })} className="font-mono" />
-              </Field>
-              <Field label="Bit rate" info="The data rate in bits per second.">
-                <Input type="number" min={0} step={1} value={model.m0lteMap?.bitrate ?? ""} placeholder="none"
-                  onChange={(e) => setMap({ bitrate: intOrNull(e.target.value) })} className="font-mono" />
-              </Field>
-              <Field label="Usage" info="What the port is for, e.g. Access, Backbone, Mixed.">
-                <Input value={model.m0lteMap?.usage ?? ""} maxLength={32} placeholder="none"
-                  onChange={(e) => setMap({ usage: e.target.value === "" ? null : e.target.value })} className="font-mono" />
-              </Field>
-              <div className="col-span-2 sm:col-span-3">
-                <Field label="Description on the map" info="Shown with the port on the map. Blank = the port id.">
-                  <Input value={model.m0lteMap?.comment ?? ""} maxLength={80} placeholder={model.id || "the port id"}
-                    onChange={(e) => setMap({ comment: e.target.value === "" ? null : e.target.value })} />
+              {!orig._new && (
+                <div className="grid grid-cols-2 gap-3">
+                  <Field label="Channel use" info={CHANNEL_MODES.map((c) => `${c.name}: ${c.help}`).join("  ")}>
+                    <SegMode options={CHANNEL_MODES} value={setup.channel} onChange={(v) => setSetup({ channel: v })} />
+                  </Field>
+                  <Field label="Link difficulty" info={LINK_DIFFICULTY.map((d) => `${d.name}: ${d.help}`).join("  ")}>
+                    <SegMode options={LINK_DIFFICULTY} value={setup.difficulty} onChange={(v) => setSetup({ difficulty: v })} />
+                  </Field>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {orig._new ? (
+          <p className="text-xs text-muted-foreground">
+            Radio control, rig control, NET/ROM, the UK packet map and the advanced parameters are under the port's Edit button once it is added.
+          </p>
+        ) : (
+          <>
+            <Section title="NET/ROM" id="netrom" open={openSections} onToggle={toggleSection}
+              summary={model.netRomQuality != null || model.netRomMinQuality != null || model.nodesPaclen != null || model.nodesBroadcast ? "set" : ""}>
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                <Field label={PARAM_HELP.netRomQuality.label} info={PARAM_HELP.netRomQuality.help}>
+                  <Input
+                    type="number"
+                    min={0}
+                    max={255}
+                    value={model.netRomQuality ?? ""}
+                    placeholder="inherit"
+                    onChange={(e) => edit((d) => ({ ...d, netRomQuality: e.target.value === "" ? null : +e.target.value }))}
+                    className="font-mono"
+                  />
+                </Field>
+                <Field label={PARAM_HELP.netRomMinQuality.label} info={PARAM_HELP.netRomMinQuality.help}>
+                  <Input
+                    type="number"
+                    min={0}
+                    max={255}
+                    value={model.netRomMinQuality ?? ""}
+                    placeholder="inherit"
+                    onChange={(e) => edit((d) => ({ ...d, netRomMinQuality: e.target.value === "" ? null : +e.target.value }))}
+                    className="font-mono"
+                  />
+                </Field>
+                <Field label={PARAM_HELP.nodesPaclen.label} info={PARAM_HELP.nodesPaclen.help}>
+                  <Input
+                    type="number"
+                    min={28}
+                    max={256}
+                    value={model.nodesPaclen ?? ""}
+                    placeholder="no cap"
+                    onChange={(e) => edit((d) => ({ ...d, nodesPaclen: e.target.value === "" ? null : +e.target.value }))}
+                    className="font-mono"
+                  />
+                </Field>
+                <Field label={PARAM_HELP.nodesBroadcast.label} info={PARAM_HELP.nodesBroadcast.help}>
+                  <label className="flex h-9 items-center gap-2 text-xs">
+                    <input
+                      type="checkbox"
+                      checked={model.nodesBroadcast}
+                      onChange={(e) => edit((d) => ({ ...d, nodesBroadcast: e.target.checked }))}
+                      aria-label="Send NODES broadcasts on this port"
+                    />
+                    Send on this port
+                  </label>
                 </Field>
               </div>
-            </div>
-        </div>
+            </Section>
+
+            <Section title="UK packet map" id="map" open={openSections} onToggle={toggleSection} summary={model.m0lteMap ? "set" : ""}>
+              <p className="mb-3 text-xs text-muted-foreground">What this port shows on the map when map reporting is on (Config, UK Packet Map). Leave a field blank to leave it off the map.</p>
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                  <Field label="Link type" info="RF, a private network, or the internet. Auto treats an AXUDP port as Internet and anything else as RF.">
+                    <Select value={model.m0lteMap?.linkType ?? ""} onChange={(e) => setMap({ linkType: e.target.value === "" ? null : (e.target.value as M0lteMapLinkType) })}>
+                      {M0LTE_MAP_LINK_TYPES.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
+                    </Select>
+                  </Field>
+                  <Field label="Frequency (MHz)" info="The channel frequency in MHz, e.g. 144.9375.">
+                    <Input type="number" step="any" min={0} value={model.m0lteMap?.frequencyMhz ?? ""} placeholder="none"
+                      onChange={(e) => setMap({ frequencyMhz: e.target.value === "" ? null : +e.target.value })} className="font-mono" />
+                  </Field>
+                  <Field label="Modulation" info="Free text, e.g. QPSK, GFSK, AFSK1200.">
+                    <Input value={model.m0lteMap?.modulation ?? ""} maxLength={32} placeholder="none"
+                      onChange={(e) => setMap({ modulation: e.target.value === "" ? null : e.target.value })} className="font-mono" />
+                  </Field>
+                  <Field label="Baud" info="The symbol rate, e.g. 1800 for 3600 bit/s QPSK.">
+                    <Input type="number" min={0} step={1} value={model.m0lteMap?.baud ?? ""} placeholder="none"
+                      onChange={(e) => setMap({ baud: intOrNull(e.target.value) })} className="font-mono" />
+                  </Field>
+                  <Field label="Bit rate" info="The data rate in bits per second.">
+                    <Input type="number" min={0} step={1} value={model.m0lteMap?.bitrate ?? ""} placeholder="none"
+                      onChange={(e) => setMap({ bitrate: intOrNull(e.target.value) })} className="font-mono" />
+                  </Field>
+                  <Field label="Usage" info="What the port is for, e.g. Access, Backbone, Mixed.">
+                    <Input value={model.m0lteMap?.usage ?? ""} maxLength={32} placeholder="none"
+                      onChange={(e) => setMap({ usage: e.target.value === "" ? null : e.target.value })} className="font-mono" />
+                  </Field>
+                  <div className="col-span-2 sm:col-span-3">
+                    <Field label="Description on the map" info="Shown with the port on the map. Blank = the port id.">
+                      <Input value={model.m0lteMap?.comment ?? ""} maxLength={80} placeholder={model.id || "the port id"}
+                        onChange={(e) => setMap({ comment: e.target.value === "" ? null : e.target.value })} />
+                    </Field>
+                  </div>
+                </div>
+            </Section>
+
+            <Section title="Advanced" id="advanced" open={openSections} onToggle={toggleSection} summary={[
+              model.compat && "compatibility", model.radio && "radio", model.rig && "rig", hasTunedParams(model) && "tuned",
+            ].filter(Boolean).join(", ")}>
+              <div className="space-y-5">
+                {/* AX.25 compatibility profile (#366) */}
+                <div className="rounded-lg border border-border p-3">
+                  <div className="mb-3 flex items-center justify-between">
+                    <Label className="text-foreground">AX.25 compatibility</Label>
+                    {(model.compat?.quirks || model.compat?.allowEmptyCallsignBase != null ||
+                      model.compat?.allowInfoOnSupervisoryFrames != null || model.compat?.allowCommandFrameAsResponse != null) && (
+                      <Tooltip text="This port also has per-flag overrides or a quirks selector set in the config file. The dropdown changes only the preset; those are kept.">
+                        <Badge variant="warning">customised</Badge>
+                      </Tooltip>
+                    )}
+                  </div>
+                  <Field label="Frame acceptance" info={COMPAT_HELP}>
+                    <Select
+                      value={model.compat?.preset ?? "lenient"}
+                      onChange={(e) => setCompatPreset(e.target.value as CompatPreset)}
+                    >
+                      {COMPAT_PRESETS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
+                    </Select>
+                  </Field>
+                </div>
+
+                {/* radio-control attachment (RSSI / link-quality / health). The editor authors the locally
+                    cabled shape only; a head-end-bound or rig-backed radio (which the Head-ends screen and
+                    the config file author) is shown read-only and rides through the save untouched. */}
+                {RADIO_CAPABLE_KINDS.has(t.kind) && !isManagedRadio(model.radio)
+                  ? <RadioControlSection radio={model.radio} onChange={setRadio} />
+                  : model.radio && <ManagedRadioSection radio={model.radio} />}
+
+                {/* Program the attached Tait's codeplug (#779). Gated on the SAVED radio, not the draft:
+                    a run acts on the live node, so a radio the operator has only just switched on in this
+                    panel has nothing to program until the port is saved. Head-end-bound and rig-backed
+                    radios have no local programming interface, so the section stays away for them. */}
+                {isProgrammableRadio(before?.radio) && (
+                  <RadioProgrammingSection portId={orig._origId ?? orig.id} onRunning={() => toggleSection("advanced", true)} />
+                )}
+
+                {/* Key the attached Tait briefly and read its power detectors. Gated on the SAVED radio for
+                    the same reason as programming, but offered for a head-end-bound Tait too: it runs over
+                    the CCDI control channel, which reaches through the head-end's pipe perfectly well. */}
+                {before?.radio?.kind === "tait-ccdi" && (
+                  <RadioTestTxSection
+                    portId={orig._origId ?? orig.id}
+                    radioMissing={radioMissing ? liveHealth.reason ?? "the port is running without its radio" : null}
+                  />
+                )}
+
+                {/* rig-control (CAT) attachment — every transport kind (the rig never touches the packet path) */}
+                <RigControlSection rig={model.rig} onChange={setRig} />
+
+                {/* advanced parameters */}
+                <details className="rounded-lg border border-border" open={setup.custom}>
+                  <summary
+                    onClick={(e) => { e.preventDefault(); setSetup({ custom: !setup.custom }); }}
+                    className="flex cursor-pointer list-none items-center justify-between p-3 text-sm font-medium text-foreground"
+                  >
+                    <span className="flex items-center gap-2"><Icon name="config" size={14} className="text-muted-foreground" /> Advanced parameters</span>
+                    <span className="flex items-center gap-2">
+                      {setup.custom && setup.radio && (
+                        <button
+                          onClick={(e) => { e.preventDefault(); e.stopPropagation(); resetToPreset(); }}
+                          className="text-xs font-normal text-muted-foreground hover:text-primary"
+                        >
+                          Reset to preset
+                        </button>
+                      )}
+                      <Icon name="chevDown" size={15} className={cn("text-muted-foreground transition-transform", setup.custom && "rotate-180")} />
+                    </span>
+                  </summary>
+                  {setup.custom && (
+                    <div className="space-y-4 border-t border-border p-3">
+                      <div>
+                        <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Link timing</p>
+                        <p className="mb-2 text-[11px] text-muted-foreground">
+                          A blank field is not set on this port: the greyed value is what the node uses, and leaving it blank keeps
+                          following the node rather than pinning a number here.
+                        </p>
+                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                          {(["t1Ms", "t2Ms", "t3Ms", "n2", "windowSize", "n1"] as (keyof Ax25PortParams)[]).map((k) => (
+                            <ParamField
+                              key={k}
+                              k={k}
+                              value={model.ax25?.[k]}
+                              base={baselineFor(k)}
+                              placeholder={String(ENGINE_AX25_DEFAULTS[k])}
+                              problems={problemsFor(problem, `ax25.${k}`)}
+                              onChange={(v) => setAx(k, v)}
+                            />
+                          ))}
+                        </div>
+                      </div>
+                      <div>
+                        <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Link setup</p>
+                        <p className="mb-2 text-[11px] text-muted-foreground">
+                          How this port calls OUT. Incoming calls are always answered in whatever version the caller
+                          used, and a change here applies to the next call your node makes: nothing restarts, no session drops.
+                        </p>
+                        <div className="grid grid-cols-2 gap-3">
+                          <Field label="Outgoing call version" info={LINK_DIAL_HELP}>
+                            <Select
+                              value={model.link?.dial ?? "Auto"}
+                              onChange={(e) => setLinkDial(e.target.value as LinkDialPreference)}
+                            >
+                              {LINK_DIAL_OPTIONS.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
+                            </Select>
+                          </Field>
+                          <Field label="Ask for SREJ before a 2.0 call" info={LINK_XID_HELP}>
+                            <Select
+                              value={model.link?.preConnectXid ?? "Auto"}
+                              onChange={(e) => setLinkPreConnectXid(e.target.value as LinkPreConnectXid)}
+                            >
+                              {LINK_XID_OPTIONS.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
+                            </Select>
+                          </Field>
+                        </div>
+                      </div>
+                      {usesKiss && (
+                        <div>
+                          <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Modem keying</p>
+                          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                            {(["txDelay", "txTail", "slotTime"] as (keyof KissParams)[]).map((k) => (
+                              <ParamField
+                                key={k}
+                                k={k}
+                                tenMs
+                                value={model.kiss?.[k] as number | undefined}
+                                base={baselineFor(k)}
+                                placeholder={ENGINE_KISS_DEFAULTS[k]}
+                                problems={problemsFor(problem, `kiss.${k}`)}
+                                onChange={(v) => setKiss(k, v)}
+                              />
+                            ))}
+                          </div>
+                          <div className="mt-3">
+                            <PersistenceField value={model.kiss?.persistence} base={baselineFor("persistence")} onChange={(v) => setKiss("persistence", v)} />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </details>
+              </div>
+            </Section>
+          </>
+        )}
       </div>
 
       <Modal
@@ -1450,6 +1494,42 @@ function PortEditor({ draft, onClose, onSave, onPreview, statusById }: {
         )}
       </Modal>
     </Sheet>
+  );
+}
+
+// ---- the folded setup sections of an existing port ----
+type SectionId = "netrom" | "map" | "advanced";
+
+// The folded section that holds the field a server validation path names, or null for a field that
+// is always on screen. `parameters` = inside Advanced's own "Advanced parameters" fold.
+export function problemSection(path: string): { section: SectionId; parameters?: boolean } | null {
+  const p = (path ?? "").toLowerCase().replace(/^ports\[\d+]\./, "").replace(/^port\./, "");
+  if (/^(netrom|nodes)/.test(p)) return { section: "netrom" };
+  if (p.startsWith("m0ltemap")) return { section: "map" };
+  if (/^(ax25|kiss|link)\b/.test(p)) return { section: "advanced", parameters: true };
+  if (/^(compat|radio|rig)\b/.test(p)) return { section: "advanced" };
+  return null;
+}
+
+// The content stays mounted while folded: a radio programming run reports into it, and folding the
+// section must not lose the run.
+function Section({ title, id, summary, open, onToggle, children }: {
+  title: string; id: SectionId; summary: string; open: ReadonlySet<SectionId>;
+  onToggle: (id: SectionId, open: boolean) => void; children: ReactNode;
+}) {
+  const isOpen = open.has(id);
+  return (
+    <div data-testid={`section-${id}`} className="rounded-lg border border-border">
+      <button type="button" aria-expanded={isOpen} aria-controls={`port-section-${id}`} onClick={() => onToggle(id, !isOpen)}
+        className="flex w-full items-center justify-between p-3 text-left text-sm font-medium text-foreground">
+        <span>{title}</span>
+        <span className="flex items-center gap-2">
+          {summary && <span className="text-xs font-normal text-muted-foreground">{summary}</span>}
+          <Icon name="chevDown" size={15} className={cn("text-muted-foreground transition-transform", isOpen && "rotate-180")} />
+        </span>
+      </button>
+      <div id={`port-section-${id}`} hidden={!isOpen} className="border-t border-border p-3">{children}</div>
+    </div>
   );
 }
 
@@ -1711,7 +1791,13 @@ function mhzText(hz: number): string {
   return (hz / 1e6).toFixed(6);
 }
 
-function RadioProgrammingSection({ portId }: { portId: string }) {
+function RadioProgrammingSection({ portId, onRunning }: {
+  portId: string;
+  // Called when the node turns out to have a run in progress already, which may be waiting for the
+  // operator to power-cycle the radio.
+  onRunning: () => void;
+}) {
+  const announce = useRef(onRunning);
   const { has } = useAuth();
   const canProgram = has("admin");   // a run rewrites the radio and stops the port
   const [freq, setFreq] = useState("");
@@ -1739,7 +1825,11 @@ function RadioProgrammingSection({ portId }: { portId: string }) {
   useEffect(() => {
     let alive = true;
     api.radioProgram(portId)
-      .then((r) => { if (alive) setRun(r); })
+      .then((r) => {
+        if (!alive) return;
+        setRun(r);
+        if (r && !r.finishedAt) announce.current();
+      })
       .catch(() => { /* no run to attach to; the form is the right thing to show */ });
     return () => { alive = false; };
   }, [portId]);

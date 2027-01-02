@@ -806,6 +806,29 @@ export interface RadioScanResult {
   amateurBand: string | null;
 }
 
+// ---- sound cards + PTT lines (GET /api/v1/audio/devices) ----
+// What the port editor's Audio device and PTT pickers offer. `device` and `spec` are the values for
+// a soundmodem / ofdm-fm transport's `device` and `ptt`. `claimedBy` non-null = something else in
+// the config uses it. `accessible` false = the node's user may not open it.
+export interface AudioScanDevice {
+  device: string;
+  name: string;
+  suggestedPtt: string | null;
+  claimedBy: string | null;
+  accessible: boolean;
+}
+export interface PttScanDevice {
+  spec: string;
+  name: string;
+  method: "cm108" | "serial";
+  claimedBy: string | null;
+  accessible: boolean;
+}
+export interface AudioDeviceScan {
+  audioDevices: AudioScanDevice[];
+  pttDevices: PttScanDevice[];
+}
+
 // ---- rig (CAT) discovery scan (GET /api/v1/rigs/scan) ----
 // One row per candidate serial device the node can see. `byIdPath` is the stable
 // /dev/serial/by-id symlink (preferred bind key - survives /dev/ttyUSB* renumbering); null when

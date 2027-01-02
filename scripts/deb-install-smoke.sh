@@ -71,12 +71,18 @@ id packetnet >/dev/null 2>&1                        || fail "postinst did not cr
 # so this membership is what makes a USB TNC work out of the box.
 # (No single quotes anywhere in here: INNER is one single-quoted string.)
 id -nG packetnet | grep -qw dialout                 || fail "postinst did not add packetnet to the dialout group (a USB TNC would never open)"
+# The same for sound-card ports: the audio group opens the card, the udev rule gives that group
+# a CM108-type interface PTT, and libasound is loaded at run time so nothing else would notice
+# it missing from Depends.
+id -nG packetnet | grep -qw audio                   || fail "postinst did not add packetnet to the audio group (a sound card would never open)"
+grep -q 0d8c /usr/lib/udev/rules.d/70-packetnet.rules || fail "CM108 PTT udev rule missing"
+ldconfig -p | grep -q "libasound\.so\.2"            || fail "libasound.so.2 absent: the declared Depends do not cover sound-card ports"
 # The declared Depends must cover what the shipped maintainer/helper scripts actually run.
 # curl is the one with teeth: packetnet-github-update downloads the release .deb and the
 # release SHA256SUMS with it, so a node whose Depends omits it cannot self-update at all
 # (packet.net#699 / C100). Nothing installed it here - only the .deb could have.
 command -v curl >/dev/null 2>&1                     || fail "curl absent: the declared Depends do not cover the github self-update helper"
-echo "  ok: installed; binary+unit+config-template present; user created (in dialout); curl pulled in by Depends; systemctl correctly skipped"
+echo "  ok: installed; binary+unit+config-template present; user created (in dialout, audio); curl pulled in by Depends; systemctl correctly skipped"
 
 echo "== 3. binary boots + serves /healthz on a bare base =="
 export DOTNET_BUNDLE_EXTRACT_BASE_DIR=/tmp/pnx HOME=/root

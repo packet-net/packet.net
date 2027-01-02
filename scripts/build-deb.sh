@@ -101,6 +101,10 @@ install -m 0755 "$root/packaging/packetnet-github-update"   "$stage/usr/lib/pack
 install -m 0644 "$root/packaging/packetnet-update.service"  "$stage/lib/systemd/system/packetnet-update.service"
 install -m 0644 "$root/packaging/49-packetnet-update.rules" "$stage/usr/share/polkit-1/rules.d/49-packetnet-update.rules"
 
+# udev: CM108-type PTT for the audio group the service user is in.
+install -d "$stage/usr/lib/udev/rules.d"
+install -m 0644 "$root/packaging/70-packetnet.rules" "$stage/usr/lib/udev/rules.d/70-packetnet.rules"
+
 # The embedded Tailscale sidecar (docs/network-access.md §"The sidecar"): a
 # static, CGO-free Go binary (tailscale.com/tsnet) that pdn supervises to join a
 # tailnet, terminate TLS for pdn.<tailnet>.ts.net, and reverse-proxy to pdn's

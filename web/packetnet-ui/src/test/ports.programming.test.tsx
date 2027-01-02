@@ -14,6 +14,7 @@ import { AuthProvider } from "@/app/auth";
 import { Ports, isProgrammableRadio, parseFrequencyHz } from "@/screens/ports";
 import { api } from "@/lib/api";
 import { NODE_CONFIG } from "@/lib/mock";
+import { unfold } from "./helpers/editor";
 import type { NodeConfig, PortConfig, TaitProgramInfo, TaitTestTxResult } from "@/lib/types";
 
 function seedScope(scope: "read" | "operate" | "admin" = "admin") {
@@ -111,6 +112,7 @@ async function openEditor(portId: string): Promise<void> {
   expect(card).not.toBeNull();
   fireEvent.click(within(card!).getByRole("button", { name: "Edit" }));
   await waitFor(() => expect(screen.getByText(`Edit port — ${portId}`)).toBeInTheDocument());
+  unfold("advanced");
 }
 
 beforeEach(() => {

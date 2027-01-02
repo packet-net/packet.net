@@ -32,6 +32,8 @@
     <!-- The soundmodem core (GPL-3.0-or-later, sibling repo packet-net/pdn-soundmodem);
          combines with this AGPL-3.0 host under GPLv3 §13 / AGPLv3 §13. -->
     <PackageReference Include="pdn-soundmodem" />
+    <!-- Radio interface discovery behind the port editor's Audio device and PTT pickers. -->
+    <PackageReference Include="pdn-soundmodem-linux" />
     <!-- The modem host vocabulary moved here from M0LTE.OfdmFm (pdn-soundmodem 0.118.0). -->
     <Using Include="Packet.ModemHost" />
     <PackageReference Include="M0LTE.Pocsag" />

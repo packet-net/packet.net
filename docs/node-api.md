@@ -137,6 +137,7 @@ To regenerate after adding or moving a route: `scripts/update-node-api.sh`.
 | PUT | `/api/v1/apps/packages/{id}/identity` | `admin` |
 | POST | `/api/v1/apps/packages/{id}/restart` | `admin` |
 | POST | `/api/v1/apps/packages/{id}/uninstall` | `admin` |
+| GET | `/api/v1/audio/devices` | `read` |
 | GET | `/api/v1/audit` | `admin` |
 | POST | `/api/v1/auth/login` | anonymous |
 | POST | `/api/v1/auth/logout` | anonymous |

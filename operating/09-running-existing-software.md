@@ -173,7 +173,7 @@ ports:
       dial: v20        # always open connects as plain AX.25 v2.0
 ```
 
-The control panel has the same setting: **Ports → edit the port → Advanced
+The control panel has the same setting: **Ports → Edit → Advanced → Advanced
 parameters**, then the dial-preference control. Either way it applies **live**,
 to new outbound connects only; nothing restarts and no session drops.
 

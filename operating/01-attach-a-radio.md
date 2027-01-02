@@ -30,8 +30,8 @@ sibling - **option 3**, a CAT rig as the port's radio - is
 ## The easy way: scan and click (web UI)
 
 1. Open the node's web control panel and go to **Ports**.
-2. Open the port your TNC is on (or add it) and find the **Radio control**
-   section. Flip it **on**.
+2. Open the port your TNC is on (add it first if it is new), open **Advanced** and
+   find the **Radio control** section. Flip it **on**.
 3. Leave **Radio type** on *Tait CCDI (TM8100 / TM8200)*.
 4. Click **Scan for radios**. The node probes every candidate serial port and lists
    what answers - each entry shows the **model and serial number** (and the device
@@ -161,8 +161,8 @@ by CCDI serial.
 
 ### The easy way: scan and click (web UI)
 
-You don't have to type any of that. The port editor (**Ports → edit → Rig control
-(CAT)**) has a **Scan for rigs** button: the node lists the local serial devices,
+You don't have to type any of that. The port editor (**Ports → Edit → Advanced → Rig
+control (CAT)**) has a **Scan for rigs** button: the node lists the local serial devices,
 greys out anything already claimed by a port (and says what claims it), and - where
 the USB descriptor identifies the rig (modern Icoms name themselves) - pre-fills the
 hamlib model for you. Pick the device (the by-id path is chosen automatically), and
