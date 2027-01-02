@@ -194,6 +194,11 @@ builder.Services.AddSingleton<Packet.Node.Core.Modems.IModemScanner>(new Packet.
 // PTT pickers. Passive: it reads sysfs and checks permissions, and opens nothing.
 builder.Services.AddSingleton<Packet.Node.Core.Audio.IAudioDeviceScanner>(new Packet.Node.Core.Audio.AudioDeviceScanner());
 
+// The one owner of the sound cards' mixers (/api/v1/audio/levels): the transports and the ARDOP and
+// paging services take a card's levels from it as they open the card.
+builder.Services.AddSingleton(sp => new Packet.Node.Core.Audio.SoundCardLevelService(
+    stateDirectory, sp.GetService<ILoggerFactory>(), sp.GetRequiredService<TimeProvider>()));
+
 // Split-station head-end discovery + fleet scanner (Stage 3b). mDNS discovery (_pdnhead._tcp) is a
 // thin Zeroconf wrapper; NodeHostedService picks the discovery singleton up via its optional ctor
 // param, so a head-end binding with a blank config address resolves via mDNS at bring-up. The fleet
@@ -559,7 +564,8 @@ builder.Services.AddScoped<IAuthorizationHandler, ScopeRequirementHandler>();
 // app's loopback web server. See PdnAppGateway + docs/app-gateway.md.
 builder.Services.AddHttpForwarder();
 
-builder.Services.AddSingleton<ITransportFactory>(sp => new TransportFactory(sp.GetService<ILoggerFactory>()));
+builder.Services.AddSingleton<ITransportFactory>(sp => new TransportFactory(
+    sp.GetService<ILoggerFactory>(), sp.GetRequiredService<Packet.Node.Core.Audio.SoundCardLevelService>()));
 builder.Services.AddSingleton(TimeProvider.System);
 
 // ASP.NET Core's data-protection key ring. Configured explicitly for two reasons.
@@ -1010,6 +1016,7 @@ app.MapPdnPortsApi();
 app.MapPdnRadiosApi();
 app.MapPdnRigsApi();
 app.MapPdnAudioApi();
+app.MapPdnAudioLevelsApi();
 
 // Modem catalogues: the fixed NinoTNC DIP-switch mode table the Ports editor's "Modem mode"
 // picker is built from (GET /api/v1/modems/nino-tnc/modes). Read-scoped and entirely static -

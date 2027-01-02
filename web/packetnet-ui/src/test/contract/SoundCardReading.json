@@ -1,0 +1,13 @@
+{
+  "rmsDbfs": -24.1,
+  "peakDbfs": -12.3,
+  "clipped": false,
+  "transmitting": false,
+  "tone": {
+    "state": "sending",
+    "toneHz": 875,
+    "seconds": 60,
+    "secondsLeft": 42,
+    "message": null
+  }
+}

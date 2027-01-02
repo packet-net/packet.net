@@ -244,6 +244,16 @@ public sealed class ClientContractFixtureTests
             new PttScanDevice("cm108:/dev/hidraw0", "C-Media USB PnP Sound Device, GPIO 3 (/dev/hidraw0)", "cm108", null, Accessible: true),
             new PttScanDevice("serial:/dev/ttyUSB0:rts", "RTS on /dev/ttyUSB0", "serial", "port 'hf' rig", Accessible: true),
         ]),
+        ["SoundCardLevels.json"] = new SoundCardLevels(
+            "port:fm-data", "fm-data", "plughw:CARD=Device,DEV=0", "ofdm-fm", Fm: true, BandwidthKhz: 11, Running: true,
+            BurstPeak: 0.95, ToneAmplitude: 0.8,
+            new SoundCardState(
+                new SoundCardLevel("Mic", 8, -12, 23, 8, 0, Set: true),
+                new SoundCardLevel("Speaker", -10.3, -67, 0, -10, -0.3, Set: true),
+                [new SoundCardHeldOff("Auto Gain Control", "agc", Off: true)],
+                null)),
+        ["SoundCardReading.json"] = new SoundCardReading(
+            -24.1, -12.3, Clipped: false, Transmitting: false, new SoundCardTone("sending", 875, 60, 42)),
         ["RigScan.json"] = new RigScan(
         [
             new RigScanDevice("/dev/ttyUSB3", "/dev/serial/by-id/usb-Icom_Inc._IC-7300-if00-port0",

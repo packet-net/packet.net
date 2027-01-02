@@ -1516,3 +1516,54 @@ export interface InstallOutcome {
 export interface LogLine { t: string; lvl: "info" | "warn" | "error"; msg: string }
 export interface ToggleHelp { label: string; desc: string }
 export interface FieldHelp { label: string; unit: string; help: string }
+
+// ---- sound card levels (GET /api/v1/audio/levels) - all in dB -----------
+/** One of a card's two levels. `cardDb` is the card's own control, `trimDb` the software part. */
+export interface SoundCardLevel {
+  control: string | null;
+  db: number;
+  minDb: number;
+  maxDb: number;
+  cardDb: number | null;
+  trimDb: number;
+  /** Set through the node, which then holds it. */
+  set: boolean;
+}
+export interface SoundCardHeldOff {
+  control: string;
+  what: "agc" | "boost" | "monitor" | "effect";
+  off: boolean;
+}
+export interface SoundCardState {
+  receive: SoundCardLevel | null;
+  transmit: SoundCardLevel | null;
+  heldOff: SoundCardHeldOff[];
+  problem: string | null;
+}
+export interface SoundCardLevels {
+  id: string;
+  name: string;
+  device: string;
+  mode: string;
+  fm: boolean;
+  bandwidthKhz: number | null;
+  running: boolean;
+  burstPeak: number;
+  toneAmplitude: number;
+  card: SoundCardState;
+}
+export interface SoundCardTone {
+  state: "waiting" | "identifying" | "sending" | "done" | "failed";
+  toneHz: number;
+  seconds: number;
+  secondsLeft: number | null;
+  message: string | null;
+}
+/** A fifth of a second of received audio. Both levels are null while transmitting. */
+export interface SoundCardReading {
+  rmsDbfs: number | null;
+  peakDbfs: number | null;
+  clipped: boolean;
+  transmitting: boolean;
+  tone: SoundCardTone | null;
+}

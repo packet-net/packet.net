@@ -40,6 +40,7 @@ public sealed class TransportFactory : ITransportFactory
     public static TransportFactory Instance { get; } = new();
 
     private readonly ILoggerFactory? loggerFactory;
+    private readonly Audio.SoundCardLevelService? levels;
     private readonly Func<string, int, TimeProvider?, KissSerialModem> openSerialKiss;
     private readonly Func<string, int, TimeProvider?, NinoTncSerialPort> openNinoTnc;
 
@@ -55,6 +56,14 @@ public sealed class TransportFactory : ITransportFactory
             static (device, baud, time) => KissSerialModem.Open(device, baud, time),
             static (device, baud, time) => NinoTncSerialPort.Open(device, baud, time))
     {
+    }
+
+    /// <summary>As <see cref="TransportFactory(ILoggerFactory)"/>, with the sound cards' levels kept by
+    /// <paramref name="levels"/>.</summary>
+    public TransportFactory(ILoggerFactory? loggerFactory, Audio.SoundCardLevelService? levels)
+        : this(loggerFactory)
+    {
+        this.levels = levels;
     }
 
     // Test seams (InternalsVisibleTo Packet.Node.Tests): the serial-kiss and nino-tnc arms over the drivers' fake serial lines.
@@ -255,7 +264,7 @@ public sealed class TransportFactory : ITransportFactory
                 // sense, sample-accurate TX-complete, modem-side p-persistent CSMA. OpenAsync
                 // resolves the device backend (ALSA, or a flex: FlexRadio slice).
                 return await SoundModemFrameTransport.OpenAsync(
-                    sm, timeProvider, loggerFactory?.CreateLogger<SoundModemFrameTransport>(), cancellationToken);
+                    sm, timeProvider, loggerFactory?.CreateLogger<SoundModemFrameTransport>(), levels, cancellationToken);
 
             case OfdmFmTransportConfig fm:
                 // In-process adaptive OFDM-FM station: the modem owns channel access, so the
@@ -269,6 +278,7 @@ public sealed class TransportFactory : ITransportFactory
                     context?.StateDirectory,
                     timeProvider,
                     loggerFactory?.CreateLogger<OfdmFmPortTransport>(),
+                    levels,
                     cancellationToken).ConfigureAwait(false);
 
             case TaitTransparentTransportConfig t:

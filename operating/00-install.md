@@ -163,6 +163,8 @@ Bind serial devices by a stable path (`/dev/serial/by-id/...`) rather than `/dev
 
 ### If your modem is a sound card
 
+Once the port is running, [set its levels](14-sound-levels.md).
+
 Nothing to do for the card, or for PTT on a C-Media CM108-type interface or an AIOC: the package puts `packetnet` in the `audio` group and installs a udev rule that gives that group the interface's PTT. An interface from another vendor needs a rule of its own. Find its IDs with `lsusb`, put them in place of `1234` and `5678`, and restart the node:
 
 ```sh

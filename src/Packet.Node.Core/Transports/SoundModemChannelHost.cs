@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 using M0LTE.Dsp;
 using M0LTE.Radio.Audio;
+using Packet.Node.Core.Audio;
 using Packet.Node.Core.Configuration;
 using Packet.SoundModem.CarrierSense;
 using Packet.SoundModem.Channel;
@@ -44,6 +45,11 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
     private int _disposed;
     private readonly ILogger? _logger;
     private readonly string _endpoint;
+    private readonly SoundCardSession? _card;
+
+    /// <summary>The sound card's levels, or null for a device that has none.</summary>
+    internal SoundCardSession? Card => _card;
+
     private readonly TimeProvider _time;
     private readonly TaskCompletionSource _rxExited = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -71,7 +77,7 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
     private SoundModemChannelHost(
         int dspRate, IAudioInput input, IAudioOutput output, IPttControl ptt, IAsyncDisposable? deviceOwner,
         TimeProvider? time, int receiveBlockMilliseconds, IChannelBusySource? busySource,
-        ILogger? logger, string endpoint, TimeSpan? keyUpLimit)
+        ILogger? logger, string endpoint, TimeSpan? keyUpLimit, SoundCardSession? card = null, double? burstPeak = null)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(receiveBlockMilliseconds, 1);
 
@@ -99,6 +105,8 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
         _receiveBlockMilliseconds = receiveBlockMilliseconds;
         Channel = new SoundModemChannel(dspRate, time, channelBusySource: busySource);
         SoundModemDevices.LogPttFailures(Channel, logger, endpoint);
+        _card = card;
+        _card?.Attach(Channel, _guard.ExtendKeyUp, burstPeak ?? SoundCardSession.DefaultBurstPeak);
     }
 
     /// <summary>
@@ -142,10 +150,11 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
         CancellationToken cancellationToken,
         TimeProvider? time = null,
         ILogger? logger = null,
-        TimeSpan? keyUpLimit = null)
+        TimeSpan? keyUpLimit = null,
+        SoundCardLevelService? levels = null)
         => OpenCoreAsync(
             device, dspRate, captureRate, pttSpec, flex, flexPacketBuffer, start: true, time: time,
-            DefaultReceiveBlockMilliseconds, busySource: null, logger, keyUpLimit,
+            DefaultReceiveBlockMilliseconds, busySource: null, logger, keyUpLimit, levels, burstPeak: null,
             cancellationToken: cancellationToken);
 
     /// <summary>
@@ -165,10 +174,13 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
         int receiveBlockMilliseconds = DefaultReceiveBlockMilliseconds,
         IChannelBusySource? busySource = null,
         ILogger? logger = null,
-        TimeSpan? keyUpLimit = null)
+        TimeSpan? keyUpLimit = null,
+        SoundCardLevelService? levels = null,
+        double? burstPeak = null)
         => OpenCoreAsync(
             device, dspRate, captureRate, pttSpec, flex, flexPacketBuffer, start: false, time: time,
-            receiveBlockMilliseconds, busySource, logger, keyUpLimit, cancellationToken: cancellationToken);
+            receiveBlockMilliseconds, busySource, logger, keyUpLimit, levels, burstPeak,
+            cancellationToken: cancellationToken);
 
     private static async Task<SoundModemChannelHost> OpenCoreAsync(
         string device,
@@ -183,61 +195,79 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
         IChannelBusySource? busySource,
         ILogger? logger,
         TimeSpan? keyUpLimit,
+        SoundCardLevelService? levels,
+        double? burstPeak,
         CancellationToken cancellationToken)
     {
-        SoundModemChannelHost Build(IAudioInput i, IAudioOutput o, IPttControl p, IAsyncDisposable? owner)
-            => Started(
-                new SoundModemChannelHost(
-                    dspRate, i, o, p, owner, time, receiveBlockMilliseconds, busySource, logger, device, keyUpLimit),
-                start);
-
-        if (DeviceEndpoints is { } endpoints)
-        {
-            (IAudioInput fakeInput, IAudioOutput fakeOutput, IPttControl fakePtt) =
-                endpoints(device, dspRate, captureRate);
-            return Build(fakeInput, fakeOutput, fakePtt, owner: null);
-        }
-
-        if (SoundModemFlexDevice.IsFlex(device))
-        {
-            FlexRuntime? runtime = null;
-            try
-            {
-                runtime = await SoundModemFlexDevice
-                    .OpenAsync(device, dspRate, flex, flexPacketBuffer, cancellationToken)
-                    .ConfigureAwait(false);
-                // The FlexRuntime owns Input/Output/Ptt and keys the radio itself.
-                return Build(runtime.Input, runtime.Output, runtime.Ptt, runtime);
-            }
-            catch
-            {
-                if (runtime is not null)
-                {
-                    await runtime.DisposeAsync().ConfigureAwait(false);
-                }
-
-                throw;
-            }
-        }
-
-        (IPttControl ptt, IAudioInput input, IAudioOutput output) = SoundModemDevices.Open(
-            pttSpec,
-            () => CaptureOpener is { } opener ? opener(device, captureRate) : new AlsaAudioInput(device, captureRate),
-            // Cards commonly refuse a direct 12 kHz playback open; play at the card-native capture
-            // rate through the image-rejecting upsampler instead.
-            () => captureRate == dspRate
-                ? new AlsaAudioOutput(device, dspRate)
-                : new UpsamplingAudioOutput(new AlsaAudioOutput(device, captureRate), dspRate));
+        // Before the card is opened, so that nothing is heard or sent at another level.
+        SoundCardSession? card = levels?.Open(device);
         try
         {
-            return Build(input, output, ptt, owner: null);
+            return await OpenCardAsync().ConfigureAwait(false);
         }
         catch
         {
-            SoundModemDevices.Release(output, logger, device, "audio output");
-            SoundModemDevices.Release(input, logger, device, "audio input");
-            SoundModemDevices.Release(ptt, logger, device, "PTT");
+            card?.Dispose();
             throw;
+        }
+
+        SoundModemChannelHost Build(IAudioInput i, IAudioOutput o, IPttControl p, IAsyncDisposable? owner)
+            => Started(
+                new SoundModemChannelHost(
+                    dspRate, i, card?.Wrap(o) ?? o, p, owner, time, receiveBlockMilliseconds, busySource, logger, device,
+                    keyUpLimit, card, burstPeak),
+                start);
+
+        async Task<SoundModemChannelHost> OpenCardAsync()
+        {
+            if (DeviceEndpoints is { } endpoints)
+            {
+                (IAudioInput fakeInput, IAudioOutput fakeOutput, IPttControl fakePtt) =
+                    endpoints(device, dspRate, captureRate);
+                return Build(fakeInput, fakeOutput, fakePtt, owner: null);
+            }
+
+            if (SoundModemFlexDevice.IsFlex(device))
+            {
+                FlexRuntime? runtime = null;
+                try
+                {
+                    runtime = await SoundModemFlexDevice
+                        .OpenAsync(device, dspRate, flex, flexPacketBuffer, cancellationToken)
+                        .ConfigureAwait(false);
+                    // The FlexRuntime owns Input/Output/Ptt and keys the radio itself.
+                    return Build(runtime.Input, runtime.Output, runtime.Ptt, runtime);
+                }
+                catch
+                {
+                    if (runtime is not null)
+                    {
+                        await runtime.DisposeAsync().ConfigureAwait(false);
+                    }
+
+                    throw;
+                }
+            }
+
+            (IPttControl ptt, IAudioInput input, IAudioOutput output) = SoundModemDevices.Open(
+                pttSpec,
+                () => CaptureOpener is { } opener ? opener(device, captureRate) : new AlsaAudioInput(device, captureRate),
+                // Cards commonly refuse a direct 12 kHz playback open; play at the card-native capture
+                // rate through the image-rejecting upsampler instead.
+                () => captureRate == dspRate
+                    ? new AlsaAudioOutput(device, dspRate)
+                    : new UpsamplingAudioOutput(new AlsaAudioOutput(device, captureRate), dspRate));
+            try
+            {
+                return Build(input, output, ptt, owner: null);
+            }
+            catch
+            {
+                SoundModemDevices.Release(output, logger, device, "audio output");
+                SoundModemDevices.Release(input, logger, device, "audio input");
+                SoundModemDevices.Release(ptt, logger, device, "PTT");
+                throw;
+            }
         }
     }
 
@@ -303,6 +333,7 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
                 continue;
             }
 
+            _card?.Hear(block.AsSpan(0, got), _input.SampleRate);
             if (decimator is null)
             {
                 Channel.ProcessReceive(block.AsSpan(0, got));
@@ -353,6 +384,8 @@ internal sealed class SoundModemChannelHost : IAsyncDisposable
         {
             return;
         }
+
+        _card?.Dispose();
 
         // Cancelled inline, so the bounded wait below is on the clock before this first yields.
 #pragma warning disable CA1849

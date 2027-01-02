@@ -10,7 +10,7 @@
 // An eslint `no-restricted-imports` rule enforces it; the operator-facing copy,
 // presets, help tables and unit helpers the screens DO need live in catalogue.ts.
 // ============================================================
-import type {
+import type { SoundCardLevels, SoundCardReading, SoundCardTone,
   NodeConfig, NetRomRoutingSnapshot, NodeStatus, PortStatus, SessionInfo,
   LinkStats, PeerCapability, MonitorEvent, FrameType,
   User, LogLine, NodeApp, AppPackage, AvailableApp,
@@ -950,5 +950,79 @@ export const AVAILABLE_APPS: AvailableApp[] = [
   { id: "convers", name: "Convers", version: "0.1.2", description: "Classic CONVERS multi-user conference bridge.", icon: "users", capabilities: ["network", "web"], homepage: "https://github.com/packet-net/pdn-convers", kind: "deb", installed: false, installedVersion: null, updateAvailable: false, installable: false },
 ];
 
+// ---- sound card levels ----------------------------------------------------
+// A narrow ofdm-fm port on a CM108 whose noise starts 7 dB low, and a stopped HF port.
+export const SOUND_LEVELS: SoundCardLevels[] = [
+  {
+    id: "port:fm-data", name: "fm-data", device: "plughw:CARD=Device,DEV=0", mode: "ofdm-fm", fm: true, bandwidthKhz: 11,
+    running: true, burstPeak: 0.95, toneAmplitude: 0.8,
+    card: {
+      receive: { control: "Mic", db: 4, minDb: -12, maxDb: 23, cardDb: 4, trimDb: 0, set: false },
+      transmit: { control: "Speaker", db: -10, minDb: -67, maxDb: 0, cardDb: -10, trimDb: 0, set: false },
+      heldOff: [{ control: "Auto Gain Control", what: "agc", off: true }, { control: "Mic", what: "monitor", off: true }],
+      problem: null,
+    },
+  },
+  {
+    id: "port:hf-sound", name: "hf-sound", device: "plughw:CARD=CODEC,DEV=0", mode: "bpsk300", fm: false, bandwidthKhz: null,
+    running: false, burstPeak: 0.8, toneAmplitude: 0.8,
+    card: {
+      receive: null,
+      transmit: { control: "PCM", db: -12.3, minDb: -158, maxDb: 0, cardDb: -12, trimDb: -0.3, set: true },
+      heldOff: [], problem: null,
+    },
+  },
+];
 
+let soundTone: { hz: number; seconds: number; at: number } | null = null;
 
+function soundToneNow(): SoundCardTone | null {
+  if (!soundTone) return null;
+  const into = (Date.now() - soundTone.at) / 1000 - 3;
+  const base = { toneHz: soundTone.hz, seconds: soundTone.seconds, message: null };
+  if (into < 0) return { ...base, state: into < -2 ? "waiting" : "identifying", secondsLeft: null };
+  return into >= soundTone.seconds
+    ? { ...base, state: "done", secondsLeft: null }
+    : { ...base, state: "sending", secondsLeft: Math.ceil(soundTone.seconds - into) };
+}
+
+export function startSoundTone(hz: number, seconds: number): SoundCardTone {
+  soundTone = { hz, seconds, at: Date.now() };
+  return soundToneNow()!;
+}
+
+export function stopSoundTone(): void {
+  if (soundTone) soundTone = { ...soundTone, seconds: 0, at: 0 };
+}
+
+export function setSoundLevels(id: string, change: { receiveDb?: number; transmitDb?: number }): SoundCardLevels {
+  const row = SOUND_LEVELS.find((r) => r.id === id);
+  if (!row) throw new Error(`Nothing called '${id}' uses a sound card.`);
+  const { receive, transmit } = row.card;
+  if (receive && change.receiveDb !== undefined) {
+    receive.db = receive.cardDb = Math.round(change.receiveDb);
+    receive.set = true;
+  }
+  if (transmit && change.transmitDb !== undefined) {
+    transmit.db = change.transmitDb;
+    transmit.cardDb = Math.max(Math.ceil(change.transmitDb), transmit.minDb + 30);
+    transmit.trimDb = Math.round((change.transmitDb - transmit.cardDb) * 100) / 100;
+    transmit.set = true;
+  }
+  return structuredClone(row);
+}
+
+export function driveSoundLevelStream(id: string, onReading: (r: SoundCardReading) => void): () => void {
+  const timer = window.setInterval(() => {
+    const tone = soundToneNow();
+    const transmitting = tone?.state === "identifying" || tone?.state === "sending";
+    const level = (SOUND_LEVELS.find((r) => r.id === id)?.card.receive?.db ?? 0) - 35 + Math.random() * 0.6;
+    onReading({
+      rmsDbfs: transmitting ? null : Math.round(level * 10) / 10,
+      peakDbfs: transmitting ? null : Math.round(Math.min(0, level + 12) * 10) / 10,
+      clipped: !transmitting && level + 12 >= 0,
+      transmitting, tone,
+    });
+  }, 200);
+  return () => window.clearInterval(timer);
+}

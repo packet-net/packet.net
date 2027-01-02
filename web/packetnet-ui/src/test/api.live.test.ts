@@ -139,6 +139,19 @@ const CASES: Case[] = [
   { key: "scanRigs", call: (a) => a.scanRigs(), method: "GET", url: "/api/v1/rigs/scan" },
   { key: "audioDevices", call: (a) => a.audioDevices(), method: "GET", url: "/api/v1/audio/devices" },
   { key: "audioDevices", label: "editing a port", call: (a) => a.audioDevices("vhf 1"), method: "GET", url: "/api/v1/audio/devices?port=vhf%201" },
+  { key: "soundLevels", call: (a) => a.soundLevels(), method: "GET", url: "/api/v1/audio/levels" },
+  {
+    key: "setSoundLevels", call: (a) => a.setSoundLevels("port:vhf 1", { transmitDb: -10.3 }),
+    method: "PUT", url: "/api/v1/audio/levels/port%3Avhf%201", body: { transmitDb: -10.3 },
+  },
+  {
+    key: "startTone", call: (a) => a.startTone("port:vhf-1", 875, 60),
+    method: "POST", url: "/api/v1/audio/levels/port%3Avhf-1/tone", body: { toneHz: 875, seconds: 60 },
+  },
+  {
+    key: "stopTone", call: (a) => a.stopTone("port:vhf-1"), method: "DELETE",
+    url: "/api/v1/audio/levels/port%3Avhf-1/tone",
+  },
   { key: "getRigModels", call: (a) => a.getRigModels(), method: "GET", url: "/api/v1/rigs/models" },
   { key: "getNinoModes", call: (a) => a.getNinoModes(), method: "GET", url: "/api/v1/modems/nino-tnc/modes" },
   { key: "getHeadEnds", call: (a) => a.getHeadEnds(), method: "GET", url: "/api/v1/radios/headends" },

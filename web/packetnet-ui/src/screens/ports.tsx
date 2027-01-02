@@ -636,15 +636,23 @@ export function Ports() {
 
               <div className="mt-3 flex flex-wrap items-center gap-2">
                 <Button variant="outline" size="sm" onClick={() => openEdit(p)}>Edit</Button>
-                <Button variant="ghost" size="sm" title="Tune this link with a partner" onClick={() => navigate("/tools/tuner?port=" + p.id)}>
-                  <Icon name="signal" size={14} /> Tune link
-                </Button>
+                {/* Tuning a link works a NinoTNC's pot, and the check is of a TNC and its radio. A
+                    sound card port has levels instead, and a check only of a radio wired to it. */}
+                {usesSoundCard(p) ? !onFlexRadio(p) && (
+                  <Button variant="ghost" size="sm" title="Set the receive and transmit levels" onClick={() => navigate("/tools/levels?port=" + encodeURIComponent(p.id))}>
+                    <Icon name="signal" size={14} /> Levels
+                  </Button>
+                ) : (
+                  <Button variant="ghost" size="sm" title="Tune this link with a partner" onClick={() => navigate("/tools/tuner?port=" + p.id)}>
+                    <Icon name="signal" size={14} /> Tune link
+                  </Button>
+                )}
                 {p.transport.kind === "soundmodem" && (
                   <Button variant="ghost" size="sm" title="Live receive spectrum (set levels, centre the signal)" onClick={() => navigate("/tools/waterfall?port=" + p.id)}>
                     <Icon name="signal" size={14} /> Waterfall
                   </Button>
                 )}
-                <DoctorButton portId={p.id} />
+                {(!usesSoundCard(p) || p.radio) && <DoctorButton portId={p.id} />}
                 {/* Restart drives the supervisor's serialized RestartPortAsync via
                     lifecycle(); only offered while the port is SERVING - up or degraded (a
                     409 surfaces as a warning banner). */}
@@ -677,6 +685,9 @@ export function Ports() {
     </Page>
   );
 }
+
+const onFlexRadio = (p: PortConfig) => ((p.transport as { device?: string }).device ?? "").toLowerCase().startsWith("flex:");
+const usesSoundCard = (p: PortConfig) => p.transport.kind === "soundmodem" || p.transport.kind === "ofdm-fm";
 
 // ---- AX.25 compatibility presets (mirrors Ax25CompatPresets server-side) ----
 // Labels + help distilled from docs/strict-vs-pragmatic-audit.md: the presets are

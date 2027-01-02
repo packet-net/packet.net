@@ -55,6 +55,7 @@ Start with the row that matches what you are trying to do.
 | See how good my link is | [2. See your link quality](02-see-your-link-quality.md) | A radio attached (step 1) |
 | Find out why a link is bad | [3. Check your setup (the doctor)](03-check-your-setup-doctor.md) | Nothing extra - the safe check never transmits |
 | Set my transmit deviation right | [4. Tune your link](04-tune-your-link.md) | A second radio/TNC at the other end |
+| Set the levels of a sound card port | [14. Set your sound levels](14-sound-levels.md) | For transmit, an SDR on another computer |
 | Graph radio health in Grafana | [5. Radio metrics](05-radio-metrics.md) | Prometheus scraping the node |
 | Run a Tait link with **no TNC** | [6. TNC-less Tait-to-Tait links](06-tnc-less-tait-links.md) | Two Tait radios, nothing else |
 | Flash firmware / use the CLI tools | [7. Advanced tooling](07-advanced-tooling.md) | A terminal on the node |

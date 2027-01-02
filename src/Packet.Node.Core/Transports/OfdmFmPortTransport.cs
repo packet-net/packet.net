@@ -4,6 +4,7 @@ using M0LTE.OfdmFm;
 using M0LTE.Radio.Audio;
 using Packet.Ax25.ModemHost;
 using Packet.Ax25.Transport;
+using Packet.Node.Core.Audio;
 using Packet.Node.Core.Configuration;
 using Packet.SoundModem.CarrierSense;
 using Packet.SoundModem.Channel;
@@ -57,6 +58,10 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
 
     /// <summary>The station's sub-channel on its channel. A port has the channel to itself.</summary>
     private const int SubChannel = 0;
+
+    /// <summary>What the station's bursts peak at, a fraction of full scale: the renderer holds them
+    /// to it.</summary>
+    internal const double BurstPeak = 0.95;
 
     /// <summary>Test seam: where <see cref="OpenAsync(OfdmFmTransportConfig, string?, string?, TimeProvider?, ILogger?, CancellationToken)"/>
     /// gets its device. Null: the real prepared ALSA or Flex open. A test sets a fake here and
@@ -245,6 +250,9 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
         _port = port!;
         _frames = frames!;
         _rawCapture = capture;
+
+        // The station does its own listening, so without a radio's carrier the channel has nothing to ask.
+        _channelHost.Card?.ListenTo(() => Busy);
         _host.IdentificationStarted += OnIdentificationStarted;
         _host.LinkState += OnLinkStateForRates;
         _frames.Refused += OnRefused;
@@ -266,6 +274,7 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
     /// Null: the process's working directory.</param>
     /// <param name="timeProvider">The clock the station and the note use. Null: the system's.</param>
     /// <param name="logger">Where a refused frame and a failed note write are said.</param>
+    /// <param name="levels">The sound card levels to put on the card. Null: leave it alone.</param>
     /// <param name="cancellationToken">Cancels the device open.</param>
     /// <remarks>A failure during construction releases the audio device. The constructor owns it
     /// from the moment it is built, so it must not be disposed here as well. The device open
@@ -277,6 +286,7 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
         string? stateDirectory = null,
         TimeProvider? timeProvider = null,
         ILogger? logger = null,
+        SoundCardLevelService? levels = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(config);
@@ -300,7 +310,9 @@ public sealed partial class OfdmFmPortTransport : IAx25Transport, ITxCompletionT
                     SoundModemChannelHost.ShortReceiveBlockMilliseconds,
                     carrier,
                     logger,
-                    SoundModemTransmitGuard.OfdmFmKeyUpLimit),
+                    SoundModemTransmitGuard.OfdmFmKeyUpLimit,
+                    levels,
+                    BurstPeak),
             cancellationToken);
     }
 
