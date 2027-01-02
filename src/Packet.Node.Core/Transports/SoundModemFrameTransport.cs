@@ -5,6 +5,7 @@ using Microsoft.Extensions.Logging;
 using M0LTE.Dsp;
 using M0LTE.Radio.Audio;
 using Packet.Ax25.Transport;
+using Packet.Node.Core.Audio;
 using Packet.Node.Core.Configuration;
 using Packet.SoundModem.Audio;
 using Packet.SoundModem.Channel;
@@ -46,6 +47,7 @@ public sealed partial class SoundModemFrameTransport : IAx25Transport, ICarrierS
     private readonly IPttControl _ptt;
     private readonly SoundModemTransmitGuard _guard;
     private readonly IAsyncDisposable? _deviceOwner;
+    private readonly SoundCardSession? _card;
     private readonly TimeProvider _timeProvider;
     private readonly Channel<Ax25InboundFrame> _inbound =
         System.Threading.Channels.Channel.CreateUnbounded<Ax25InboundFrame>();
@@ -67,7 +69,7 @@ public sealed partial class SoundModemFrameTransport : IAx25Transport, ICarrierS
     /// <see cref="Open"/>/<see cref="OpenAsync"/> for the production paths). Pumps start
     /// immediately. <paramref name="deviceOwner"/>, when given, owns the audio endpoints (e.g. a
     /// <c>FlexRuntime</c> owning its Input/Output/Ptt) and is disposed instead of the individual
-    /// output/ptt.</summary>
+    /// output/ptt. <paramref name="card"/> is the sound card's levels, disposed with the transport.</summary>
     public SoundModemFrameTransport(
         SoundModemTransportConfig config,
         ISoundModemCapture capture,
@@ -75,7 +77,8 @@ public sealed partial class SoundModemFrameTransport : IAx25Transport, ICarrierS
         IPttControl ptt,
         TimeProvider? timeProvider = null,
         IAsyncDisposable? deviceOwner = null,
-        ILogger? logger = null)
+        ILogger? logger = null,
+        SoundCardSession? card = null)
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(capture);
@@ -105,7 +108,7 @@ public sealed partial class SoundModemFrameTransport : IAx25Transport, ICarrierS
         _logger = logger;
         _endpoint = endpoint;
         _guard = new SoundModemTransmitGuard(
-            ptt, _timeProvider, KeyUpLimitFor(config, dspRate), logger, endpoint);
+            ptt, _timeProvider, KeyUpLimitFor(config, dspRate, out double burstPeak), logger, endpoint);
 
         // The spectrum tap runs whether or not anyone is watching (a 4096-pt FFT at
         // ~3 lines/s is sub-percent CPU); the waterfall SSE endpoint subscribes to the
@@ -130,6 +133,8 @@ public sealed partial class SoundModemFrameTransport : IAx25Transport, ICarrierS
             FrameQualityDecoded?.Invoke(sample);
         };
 
+        _card = card;
+        _card?.Attach(_channel, _guard.ExtendKeyUp, burstPeak);
         SoundModemDevices.LogPttFailures(_channel, logger, endpoint);
         _guard.Faulted.Register(() =>
         {
@@ -154,16 +159,50 @@ public sealed partial class SoundModemFrameTransport : IAx25Transport, ICarrierS
     internal TimeSpan KeyUpLimit => _guard.Limit;
 
     // A second modem, so that rendering a frame leaves the port's own untouched.
-    private static TimeSpan KeyUpLimitFor(SoundModemTransportConfig config, int dspRate)
-        => SoundModemTransmitGuard.KeyUpLimitFor(
-            frame => CreateModem(config, dspRate, _ => { }).Modulate(frame, 0), dspRate);
+    // The same rendering gives what the mode's transmissions peak at, which the test tone is matched to.
+    private static TimeSpan KeyUpLimitFor(SoundModemTransportConfig config, int dspRate, out double burstPeak)
+    {
+        double peak = 0;
+        TimeSpan limit = SoundModemTransmitGuard.KeyUpLimitFor(
+            frame =>
+            {
+                float[] audio = CreateModem(config, dspRate, _ => { }).Modulate(frame, 0);
+                foreach (float sample in audio)
+                {
+                    peak = Math.Max(peak, Math.Abs(sample));
+                }
+
+                return audio;
+            },
+            dspRate);
+        burstPeak = peak is > 0.05 and <= 1 ? peak : SoundCardSession.DefaultBurstPeak;
+        return limit;
+    }
 
     /// <summary>Opens the transport over ALSA per the port configuration.</summary>
     public static SoundModemFrameTransport Open(
-        SoundModemTransportConfig config, TimeProvider? timeProvider = null, ILogger? logger = null)
+        SoundModemTransportConfig config, TimeProvider? timeProvider = null, ILogger? logger = null,
+        SoundCardLevelService? levels = null)
     {
         ArgumentNullException.ThrowIfNull(config);
         ThrowIfRemoved(config);
+
+        // Before the card is opened, so that nothing is heard or sent at another level.
+        SoundCardSession? card = levels?.Open(config.Device);
+        try
+        {
+            return OpenCard(config, timeProvider, logger, card);
+        }
+        catch
+        {
+            card?.Dispose();
+            throw;
+        }
+    }
+
+    private static SoundModemFrameTransport OpenCard(
+        SoundModemTransportConfig config, TimeProvider? timeProvider, ILogger? logger, SoundCardSession? card)
+    {
         int dspRate = DspRate(config.Mode);
         (IPttControl ptt, ISoundModemCapture capture, IAudioOutput output) = SoundModemDevices.Open(
             config.Ptt,
@@ -175,7 +214,8 @@ public sealed partial class SoundModemFrameTransport : IAx25Transport, ICarrierS
                 : new UpsamplingAudioOutput(new AlsaAudioOutput(config.Device, config.CaptureRate), dspRate));
         try
         {
-            return new SoundModemFrameTransport(config, capture, output, ptt, timeProvider, logger: logger);
+            return new SoundModemFrameTransport(
+                config, capture, card?.Wrap(output) ?? output, ptt, timeProvider, logger: logger, card: card);
         }
         catch
         {
@@ -193,12 +233,13 @@ public sealed partial class SoundModemFrameTransport : IAx25Transport, ICarrierS
         SoundModemTransportConfig config,
         TimeProvider? timeProvider = null,
         ILogger? logger = null,
+        SoundCardLevelService? levels = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(config);
         if (!SoundModemFlexDevice.IsFlex(config.Device))
         {
-            return Open(config, timeProvider, logger);
+            return Open(config, timeProvider, logger, levels);
         }
 
         ThrowIfRemoved(config);
@@ -342,6 +383,8 @@ public sealed partial class SoundModemFrameTransport : IAx25Transport, ICarrierS
         }
 
         _running = false;
+        _card?.Dispose();
+
         // Cancelled inline, so the bounded wait below is on the clock before this first yields.
 #pragma warning disable CA1849
         _stopping.Cancel();
@@ -439,6 +482,7 @@ public sealed partial class SoundModemFrameTransport : IAx25Transport, ICarrierS
                 floats[i] = pcm[i] / 32768f;
             }
 
+            _card?.Hear(floats.AsSpan(0, got), _capture.SampleRate);
             if (decimator is null)
             {
                 _channel.ProcessReceive(floats.AsSpan(0, got));

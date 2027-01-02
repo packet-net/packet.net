@@ -29,10 +29,13 @@ public sealed partial class ArdopHostedService : IHostedService, IAsyncDisposabl
     private volatile bool _disposed;
     private readonly TimeProvider _time;
     private readonly SoundModemRetry _retry;
+    private readonly Audio.SoundCardLevelService? _levels;
     private bool _faulted;
 
-    public ArdopHostedService(IConfigProvider config, ILoggerFactory? loggerFactory = null, TimeProvider? timeProvider = null)
+    public ArdopHostedService(IConfigProvider config, ILoggerFactory? loggerFactory = null, TimeProvider? timeProvider = null,
+        Audio.SoundCardLevelService? levels = null)
     {
+        _levels = levels;
         _time = timeProvider ?? TimeProvider.System;
         _retry = new SoundModemRetry(_time);
         _config = config;
@@ -109,7 +112,7 @@ public sealed partial class ArdopHostedService : IHostedService, IAsyncDisposabl
             _host = await SoundModemChannelHost.OpenAsync(
                 next.Device, ArdopModulator.SampleRate, next.CaptureRate, next.Ptt, next.Flex,
                 SoundModemFlexDevice.ArdopBuffer, CancellationToken.None, time: _time, logger: _logger,
-                keyUpLimit: SoundModemTransmitGuard.ArdopKeyUpLimit).ConfigureAwait(false);
+                keyUpLimit: SoundModemTransmitGuard.ArdopKeyUpLimit, levels: _levels).ConfigureAwait(false);
             WatchForFault(_host, next.Device);
 
             // ARDOP owns the channel's timing (single ARQ session): its bursts wait on neither

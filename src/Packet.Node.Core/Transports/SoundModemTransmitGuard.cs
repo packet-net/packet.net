@@ -221,6 +221,19 @@ internal sealed partial class SoundModemTransmitGuard : IPttControl
         }
     }
 
+    /// <summary>Lets the key-up in progress run for <paramref name="limit"/> from now, for a test tone
+    /// longer than any of the modem's own transmissions. The next key-up has the usual limit.</summary>
+    public void ExtendKeyUp(TimeSpan limit)
+    {
+        lock (_gate)
+        {
+            if (_timer is not null && !_owed && !_released && limit > _limit)
+            {
+                Arm(limit, Expire);
+            }
+        }
+    }
+
     /// <inheritdoc />
     public void Unkey()
     {

@@ -138,6 +138,11 @@ To regenerate after adding or moving a route: `scripts/update-node-api.sh`.
 | POST | `/api/v1/apps/packages/{id}/restart` | `admin` |
 | POST | `/api/v1/apps/packages/{id}/uninstall` | `admin` |
 | GET | `/api/v1/audio/devices` | `read` |
+| GET | `/api/v1/audio/levels` | `read` |
+| PUT | `/api/v1/audio/levels/{id}` | `admin` |
+| GET | `/api/v1/audio/levels/{id}/meter` | `read` (SSE, also takes `?access_token=`) |
+| DELETE | `/api/v1/audio/levels/{id}/tone` | `admin` |
+| POST | `/api/v1/audio/levels/{id}/tone` | `admin` |
 | GET | `/api/v1/audit` | `admin` |
 | POST | `/api/v1/auth/login` | anonymous |
 | POST | `/api/v1/auth/logout` | anonymous |

@@ -30,10 +30,13 @@ public sealed partial class PagingHostedService : IHostedService, IAsyncDisposab
     private volatile bool _disposed;
     private readonly TimeProvider _time;
     private readonly SoundModemRetry _retry;
+    private readonly Audio.SoundCardLevelService? _levels;
     private bool _faulted;
 
-    public PagingHostedService(IConfigProvider config, ILoggerFactory? loggerFactory = null, TimeProvider? timeProvider = null)
+    public PagingHostedService(IConfigProvider config, ILoggerFactory? loggerFactory = null, TimeProvider? timeProvider = null,
+        Audio.SoundCardLevelService? levels = null)
     {
+        _levels = levels;
         _time = timeProvider ?? TimeProvider.System;
         _retry = new SoundModemRetry(_time);
         _config = config;
@@ -113,7 +116,7 @@ public sealed partial class PagingHostedService : IHostedService, IAsyncDisposab
             _host = await SoundModemChannelHost.OpenAsync(
                 next.Device, DspRate, next.CaptureRate, next.Ptt, next.Flex,
                 SoundModemFlexDevice.PacketBuffer, CancellationToken.None, time: _time, logger: _logger,
-                keyUpLimit: SoundModemTransmitGuard.PagingKeyUpLimit).ConfigureAwait(false);
+                keyUpLimit: SoundModemTransmitGuard.PagingKeyUpLimit, levels: _levels).ConfigureAwait(false);
             WatchForFault(_host, next.Device);
             _server = new PagingTcpServer(_host.Channel, next.Port, next.Baud, polarity, bind);
             _server.Start();

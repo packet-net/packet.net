@@ -9,7 +9,7 @@
 // in docs/node-api.md) lands behind the "live" path with no screen changes.
 // ============================================================
 import { useCallback, useEffect, useRef, useState } from "react";
-import type {
+import type { SoundCardLevels, SoundCardReading, SoundCardTone,
   SpectrumEvent,
   NodeStatus, PortStatus, PortConfig, SessionInfo, NetRomRoutingSnapshot, NodeConfig,
   LinkStats, PeerCapability, MonitorEvent, User, LogLine, ReconcileResult, ValidationProblem,
@@ -341,6 +341,12 @@ export const api = {
   // port being edited, so its own card is not reported as in use.
   audioDevices: (port?: string) =>
     get<AudioDeviceScan>(`/audio/devices${port ? `?port=${encodeURIComponent(port)}` : ""}`, () => mock.AUDIO_DEVICES),
+  // The sound cards' levels (GET/PUT /api/v1/audio/levels, POST/DELETE .../tone). Reading is
+  // read-scoped; setting a level and transmitting a tone are admin-scoped and audited.
+  soundLevels: () => get<SoundCardLevels[]>("/audio/levels", () => mock.SOUND_LEVELS),
+  setSoundLevels: (id: string, change: { receiveDb?: number; transmitDb?: number }) => setSoundLevels(id, change),
+  startTone: (id: string, toneHz: number, seconds: number) => startTone(id, toneHz, seconds),
+  stopTone: (id: string) => stopTone(id),
   // The node's local hamlib model catalogue (GET /api/v1/rigs/models, read scope) — the rig
   // section's searchable model picker source. available:false = hamlib isn't installed on the
   // node (the picker disables with a note; the node-managed rig shape can't run there).
@@ -826,6 +832,34 @@ async function pairHeadEndByKeyup(instanceId: string): Promise<HeadEndKeyupResul
 // admin-scoped, audited POST ?interrupt=true that briefly keys the transmitter. Mock mode
 // synthesises a believable report (so the surface renders with no node); live mode hits the endpoint
 // and maps a 404 (unknown / not-running port) to an Error the caller can surface.
+async function setSoundLevels(id: string, change: { receiveDb?: number; transmitDb?: number }): Promise<SoundCardLevels> {
+  if (MODE === "mock") return mock.setSoundLevels(id, change);
+  const res = await authFetch(`/audio/levels/${encodeURIComponent(id)}`, {
+    method: "PUT",
+    headers: { "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify(change),
+  });
+  if (!res.ok) throw new Error(await errorMessage(res, `Could not set the level (${res.status}).`));
+  return (await res.json()) as SoundCardLevels;
+}
+
+async function startTone(id: string, toneHz: number, seconds: number): Promise<SoundCardTone> {
+  if (MODE === "mock") return mock.startSoundTone(toneHz, seconds);
+  const res = await authFetch(`/audio/levels/${encodeURIComponent(id)}/tone`, {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify({ toneHz, seconds }),
+  });
+  if (!res.ok) throw new Error(await errorMessage(res, `Could not send the tone (${res.status}).`));
+  return (await res.json()) as SoundCardTone;
+}
+
+async function stopTone(id: string): Promise<void> {
+  if (MODE === "mock") { mock.stopSoundTone(); return; }
+  const res = await authFetch(`/audio/levels/${encodeURIComponent(id)}/tone`, { method: "DELETE" });
+  if (!res.ok) throw new Error(await errorMessage(res, `Could not stop the tone (${res.status}).`));
+}
+
 async function runDoctor(id: string, interrupt: boolean): Promise<DoctorReport> {
   if (MODE === "mock") {
     await new Promise((r) => setTimeout(r, interrupt ? 400 : 120));
@@ -1966,6 +2000,18 @@ export function subscribeSpectrum(
     onStatus: opts?.onStatus,
     onGone: onError,
     maxRetries: SESSION_STREAM_RETRIES,
+  });
+}
+
+/** A card's receive meter and the state of its test tone, five times a second. Keeps trying, so it
+ *  comes back when the port restarts. */
+export function subscribeSoundLevel(id: string, onReading: (r: SoundCardReading) => void): () => void {
+  if (MODE === "mock") return mock.driveSoundLevelStream(id, onReading);
+  return openStream({
+    path: `/audio/levels/${encodeURIComponent(id)}/meter`,
+    events: {
+      level: (e) => { try { onReading(JSON.parse(e.data) as SoundCardReading); } catch { /* ignore malformed */ } },
+    },
   });
 }
 

@@ -1,0 +1,39 @@
+{
+  "id": "port:fm-data",
+  "name": "fm-data",
+  "device": "plughw:CARD=Device,DEV=0",
+  "mode": "ofdm-fm",
+  "fm": true,
+  "bandwidthKhz": 11,
+  "running": true,
+  "burstPeak": 0.95,
+  "toneAmplitude": 0.8,
+  "card": {
+    "receive": {
+      "control": "Mic",
+      "db": 8,
+      "minDb": -12,
+      "maxDb": 23,
+      "cardDb": 8,
+      "trimDb": 0,
+      "set": true
+    },
+    "transmit": {
+      "control": "Speaker",
+      "db": -10.3,
+      "minDb": -67,
+      "maxDb": 0,
+      "cardDb": -10,
+      "trimDb": -0.3,
+      "set": true
+    },
+    "heldOff": [
+      {
+        "control": "Auto Gain Control",
+        "what": "agc",
+        "off": true
+      }
+    ],
+    "problem": null
+  }
+}

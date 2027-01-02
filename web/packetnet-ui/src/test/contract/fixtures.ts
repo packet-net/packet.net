@@ -19,7 +19,7 @@ import type {
   InstallOutcome, LinkStats, LoginResult, ModemScan, MonitorEvent, NetRomRoutingSnapshot, NodeApp,
   NinoModeCatalogue, NodeConfig, NodeStatus, PeerCapability, PingResult, PortStatus,
   RadioScanResult, RadioStatus,
-  ReconcileResult, RegisterCompleteResponse, RigModelCatalogue, AudioDeviceScan, RigScan, RigStatus, SessionInfo,
+  ReconcileResult, RegisterCompleteResponse, RigModelCatalogue, AudioDeviceScan, SoundCardLevels, SoundCardReading, RigScan, RigStatus, SessionInfo,
   SetupResult, SetupState, SoundModemQualitySnapshot, SystemInfo, TailscaleStatus,
   TotpEnrollBeginResponse, TotpEnrollCompleteResponse, TotpEnrollState, TuningEvent,
   TuningSessionInfo, UserSummary, ValidationProblem, WebAuthnCredential,
@@ -50,6 +50,8 @@ import reconcileResult from "./ReconcileResult.json";
 import registerCompleteResponse from "./RegisterCompleteResponse.json";
 import rigModelCatalogue from "./RigModelCatalogue.json";
 import audioDeviceScan from "./AudioDeviceScan.json";
+import soundCardLevels from "./SoundCardLevels.json";
+import soundCardReading from "./SoundCardReading.json";
 import rigScan from "./RigScan.json";
 import rigStatus from "./RigStatus.json";
 import sessionInfo from "./SessionInfo.json";
@@ -105,6 +107,8 @@ export const CONTRACT = {
   registerCompleteResponse: registerCompleteResponse satisfies Widen<RegisterCompleteResponse>,
   rigModelCatalogue: rigModelCatalogue satisfies Widen<RigModelCatalogue>,
   audioDeviceScan: audioDeviceScan satisfies Widen<AudioDeviceScan>,
+  soundCardLevels: soundCardLevels satisfies Widen<SoundCardLevels>,
+  soundCardReading: soundCardReading satisfies Widen<SoundCardReading>,
   rigScan: rigScan satisfies Widen<RigScan>,
   rigStatus: rigStatus satisfies Widen<RigStatus>[],
   sessionInfo: sessionInfo satisfies Widen<SessionInfo>[],

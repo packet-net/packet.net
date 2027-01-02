@@ -1455,6 +1455,15 @@ Most recent first. Format:
 What changed, why, where to look for details.
 ```
 
+### 2027-01-02 - Sound card levels: one place, owned by the node
+
+A sound card port (`soundmodem`, `ofdm-fm`) has a **Levels** button in place of Tune link, and Check radio only when it has a `radio:` block; those two are about a NinoTNC and its radio. Levels (`/tools/levels`) covers every sound card in the configuration, ARDOP and paging included. Operator page: [`operating/14-sound-levels.md`](../operating/14-sound-levels.md).
+
+- **The node owns the mixer** ([`SoundCardLevelService`](../src/Packet.Node.Core/Audio/SoundCardLevelService.cs)): levels are kept per physical card in `audio-levels.json` in the state directory, put on the card before its audio opens, and checked every 10 s while it is open. Setting a level also switches AGC, mic boost, input monitoring and effects off and keeps them off. A card with no level set is left exactly as found.
+- **Everything is in dB.** Transmit is the card's quietest step at or above the level plus a software part that only turns down, as `pdn-ofdm` does it, so it moves by 0.1 dB. Receive has the card's steps only.
+- **Receive meter** on the card's own samples, guiding open-squelch FM noise to -24 dBFS +/- 3. **Transmit tone** for a carrier-null deviation check, scaled from the tone's peak to the modem's, identified in Morse, up to 60 s in a key-up of its own through the channel's normal access and the transmit guard, whose limit is lengthened for that key-up only.
+- **API**: `/api/v1/audio/levels` ([`docs/node-api.md`](node-api.md)); levels and tone are admin-scoped and audited.
+
 ### 2027-01-02 - Add port asks for the essentials; sound cards and PTT are picked, not typed
 
 The port editor's Add screen now holds the port id, the connection and (except on `ofdm-fm`, which ignores what it writes) the radio preset. NET/ROM, the UK packet map and an Advanced section (AX.25 compatibility, radio control, rig control, advanced parameters) are folded sections of an existing port's Edit screen; a field the node rejects unfolds its section.

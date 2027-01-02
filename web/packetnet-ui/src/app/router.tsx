@@ -19,6 +19,7 @@ import { Config } from "@/screens/config";
 import { Users } from "@/screens/users";
 import { LinkTuner } from "@/screens/link-tuner";
 import { Waterfall } from "@/screens/waterfall";
+import { Levels } from "@/screens/levels";
 import { LinkTroubleshoot } from "@/screens/link-troubleshoot";
 
 // ============================================================
@@ -129,6 +130,7 @@ export const router = createBrowserRouter([
       { path: "links", element: <LinkTroubleshoot /> },
       { path: "tools/tuner", element: <LinkTuner /> },
       { path: "tools/waterfall", element: <Waterfall /> },
+      { path: "tools/levels", element: <Levels /> },
       { path: "*", element: <Navigate to="/" replace /> },
     ],
   },
