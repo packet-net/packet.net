@@ -1455,6 +1455,10 @@ Most recent first. Format:
 What changed, why, where to look for details.
 ```
 
+### 2027-01-02 - RELEASE: node-v0.85.0
+
+`node-v0.85.0` from 3f66311c: programming a Tait that has a board inside it, from the Port page (#1132). Seven assets, holds Latest. No `lib-v*`: no published library changed, so there is no downstream or TypeScript leg.
+
 ### 2027-01-02 - Program a Tait that has a board inside it, before it has Radio control
 
 Programming was offered only for a port that already had a `tait-ccdi` radio, and only over that radio's own lead. A radio with an M9TWM CM108 board needs neither: its CCDI is off until it is programmed, and it programs only through the microphone socket, not the board. Operator page: [`operating/11-program-your-tait.md`](../operating/11-program-your-tait.md).
